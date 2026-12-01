@@ -493,7 +493,10 @@ namespace sqlite2orm {
         if (!isFromTableItemStartOrParen())
             return items;
 
-        auto parseOneUnit = [&](JoinKind leadingJoin, bool expectConstraint, bool writtenAsComma = false) {
+        auto parseOneUnit = [&](JoinKind leadingJoin,
+                                bool expectConstraint,
+                                bool writtenAsComma = false,
+                                bool writtenWithCross = false) {
             if (check(TokenType::leftParen) && !isFromTableItemStart()) {
                 advanceToken();
                 // A parenthesized join group nests the way a subquery does and is walked the same
@@ -510,6 +513,7 @@ namespace sqlite2orm {
                 if (!innerItems.empty()) {
                     innerItems[0].leadingJoin = leadingJoin;
                     innerItems[0].leadingJoinWrittenAsComma = writtenAsComma;
+                    innerItems[0].leadingJoinWrittenWithCross = writtenWithCross;
                     if (expectConstraint) {
                         parseJoinConstraint(innerItems[0]);
                     }
@@ -521,6 +525,7 @@ namespace sqlite2orm {
                 FromClauseItem item;
                 item.leadingJoin = leadingJoin;
                 item.leadingJoinWrittenAsComma = writtenAsComma;
+                item.leadingJoinWrittenWithCross = writtenWithCross;
                 item.table = parseFromTableItem();
                 if (expectConstraint) {
                     parseJoinConstraint(item);
@@ -542,16 +547,17 @@ namespace sqlite2orm {
                 continue;
             }
             JoinKind joinKind = JoinKind::none;
-            if (!consumeJoinOperator(joinKind))
+            bool writtenWithCross = false;
+            if (!consumeJoinOperator(joinKind, writtenWithCross))
                 break;
             if (!isFromTableItemStartOrParen())
                 break;
-            parseOneUnit(joinKind, true);
+            parseOneUnit(joinKind, true, false, writtenWithCross);
         }
         return items;
     }
 
-    bool SelectParser::consumeJoinOperator(JoinKind& out) {
+    bool SelectParser::consumeJoinOperator(JoinKind& out, bool& writtenWithCross) {
         if (check(TokenType::kwCross) && peekToken(1).type == TokenType::kwJoin) {
             advanceToken();
             advanceToken();
@@ -588,6 +594,16 @@ namespace sqlite2orm {
                 advanceToken();
                 advanceToken();
                 out = JoinKind::naturalInnerJoin;
+                return true;
+            }
+            // sqlite3 3.51.0 runs `t1 NATURAL CROSS JOIN t2` as the NATURAL JOIN it reads like:
+            // CROSS changes no rows, it only keeps the tables in the order written.
+            if (peekToken(1).type == TokenType::kwCross && peekToken(2).type == TokenType::kwJoin) {
+                advanceToken();
+                advanceToken();
+                advanceToken();
+                out = JoinKind::naturalInnerJoin;
+                writtenWithCross = true;
                 return true;
             }
             return false;

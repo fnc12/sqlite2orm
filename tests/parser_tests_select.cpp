@@ -184,6 +184,39 @@ TEST_CASE("parser: error on NATURAL JOIN with USING") {
     REQUIRE(parseResult.errors.size() == 1);
 }
 
+// sqlite3 3.51.0 takes NATURAL CROSS JOIN and runs it as the NATURAL JOIN it reads like:
+// `SELECT * FROM t1 NATURAL CROSS JOIN t2` over (1,2) and (1,9) answers 1|2|9. It parses as
+// `naturalInnerJoin`, told apart from the plain spelling by the record of the CROSS it was written with.
+TEST_CASE("parser: NATURAL CROSS JOIN") {
+    auto parseResult = parse("SELECT * FROM users NATURAL CROSS JOIN posts");
+    REQUIRE(parseResult);
+    const auto& sel = requireNode<SelectNode>(parseResult);
+    REQUIRE(sel.fromClause.size() == 2);
+    REQUIRE(sel.fromClause.at(1).leadingJoin == JoinKind::naturalInnerJoin);
+    REQUIRE(sel.fromClause.at(1).leadingJoinWrittenWithCross);
+    REQUIRE_FALSE(sel.fromClause.at(1).leadingJoinWrittenAsComma);
+    REQUIRE(sel.fromClause.at(1).table.tableName == "posts");
+    REQUIRE(sel.fromClause.at(1).onExpression == nullptr);
+    REQUIRE(sel.fromClause.at(1).usingColumnNames.empty());
+}
+
+TEST_CASE("parser: NATURAL JOIN is not written with CROSS") {
+    auto parseResult = parse("SELECT * FROM users NATURAL JOIN posts");
+    REQUIRE(parseResult);
+    const auto& sel = requireNode<SelectNode>(parseResult);
+    REQUIRE(sel.fromClause.size() == 2);
+    REQUIRE(sel.fromClause.at(1).leadingJoin == JoinKind::naturalInnerJoin);
+    REQUIRE_FALSE(sel.fromClause.at(1).leadingJoinWrittenWithCross);
+}
+
+// NATURAL CROSS JOIN is still a NATURAL join: sqlite3 answers "a NATURAL join may not have an ON
+// or USING clause" for it as well.
+TEST_CASE("parser: error on NATURAL CROSS JOIN with ON") {
+    auto parseResult = parse("SELECT * FROM users NATURAL CROSS JOIN posts ON users.id = posts.user_id");
+    REQUIRE_FALSE(parseResult);
+    REQUIRE(parseResult.errors.size() == 1);
+}
+
 TEST_CASE("parser: comma then INNER JOIN") {
     auto parseResult = parse("SELECT * FROM users, posts INNER JOIN comments ON posts.id = comments.post_id");
     REQUIRE(parseResult);

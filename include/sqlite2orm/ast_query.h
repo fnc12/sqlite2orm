@@ -114,11 +114,20 @@ namespace sqlite2orm {
          *  must not pass for the other.
          */
         bool leadingJoinWrittenAsComma = false;
+        /**
+         *  Whether the `naturalInnerJoin` above was written as `NATURAL CROSS JOIN`. It answers
+         *  the rows of a NATURAL JOIN, but like a written `CROSS JOIN` it keeps SQLite from
+         *  reordering the tables: measured on 3.51.0 with EXPLAIN QUERY PLAN, `FROM big NATURAL
+         *  CROSS JOIN small` scans `big` first, where `NATURAL JOIN` searches the indexed `big`
+         *  from `small`. `natural_join_t` has no way to say that, so codegen warns on it.
+         */
+        bool leadingJoinWrittenWithCross = false;
 
         bool operator==(const FromClauseItem& other) const {
             if (this->leadingJoin != other.leadingJoin || this->table != other.table ||
                 this->usingColumnNames != other.usingColumnNames ||
-                this->leadingJoinWrittenAsComma != other.leadingJoinWrittenAsComma)
+                this->leadingJoinWrittenAsComma != other.leadingJoinWrittenAsComma ||
+                this->leadingJoinWrittenWithCross != other.leadingJoinWrittenWithCross)
                 return false;
             if (!this->onExpression && !other.onExpression)
                 return true;

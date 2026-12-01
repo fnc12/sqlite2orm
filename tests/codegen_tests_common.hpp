@@ -33,6 +33,16 @@ namespace codegen_test_helpers {
                "one is not";
     }
 
+    /** What a column of NUMERIC affinity mapped to `double` is reported as; `typeName` as written. */
+    inline std::string kNumericAffinityWarning(std::string_view columnName, std::string_view typeName) {
+        return "column `" + std::string(columnName) + "` is declared " + std::string(typeName) +
+               ", which SQLite gives NUMERIC affinity, and sqlite_orm has no member type it declares a NUMERIC "
+               "column with: the column is mapped to double, so a table `sync_schema()` creates declares it REAL, "
+               "and a whole number stored there is kept as a REAL (1 is stored as 1.0) where this column keeps an "
+               "INTEGER. A table that already exists keeps its NUMERIC column — `sync_schema()` does not compare "
+               "column types";
+    }
+
     std::string generate(std::string_view sql);
     CodeGenResult generateFull(std::string_view sql);
     /**

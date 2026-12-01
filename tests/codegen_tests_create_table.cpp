@@ -29,16 +29,6 @@ namespace {
                "still stored as text, and `'x'` in this column reads back through the member as 0";
     }
 
-    /** What a column of NUMERIC affinity mapped to `double` is reported as; `typeName` as written. */
-    [[nodiscard]] std::string kNumericAffinityWarning(std::string_view columnName, std::string_view typeName) {
-        return "column `" + std::string(columnName) + "` is declared " + std::string(typeName) +
-               ", which SQLite gives NUMERIC affinity, and sqlite_orm has no member type it declares a NUMERIC "
-               "column with: the column is mapped to double, so a table `sync_schema()` creates declares it REAL, "
-               "and a whole number stored there is kept as a REAL (1 is stored as 1.0) where this column keeps an "
-               "INTEGER. A table that already exists keeps its NUMERIC column — `sync_schema()` does not compare "
-               "column types";
-    }
-
     /**
      *  What a table-level PRIMARY KEY that names one column twice is reported as, once the
      *  generated key names it once and SQLite reads that single-term key as the rowid alias. Only
@@ -2609,8 +2599,27 @@ TEST_CASE("codegen: CREATE TABLE - no NUMERIC report for the other affinities or
     const auto result =
         generateFull("CREATE TABLE t (a INTEGER, b VARCHAR(5), c BLOB, d DOUBLE PRECISION, e FLOAT, f BOOLEAN, g, "
                      "h POINT);");
-    REQUIRE(result.code.find("    std::optional<bool> f;\n") != std::string::npos);
-    REQUIRE(result.code.find("    std::optional<int64_t> h;\n") != std::string::npos);
+    REQUIRE(result.code == "struct T {\n"
+                           "    std::optional<int64_t> a;\n"
+                           "    std::optional<std::string> b;\n"
+                           "    std::optional<std::vector<char>> c;\n"
+                           "    std::optional<double> d;\n"
+                           "    std::optional<double> e;\n"
+                           "    std::optional<bool> f;\n"
+                           "    std::optional<std::vector<char>> g;\n"
+                           "    std::optional<int64_t> h;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_table(\"t\",\n"
+                           "        make_column(\"a\", &T::a),\n"
+                           "        make_column(\"b\", &T::b),\n"
+                           "        make_column(\"c\", &T::c),\n"
+                           "        make_column(\"d\", &T::d),\n"
+                           "        make_column(\"e\", &T::e),\n"
+                           "        make_column(\"f\", &T::f),\n"
+                           "        make_column(\"g\", &T::g),\n"
+                           "        make_column(\"h\", &T::h)));");
     REQUIRE(result.warnings.empty());
     REQUIRE(result.errors.empty());
 }

@@ -10,7 +10,6 @@
 #include <catch2/catch_all.hpp>
 #include <sqlite3.h>
 
-#include <algorithm>
 #include <cstring>
 
 #include <filesystem>
@@ -3730,10 +3729,26 @@ TEST_CASE("generateSqliteSchemaHeader: a NUMERIC column is created REAL and an e
     const ProcessSqliteSchemaResult schema = processSqliteSchema(reader);
     const CodeGenResult header = generateSqliteSchemaHeader(schema);
     REQUIRE(header.errors.empty());
-    REQUIRE(header.code.find("    std::optional<double> x;\n") != std::string::npos);
-    REQUIRE(std::any_of(header.warnings.begin(), header.warnings.end(), [](const CodegenWarning& warning) {
-        return warning.message.find("column `x` is declared NUMERIC, which SQLite gives NUMERIC affinity") == 0;
-    }));
+    REQUIRE(header.code == "#pragma once\n\n"
+                           "#include <sqlite_orm/sqlite_orm.h>\n"
+                           "#include <cstdint>\n"
+                           "#include <optional>\n"
+                           "#include <string>\n"
+                           "#include <vector>\n\n"
+                           "struct TNum {\n"
+                           "    std::optional<int64_t> id;\n"
+                           "    std::optional<double> x;\n"
+                           "};\n\n\n"
+                           "inline auto make_sqlite_schema_storage(const std::string& db_path) {\n"
+                           "    using namespace sqlite_orm;\n"
+                           "    return make_storage(db_path,\n"
+                           "        make_table(\"t_num\",\n"
+                           "        make_column(\"id\", &TNum::id, primary_key()),\n"
+                           "        make_column(\"x\", &TNum::x)));\n"
+                           "}\n");
+    REQUIRE(header.warnings == std::vector<CodegenWarning>{
+                                   {kNumericAffinityWarning("x", "NUMERIC"), SourceLocation{1, 47}, 7},
+                               });
 
     constexpr std::string_view kInsert = R"(    TNum written;
     written.x = 1.0;

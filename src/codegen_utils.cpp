@@ -930,18 +930,36 @@ namespace sqlite2orm {
         return castTypeToCpp(typeName);
     }
 
+    TypeAffinity typeNameAffinity(std::string_view typeName) {
+        const std::string lower = toLowerAscii(typeName);
+        const auto holds = [&lower](std::string_view part) {
+            return lower.find(part) != std::string::npos;
+        };
+        if (holds("int"))
+            return TypeAffinity::integer;
+        if (holds("char") || holds("clob") || holds("text"))
+            return TypeAffinity::text;
+        if (holds("blob") || lower.empty())
+            return TypeAffinity::blob;
+        if (holds("real") || holds("floa") || holds("doub"))
+            return TypeAffinity::real;
+        return TypeAffinity::numeric;
+    }
+
     std::string castTypeToCpp(std::string_view typeName) {
-        std::string lower = toLowerAscii(typeName);
-        if (lower.find("bool") != std::string::npos || lower.find("int") != std::string::npos)
+        if (toLowerAscii(typeName).find("bool") != std::string::npos)
             return "int64_t";
-        if (lower.find("char") != std::string::npos || lower.find("clob") != std::string::npos ||
-            lower.find("text") != std::string::npos)
-            return "std::string";
-        if (lower.find("blob") != std::string::npos || lower.empty())
-            return "std::vector<char>";
-        if (lower.find("real") != std::string::npos || lower.find("floa") != std::string::npos ||
-            lower.find("doub") != std::string::npos)
-            return "double";
+        switch (typeNameAffinity(typeName)) {
+            case TypeAffinity::integer:
+                return "int64_t";
+            case TypeAffinity::text:
+                return "std::string";
+            case TypeAffinity::blob:
+                return "std::vector<char>";
+            case TypeAffinity::real:
+            case TypeAffinity::numeric:
+                return "double";
+        }
         return "double";
     }
 

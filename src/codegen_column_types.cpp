@@ -208,6 +208,27 @@ namespace sqlite2orm {
         return CodegenWarning{std::move(message), *column.typeNameLocation, underlineLengthOf(column.typeName)};
     }
 
+    std::optional<CodegenWarning> numericColumnTypeWarning(const CreateTableNode& createTable,
+                                                           const ColumnDef& column) {
+        // ANY has a report of its own, and a column mapped to anything but `double` — the `bool`
+        // of a BOOLEAN, declared INTEGER — is declared with an affinity that stores what NUMERIC
+        // does: the two differ only in a CAST.
+        if (columnTypeIsAny(column) || typeNameAffinity(column.typeName) != TypeAffinity::numeric ||
+            sqliteColumnTypeToCpp(createTable, column) != "double") {
+            return std::nullopt;
+        }
+        std::string message = "column `" + stripIdentifierQuotes(column.name) + "` is declared " + column.typeName +
+                              ", which SQLite gives NUMERIC affinity, and sqlite_orm has no member type it declares "
+                              "a NUMERIC column with: the column is mapped to double, so a table `sync_schema()` "
+                              "creates declares it REAL, and a whole number stored there is kept as a REAL (1 is "
+                              "stored as 1.0) where this column keeps an INTEGER. A table that already exists keeps "
+                              "its NUMERIC column — `sync_schema()` does not compare column types";
+        if (!column.typeNameLocation) {
+            return CodegenWarning{std::move(message)};
+        }
+        return CodegenWarning{std::move(message), *column.typeNameLocation, underlineLengthOf(column.typeName)};
+    }
+
     bool columnMemberIsNullable(const CreateTableNode& createTable, const ColumnDef& column) {
         if (column.notNull) {
             return false;

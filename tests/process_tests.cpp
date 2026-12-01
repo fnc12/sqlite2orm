@@ -425,6 +425,66 @@ TEST_CASE("processMultiSql: validation error does not block other statements") {
     REQUIRE(processMultiSql("INSERT INTO t VALUES (1); SELECT 42;") == expected);
 }
 
+// A statement the parser stopped short of generates nothing: what was built of it is not the
+// input. `DELETE FROM users u WHERE id > 1` (SQLite takes no alias without AS) used to print
+// remove_all<Users>() — the whole table — next to the parse error, and a playground or an IDE
+// shows the code, not the exit code.
+TEST_CASE("processSql: a statement with tokens left after it generates nothing") {
+    const ProcessSqlResult result = processSql("DELETE FROM users u WHERE id > 1;");
+    REQUIRE(result.parseResult.errors ==
+            std::vector<ParseError>{ParseError{"unexpected token after statement: u", {1, 19}}});
+    REQUIRE(result.validationErrors.empty());
+    REQUIRE(result.codegen == CodeGenResult{});
+    REQUIRE(result.ok() == false);
+}
+
+TEST_CASE("processMultiSql: a statement with tokens left after it generates nothing, the rest does") {
+    const auto results = processMultiSql("CREATE TABLE users (id INTEGER PRIMARY KEY);\n"
+                                         "DELETE FROM users u WHERE id > 1;\n"
+                                         "DELETE FROM users AS u WHERE id > 1;");
+    REQUIRE(results.size() == 3);
+    REQUIRE(results[1].parseResult.errors ==
+            std::vector<ParseError>{ParseError{"unexpected token after statement: u", {2, 19}}});
+    REQUIRE(results[1].codegen == CodeGenResult{});
+    REQUIRE(results[2].parseResult.errors.empty());
+    REQUIRE(joinGeneratedCode(results) == "struct Users {\n"
+                                          "    std::optional<int64_t> id;\n"
+                                          "};\n"
+                                          "\n"
+                                          "auto storage = make_storage(\"\",\n"
+                                          "    make_table(\"users\",\n"
+                                          "        make_column(\"id\", &Users::id, primary_key())));\n"
+                                          "\n"
+                                          "storage.remove_all<Users>(where(c(&Users::id) > 1));\n");
+}
+
+// SQLite reads `a REGEXP 'x'` as a call of the application-defined regexp(), which sqlite_orm has
+// no form for. The parser used to stop at REGEXP and generate `where(&T::a)` — a different query
+// — next to the parse error; now the statement parses and is left out with a warning underlining
+// the REGEXP, and the rest of the batch is generated.
+TEST_CASE("processMultiSql: a statement with REGEXP is left out, the rest is generated") {
+    const auto results = processMultiSql("CREATE TABLE t(a INTEGER); SELECT a FROM t WHERE a REGEXP 'x';");
+    REQUIRE(results.size() == 2);
+    REQUIRE(results[1].parseResult.errors.empty());
+    REQUIRE(results[1].validationErrors.empty());
+    REQUIRE(results[1].codegen ==
+            CodeGenResult{"",
+                          {},
+                          {CodegenWarning{"REGEXP is not mapped to sqlite_orm codegen: sqlite_orm has no form for the "
+                                          "application-defined regexp() function",
+                                          {1, 50},
+                                          12},
+                           CodegenWarning{"a construct in this statement is not mapped to sqlite_orm, so the "
+                                          "statement is not generated"}}});
+    REQUIRE(joinGeneratedCode(results) == "struct T {\n"
+                                          "    std::optional<int64_t> a;\n"
+                                          "};\n"
+                                          "\n"
+                                          "auto storage = make_storage(\"\",\n"
+                                          "    make_table(\"t\",\n"
+                                          "        make_column(\"a\", &T::a)));\n");
+}
+
 TEST_CASE("processMultiSql: CREATE TABLE org + INSERTs without column list") {
     auto makeCreateTableNode = [] {
         ColumnDef nameCol;
@@ -434,7 +494,7 @@ TEST_CASE("processMultiSql: CREATE TABLE org + INSERTs without column list") {
         ColumnDef bossCol;
         bossCol.name = "boss";
         bossCol.typeName = "TEXT";
-        bossCol.foreignKey = ForeignKeyClause{.table = "org", .column = ""};
+        bossCol.foreignKeys.push_back(ForeignKeyClause{.table = "org", .column = ""});
         auto node =
             std::make_unique<CreateTableNode>("org", std::vector<ColumnDef>{nameCol, bossCol}, false, SourceLocation{});
         node->withoutRowid = true;
@@ -514,7 +574,7 @@ TEST_CASE("processMultiSql: CREATE TABLE org + INSERTs with column list") {
         ColumnDef bossCol;
         bossCol.name = "boss";
         bossCol.typeName = "TEXT";
-        bossCol.foreignKey = ForeignKeyClause{.table = "org", .column = ""};
+        bossCol.foreignKeys.push_back(ForeignKeyClause{.table = "org", .column = ""});
         auto node =
             std::make_unique<CreateTableNode>("org", std::vector<ColumnDef>{nameCol, bossCol}, false, SourceLocation{});
         node->withoutRowid = true;

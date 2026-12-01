@@ -2835,6 +2835,30 @@ TEST_CASE("codegen: a comma join names a plain source next to an aliased one") {
             "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::name), from<alias_a<Users>, Orders>());");
 }
 
+// A self-join of an aliased source and a plain one reads the table twice, and the bare table name
+// qualifies the plain source only. The name used to reach the alias as well, so `t.ID` came out as
+// a column of `alias_a<T>`, the ON compared the alias with itself and the join answered every pair
+// of rows. Rows checked in "runtime: a self-join of an aliased and a plain source returns SQLite's
+// rows".
+TEST_CASE("codegen: a self-join of an aliased and a plain source keeps the plain one") {
+    REQUIRE(generateLastOfBatch("CREATE TABLE t (\"Id\" INTEGER, [Name] TEXT, PRIMARY KEY(ID)); "
+                                "SELECT t.ID, x.NAME FROM t AS x JOIN t ON x.ID=t.ID;")
+                .code == "auto rows = storage.select(columns(&T::Id, alias_column<alias_a<T>>(&T::Name)), "
+                         "join<T>(on(alias_column<alias_a<T>>(&T::Id) == &T::Id)));");
+    REQUIRE(
+        generate("SELECT a FROM users WHERE a IN (SELECT users.a FROM users AS x JOIN users ON x.a = users.a + 1)") ==
+        "auto rows = storage.select(&Users::a, from<Users>(), where(in(&Users::a, select(&Users::a, "
+        "join<Users>(on(alias_column<alias_a<Users>>(&Users::a) == c(&Users::a) + 1))))));");
+}
+
+TEST_CASE("codegen: a self-join of an aliased and a plain source keeps the plain one C++20 style") {
+    CodeGenPolicy pol;
+    pol.chosenAlternativeValueByCategory["table_alias_style"] = "cpp20";
+    auto result = generateWithPolicy("SELECT users.name FROM users AS x JOIN users ON x.id = users.id", pol);
+    REQUIRE(result.code == "constexpr orm_table_alias auto x = \"x\"_alias.for_<Users>();\n"
+                           "auto rows = storage.select(&Users::name, join<Users>(on(x->*&Users::id == &Users::id)));");
+}
+
 // A join that carries an ON writes its own alias out, so only the comma run ahead of it is named.
 TEST_CASE("codegen: a named comma run keeps a constrained join of its own") {
     REQUIRE(generate("SELECT a.name FROM users a, users b JOIN orders c ON c.id = a.id;") ==

@@ -10,6 +10,7 @@
 #include <catch2/catch_all.hpp>
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <cstring>
 
 #include <filesystem>
@@ -3713,6 +3714,38 @@ TEST_CASE("generateSqliteSchemaHeader: an ANY column of a STRICT table reads eve
     // the member has one storage class to bind, whatever the column would have taken.
     REQUIRE(queryText(file.path, "SELECT count(*) || ',' || (SELECT typeof(v) FROM s_any WHERE id = 7) FROM s_any;") ==
             "7,blob");
+}
+
+// sqlite_orm declares a column by the type_printer of its member, and none of them prints NUMERIC,
+// so a NUMERIC column mapped to `double` is created REAL: sqlite3 3.51 keeps `1` as `integer|1`
+// in the declared column and as `real|1.0` in the created one. A database the header was generated
+// from keeps its NUMERIC column, because `sync_schema()` does not compare types; a database the
+// header creates gets the REAL one. Both halves are what the column warning says.
+TEST_CASE("generateSqliteSchemaHeader: a NUMERIC column is created REAL and an existing one is kept") {
+    TempDbFile file{makeTempDbPath()};
+    execSql(file.path, "CREATE TABLE t_num (id INTEGER PRIMARY KEY, x NUMERIC);");
+    execSql(file.path, "INSERT INTO t_num VALUES (1, 1);");
+
+    SqliteSchemaReader reader(file.path.string());
+    const ProcessSqliteSchemaResult schema = processSqliteSchema(reader);
+    const CodeGenResult header = generateSqliteSchemaHeader(schema);
+    REQUIRE(header.errors.empty());
+    REQUIRE(header.code.find("    std::optional<double> x;\n") != std::string::npos);
+    REQUIRE(std::any_of(header.warnings.begin(), header.warnings.end(), [](const CodegenWarning& warning) {
+        return warning.message.find("column `x` is declared NUMERIC, which SQLite gives NUMERIC affinity") == 0;
+    }));
+
+    constexpr std::string_view kInsert = R"(    TNum written;
+    written.x = 1.0;
+    storage.insert(written);
+)";
+    REQUIRE(syncSchemaProbeOutput(header.code, file.path, kInsert) == "t_num=already_in_sync\n");
+    REQUIRE(queryText(file.path, "SELECT group_concat(typeof(x), ',') FROM t_num;") == "integer,integer");
+
+    TempDbFile created{makeTempDbPath()};
+    REQUIRE(syncSchemaProbeOutput(header.code, created.path, kInsert) == "t_num=new_table_created\n");
+    REQUIRE(queryText(created.path, "SELECT type FROM pragma_table_info('t_num') WHERE name = 'x';") == "REAL");
+    REQUIRE(queryText(created.path, "SELECT typeof(x) || '|' || x FROM t_num;") == "real|1.0");
 }
 
 // sqlite_orm syncs the database objects of a storage in declaration order only in the revisions

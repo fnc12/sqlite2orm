@@ -415,7 +415,12 @@ namespace sqlite2orm {
             std::string joinCode;
             switch (joinKind) {
                 case JoinKind::crossJoin:
+                    joinCode = std::string(joinSqliteOrmApiName(joinKind)) + "<" + rightType + ">()";
+                    break;
                 case JoinKind::naturalInnerJoin:
+                    if (joinItem.leadingJoinWrittenWithCross) {
+                        subWarnings.push_back(naturalCrossJoinWarning(rightType));
+                    }
                     joinCode = std::string(joinSqliteOrmApiName(joinKind)) + "<" + rightType + ">()";
                     break;
                 case JoinKind::naturalLeftJoin:

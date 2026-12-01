@@ -234,7 +234,7 @@ Statuses:
 - [x] NATURAL LEFT JOIN
 - [x] NATURAL LEFT OUTER JOIN
 - [x] NATURAL INNER JOIN
-- [x] NATURAL CROSS JOIN
+- [x] NATURAL CROSS JOIN. Parsed as NATURAL JOIN and generated as `natural_join<T>()` with a warning: it answers the same rows, but the CROSS keeps SQLite from reordering the tables (measured on sqlite3 3.51.0 with EXPLAIN QUERY PLAN), and `natural_join_t` has no way to say that
 - [x] JOIN ... USING(column-list)
 
 ### Ordering term

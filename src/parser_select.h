@@ -33,7 +33,7 @@ namespace sqlite2orm {
          *  followed by `BY` and an index name.
          */
         bool parseTableIndexHint(TableIndexHint& out);
-        bool consumeJoinOperator(JoinKind& out);
+        bool consumeJoinOperator(JoinKind& out, bool& writtenWithCross);
         void parseJoinConstraint(FromClauseItem& item);
         bool isFromTableItemStart() const;
         bool isFromTableItemStartOrParen() const;

@@ -2631,6 +2631,24 @@ TEST_CASE("codegen: prefix - inferred bool gives way to a wider use of the colum
     REQUIRE(prefixFor("x = (a > 1) AND x = 3000000000") == "struct User {\n    int a = 0;\n    int64_t x = 0;\n};");
 }
 
+// An arithmetic or bit operator reads both of its operands as numbers, so a column beside a truth
+// value or a text there stays the number it is: `SUM(amount * (status = 'paid'))` sums the paid
+// amounts, and `sqlite3 :memory: "SELECT ('1' || '2') * 3"` prints 36.
+TEST_CASE("codegen: prefix - a column in arithmetic takes no bool or string from the other operand") {
+    REQUIRE(prefixFor("amount * (status = 'paid') > 0") ==
+            "struct User {\n    int amount = 0;\n    std::string status;\n};");
+    REQUIRE(prefixFor("a + (b > 1) > 2") == "struct User {\n    int a = 0;\n    int b = 0;\n};");
+    REQUIRE(prefixFor("(a || b) * c > 0") == "struct User {\n    int a = 0;\n    int b = 0;\n    int c = 0;\n};");
+    REQUIRE(prefixFor("a & (b IS NULL) = 1") == "struct User {\n    int a = 0;\n    int b = 0;\n};");
+    REQUIRE(prefixFor("a << ('x' || 'y') = 1") == "struct User {\n    int a = 0;\n};");
+    // A literal text or truth keyword is read as a number there too: `SELECT 2 * 'x', 2 + TRUE` is `0|3`.
+    REQUIRE(prefixFor("a * 'x' > 0") == "struct User {\n    int a = 0;\n};");
+    REQUIRE(prefixFor("a + TRUE > 0") == "struct User {\n    int a = 0;\n};");
+    // A numeric operand still widens the column the way it does for a comparison.
+    REQUIRE(prefixFor("a * 1.5 > 0") == "struct User {\n    double a = 0.0;\n};");
+    REQUIRE(prefixFor("a + 3000000000 > 0") == "struct User {\n    int64_t a = 0;\n};");
+}
+
 // The same inference answers for BETWEEN, for IN and for the result type of a CASE, so a literal
 // beyond int32 widens the field there too.
 TEST_CASE("codegen: int64_t literal widens BETWEEN, IN and CASE") {

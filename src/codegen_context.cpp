@@ -416,6 +416,31 @@ namespace sqlite2orm {
         this->registerColumn(cppName, cppType);
     }
 
+    std::string CodeGeneratorContext::inferTypeFromOperandBeside(BinaryOperator binaryOperator,
+                                                                 const AstNode& otherOperand) const {
+        std::string otherType = this->inferTypeFromNode(otherOperand);
+        switch (binaryOperator) {
+            case BinaryOperator::add:
+            case BinaryOperator::subtract:
+            case BinaryOperator::multiply:
+            case BinaryOperator::divide:
+            case BinaryOperator::modulo:
+            case BinaryOperator::bitwiseAnd:
+            case BinaryOperator::bitwiseOr:
+            case BinaryOperator::shiftLeft:
+            case BinaryOperator::shiftRight:
+                // `amount * (status = 'paid')` multiplies the amount by the 0 or 1 of the
+                // comparison, and `(a || b) * c` reads the text as a number: the column is the
+                // number either way, not the `bool` or `std::string` the other operand is.
+                if (otherType != "int" && otherType != "int64_t" && otherType != "double") {
+                    return "int";
+                }
+                return otherType;
+            default:
+                return otherType;
+        }
+    }
+
     std::string CodeGeneratorContext::syntheticColumnCppType(std::string_view cppIdentifier) const {
         return defaultCppTypeForSyntheticColumn(cppIdentifier);
     }

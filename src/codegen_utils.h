@@ -1050,6 +1050,25 @@ namespace sqlite2orm {
      */
     std::optional<CodegenWarning> comparisonUnaryPlusAffinityWarning(const AstNode& astNode);
 
+    /** The five column affinities SQLite knows. */
+    enum class TypeAffinity {
+        integer,
+        text,
+        blob,
+        real,
+        numeric,
+    };
+
+    /**
+     *  The affinity SQLite gives a column declared `typeName`, by the five rules of
+     *  https://sqlite.org/datatype3.html#determination_of_column_affinity, taken in order and
+     *  matching case-insensitive substrings: `INT` is INTEGER; `CHAR`, `CLOB` or `TEXT` is TEXT;
+     *  `BLOB` or no type at all is BLOB; `REAL`, `FLOA` or `DOUB` is REAL; anything else is
+     *  NUMERIC — NUMERIC and DECIMAL(10, 2), but also DATE, DATETIME, BOOLEAN and STRING. POINT
+     *  holds `INT` and is INTEGER, the first rule winning.
+     */
+    TypeAffinity typeNameAffinity(std::string_view typeName);
+
     std::string sqliteTypeToCpp(std::string_view typeName);
 
     /**

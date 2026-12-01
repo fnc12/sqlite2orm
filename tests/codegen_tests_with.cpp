@@ -239,6 +239,19 @@ TEST_CASE("codegen: aggregate FILTER (WHERE) without OVER") {
             "auto rows = storage.select(count<Users>().filter(where(c(&Users::id) > 0)));");
 }
 
+// FILTER with no `(WHERE …)` after it is the column's alias, as SQLite 3.51.0 reads it, not a clause
+// it fails to finish.
+TEST_CASE("codegen: FILTER after count(*) is an implicit alias") {
+    REQUIRE(generate("SELECT count(*) FILTER FROM users;") ==
+            "struct FILTERAlias : sqlite_orm::alias_tag {\n"
+            "    static const std::string& get() {\n"
+            "        static const std::string res = \"FILTER\";\n"
+            "        return res;\n"
+            "    }\n"
+            "};\n"
+            "auto rows = storage.select(as<FILTERAlias>(count<Users>()));");
+}
+
 // sqlite_orm puts `filter()` on the aggregate function calls and on `count_asterisk_t` only, so a
 // FILTER over a window function names a call the library does not declare. The expressibility gate
 // refuses it: nothing is generated, and the warning underlines the call. SQLite refuses the same

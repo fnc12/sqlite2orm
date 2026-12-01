@@ -285,6 +285,56 @@ TEST_CASE("parser: SELECT function with implicit alias") {
     REQUIRE(requireNode<SelectNode>(parseResult) == expected);
 }
 
+// SQLite 3.51.0 runs each of these and names the column FILTER, OVER or WINDOW: the word only opens
+// its clause where what the clause needs follows it.
+TEST_CASE("parser: FILTER, OVER and WINDOW as an implicit column alias") {
+    SECTION("FILTER after count(*)") {
+        auto parseResult = parse("SELECT count(*) FILTER FROM users");
+        REQUIRE(parseResult);
+        SelectNode expected({});
+        expected.columns = {SelectColumn{
+            std::make_shared<FunctionCallNode>("count", std::vector<AstNodePointer>{}, false, true, SourceLocation{}),
+            "FILTER"}};
+        expected.fromClause = fromOne("users");
+        REQUIRE(requireNode<SelectNode>(parseResult) == expected);
+    }
+    SECTION("OVER after row_number()") {
+        auto parseResult = parse("SELECT row_number() OVER");
+        REQUIRE(parseResult);
+        SelectNode expected({});
+        expected.columns = {SelectColumn{std::make_shared<FunctionCallNode>("row_number",
+                                                                            std::vector<AstNodePointer>{},
+                                                                            false,
+                                                                            false,
+                                                                            SourceLocation{}),
+                                         "OVER"}};
+        REQUIRE(requireNode<SelectNode>(parseResult) == expected);
+    }
+    SECTION("OVER after a FILTER") {
+        auto parseResult = parse("SELECT row_number() FILTER (WHERE id > 0) OVER");
+        REQUIRE(parseResult);
+        auto call = std::make_shared<FunctionCallNode>("row_number",
+                                                       std::vector<AstNodePointer>{},
+                                                       false,
+                                                       false,
+                                                       SourceLocation{});
+        call->filterWhere = std::make_unique<BinaryOperatorNode>(BinaryOperator::greaterThan,
+                                                                 makeNode<ColumnRefNode>("id"),
+                                                                 makeNode<IntegerLiteralNode>("0"),
+                                                                 SourceLocation{});
+        SelectNode expected({});
+        expected.columns = {SelectColumn{std::move(call), "OVER"}};
+        REQUIRE(requireNode<SelectNode>(parseResult) == expected);
+    }
+    SECTION("WINDOW after a literal") {
+        auto parseResult = parse("SELECT 1 WINDOW");
+        REQUIRE(parseResult);
+        SelectNode expected({});
+        expected.columns = {SelectColumn{makeSharedNode<IntegerLiteralNode>("1"), "WINDOW"}};
+        REQUIRE(requireNode<SelectNode>(parseResult) == expected);
+    }
+}
+
 TEST_CASE("parser: SELECT expression") {
     auto parseResult = parse("SELECT id + 1 FROM users");
     REQUIRE(parseResult);

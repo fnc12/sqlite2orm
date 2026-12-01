@@ -2593,6 +2593,35 @@ TEST_CASE("codegen: prefix - inferred int64_t from a binary arithmetic term") {
     REQUIRE(prefixFor("x = 1 / 2.0") == "struct User {\n    double x = 0.0;\n};");
 }
 
+// `||` answers with TEXT whatever it joins: `sqlite3 :memory: "SELECT typeof('a' || 'b'), typeof(1 || 2)"`
+// prints `text|text`. The JSON arrows are read as text the way a view column holding them is.
+TEST_CASE("codegen: prefix - inferred string from a concatenation and the JSON arrows") {
+    REQUIRE(prefixFor("x = 'a' || 'b'") == "struct User {\n    std::string x;\n};");
+    REQUIRE(prefixFor("x = 1 || 2") == "struct User {\n    std::string x;\n};");
+    REQUIRE(prefixFor("x = '{\"a\":1}' -> '$.a'") == "struct User {\n    std::string x;\n};");
+    REQUIRE(prefixFor("x = '{\"a\":1}' ->> '$.a'") == "struct User {\n    std::string x;\n};");
+}
+
+// A comparison, a logical operator and every predicate answer with the 0 or 1 SQLite spells
+// FALSE and TRUE as: `sqlite3 :memory: "SELECT 1 > 2, 1 IS NULL, 2 BETWEEN 1 AND 3"` prints
+// `0|0|1`. The field compared against one is the `bool` a view column holding it is given.
+TEST_CASE("codegen: prefix - inferred bool from a comparison and the predicates") {
+    REQUIRE(prefixFor("x = (1 > 2)") == "struct User {\n    bool x = false;\n};");
+    REQUIRE(prefixFor("x = (1 = 2)") == "struct User {\n    bool x = false;\n};");
+    REQUIRE(prefixFor("x = (1 <> 2)") == "struct User {\n    bool x = false;\n};");
+    REQUIRE(prefixFor("x = (1 IS 2)") == "struct User {\n    bool x = false;\n};");
+    REQUIRE(prefixFor("x = (1 AND 0)") == "struct User {\n    bool x = false;\n};");
+    REQUIRE(prefixFor("x = (1 OR 0)") == "struct User {\n    bool x = false;\n};");
+    REQUIRE(prefixFor("x = (NOT 1)") == "struct User {\n    bool x = false;\n};");
+    REQUIRE(prefixFor("x = (1 IS NULL)") == "struct User {\n    bool x = false;\n};");
+    REQUIRE(prefixFor("x = (1 IS NOT NULL)") == "struct User {\n    bool x = false;\n};");
+    REQUIRE(prefixFor("x = (2 BETWEEN 1 AND 3)") == "struct User {\n    bool x = false;\n};");
+    REQUIRE(prefixFor("x = (1 IN (1, 2))") == "struct User {\n    bool x = false;\n};");
+    REQUIRE(prefixFor("x = ('a' LIKE 'a%')") == "struct User {\n    bool x = false;\n};");
+    REQUIRE(prefixFor("x = ('a' GLOB 'a*')") == "struct User {\n    bool x = false;\n};");
+    REQUIRE(prefixFor("x = EXISTS (SELECT 1)") == "struct User {\n    bool x = false;\n};");
+}
+
 // The same inference answers for BETWEEN, for IN and for the result type of a CASE, so a literal
 // beyond int32 widens the field there too.
 TEST_CASE("codegen: int64_t literal widens BETWEEN, IN and CASE") {

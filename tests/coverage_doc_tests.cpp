@@ -119,10 +119,10 @@ TEST_CASE("COVERAGE.md quotes the code the generator emits for a CASE over an in
 // CASE that answers a number where SQLite answers text. The value it comes back as is pinned by
 // running the generated select, in codegen_tests_runtime_values.cpp.
 TEST_CASE("COVERAGE.md quotes the CASE branch the type inference still reads through an int") {
-    REQUIRE(generate("CASE WHEN a THEN a || 'x' ELSE 1 END") ==
-            R"(case_<int>().when(&User::a, then(c(&User::a) || "x")).else_(1).end())");
+    REQUIRE(generate("CASE WHEN a THEN trim(a || 'x') ELSE 1 END") ==
+            R"(case_<int>().when(&User::a, then(trim(c(&User::a) || "x"))).else_(1).end())");
     REQUIRE(countOccurrences(readCoverage(),
-                             "`CASE WHEN a THEN a || 'x' ELSE 1 END` comes back as 7 where "
+                             "`CASE WHEN a THEN trim(a || 'x') ELSE 1 END` comes back as 7 where "
                              "SQLite answers `7x`") == 1);
 }
 

@@ -759,6 +759,12 @@ namespace sqlite2orm {
         std::string syntheticColumnCppType(std::string_view cppIdentifier) const;
         std::string inferTypeFromNode(const AstNode& node) const;
         /**
+         *  The type a column standing as an operand of `binaryOperator` takes from `otherOperand`.
+         *  An arithmetic or bit operator reads both of its operands as numbers, so there the column
+         *  takes only a numeric type: a truth value or a text beside it says nothing of the column.
+         */
+        std::string inferTypeFromOperandBeside(BinaryOperator binaryOperator, const AstNode& otherOperand) const;
+        /**
          *  The one type every node in `nodes` is read through: the widest of what each of them is
          *  read back as — the schema type of a column a node references, what `inferTypeFromNode`
          *  says about any other node, and nothing for a NULL. A CASE has no type of its own in

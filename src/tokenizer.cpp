@@ -755,7 +755,42 @@ namespace sqlite2orm {
             }
         }
 
+        foldWindowKeywords(tokens);
         return tokens;
+    }
+
+    void Tokenizer::foldWindowKeywords(std::vector<Token>& tokens) {
+        // SQLite's own tokenizer decides WINDOW, OVER and FILTER by what surrounds them, not its
+        // grammar (analyzeWindowKeyword and its two siblings in tokenize.c): each is a keyword only
+        // where the clause it opens can follow, and an identifier everywhere else. That is why
+        // `SELECT count(*) FILTER` is a column aliased FILTER on 3.51.0 and not a FILTER missing
+        // its `(WHERE …)`.
+        auto isName = [](const Token& token) {
+            return token.type == TokenType::identifier || token.type == TokenType::stringLiteral ||
+                   isKeywordUsableAsName(token.type);
+        };
+        for (size_t index = 0; index + 1 < tokens.size(); ++index) {
+            auto& token = tokens[index];
+            const auto& next = tokens[index + 1];
+            const bool afterRightParen = index > 0 && tokens[index - 1].type == TokenType::rightParen;
+            bool keyword = true;
+            switch (token.type) {
+                case TokenType::kwWindow:
+                    keyword = isName(next) && index + 2 < tokens.size() && tokens[index + 2].type == TokenType::kwAs;
+                    break;
+                case TokenType::kwOver:
+                    keyword = afterRightParen && (next.type == TokenType::leftParen || isName(next));
+                    break;
+                case TokenType::kwFilter:
+                    keyword = afterRightParen && next.type == TokenType::leftParen;
+                    break;
+                default:
+                    break;
+            }
+            if (!keyword) {
+                token.type = TokenType::identifier;
+            }
+        }
     }
 
 }  // namespace sqlite2orm

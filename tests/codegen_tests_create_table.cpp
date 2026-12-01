@@ -2537,13 +2537,15 @@ TEST_CASE("codegen: CREATE TABLE - an ANY column outside a STRICT table") {
                            "        make_column(\"b\", &T::b)));");
     REQUIRE(result.warnings == std::vector<CodegenWarning>{
                                    {kAnyOutsideStrictWarning("a"), SourceLocation{1, 19}, 3},
+                                   {kNumericAffinityWarning("b", "DECIMAL(10, 2)"), SourceLocation{1, 26}, 14},
                                });
     REQUIRE(result.errors.empty());
 }
 
 // The affinity rule reads its names as substrings, and this is where the two rules part: `COMPANY`
 // holds `any` and is an ordinary NUMERIC-affinity name — sqlite3 3.51 refuses it in a STRICT table
-// outright — so neither the mapping nor the report is the one ANY gets.
+// outright — so neither the mapping nor the report is the one ANY gets: both columns take the
+// NUMERIC one.
 TEST_CASE("codegen: CREATE TABLE - a type name holding `any` is not ANY") {
     const auto result = generateFull("CREATE TABLE t (a COMPANY, b ANYTHING);");
     REQUIRE(result.code == "struct T {\n"
@@ -2555,6 +2557,69 @@ TEST_CASE("codegen: CREATE TABLE - a type name holding `any` is not ANY") {
                            "    make_table(\"t\",\n"
                            "        make_column(\"a\", &T::a),\n"
                            "        make_column(\"b\", &T::b)));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{
+                                   {kNumericAffinityWarning("a", "COMPANY"), SourceLocation{1, 19}, 7},
+                                   {kNumericAffinityWarning("b", "ANYTHING"), SourceLocation{1, 30}, 8},
+                               });
+    REQUIRE(result.errors.empty());
+}
+
+// sqlite_orm declares a column by the type_printer of its member, and none prints NUMERIC: a
+// column SQLite gives NUMERIC affinity is mapped to `double` and created REAL, which stores `1` as
+// `real|1.0` where sqlite3 3.51 stores `integer|1`. The mapping stays — the member reads both
+// back as the same value — and the report says what the created schema loses. The rule is the
+// last of SQLite's five, so it is every name holding none of the others' substrings.
+TEST_CASE("codegen: CREATE TABLE - a column of NUMERIC affinity is reported") {
+    const auto result = generateFull("CREATE TABLE t (x NUMERIC, d DATETIME, s STRING);");
+    REQUIRE(result.code == "struct T {\n"
+                           "    std::optional<double> x;\n"
+                           "    std::optional<double> d;\n"
+                           "    std::optional<double> s;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_table(\"t\",\n"
+                           "        make_column(\"x\", &T::x),\n"
+                           "        make_column(\"d\", &T::d),\n"
+                           "        make_column(\"s\", &T::s)));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{
+                                   {kNumericAffinityWarning("x", "NUMERIC"), SourceLocation{1, 19}, 7},
+                                   {kNumericAffinityWarning("d", "DATETIME"), SourceLocation{1, 30}, 8},
+                                   {kNumericAffinityWarning("s", "STRING"), SourceLocation{1, 42}, 6},
+                               });
+    REQUIRE(result.errors.empty());
+}
+
+// The other four affinities are declared by a member type whose type_printer gives the same one
+// back, and a BOOLEAN — NUMERIC to SQLite — maps to `bool`, declared INTEGER, an affinity that
+// stores exactly what NUMERIC does (the two part only in a CAST). None of them is reported, and
+// neither is a column with no type, which is BLOB affinity, nor POINT, which holds `INT` and is
+// INTEGER affinity to SQLite, the first rule winning.
+TEST_CASE("codegen: CREATE TABLE - no NUMERIC report for the other affinities or BOOLEAN") {
+    const auto result =
+        generateFull("CREATE TABLE t (a INTEGER, b VARCHAR(5), c BLOB, d DOUBLE PRECISION, e FLOAT, f BOOLEAN, g, "
+                     "h POINT);");
+    REQUIRE(result.code == "struct T {\n"
+                           "    std::optional<int64_t> a;\n"
+                           "    std::optional<std::string> b;\n"
+                           "    std::optional<std::vector<char>> c;\n"
+                           "    std::optional<double> d;\n"
+                           "    std::optional<double> e;\n"
+                           "    std::optional<bool> f;\n"
+                           "    std::optional<std::vector<char>> g;\n"
+                           "    std::optional<int64_t> h;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_table(\"t\",\n"
+                           "        make_column(\"a\", &T::a),\n"
+                           "        make_column(\"b\", &T::b),\n"
+                           "        make_column(\"c\", &T::c),\n"
+                           "        make_column(\"d\", &T::d),\n"
+                           "        make_column(\"e\", &T::e),\n"
+                           "        make_column(\"f\", &T::f),\n"
+                           "        make_column(\"g\", &T::g),\n"
+                           "        make_column(\"h\", &T::h)));");
     REQUIRE(result.warnings.empty());
     REQUIRE(result.errors.empty());
 }

@@ -3715,6 +3715,54 @@ TEST_CASE("generateSqliteSchemaHeader: an ANY column of a STRICT table reads eve
             "7,blob");
 }
 
+// sqlite_orm declares a column by the type_printer of its member, and none of them prints NUMERIC,
+// so a NUMERIC column mapped to `double` is created REAL: sqlite3 3.51 keeps `1` as `integer|1`
+// in the declared column and as `real|1.0` in the created one. A database the header was generated
+// from keeps its NUMERIC column, because `sync_schema()` does not compare types; a database the
+// header creates gets the REAL one. Both halves are what the column warning says.
+TEST_CASE("generateSqliteSchemaHeader: a NUMERIC column is created REAL and an existing one is kept") {
+    TempDbFile file{makeTempDbPath()};
+    execSql(file.path, "CREATE TABLE t_num (id INTEGER PRIMARY KEY, x NUMERIC);");
+    execSql(file.path, "INSERT INTO t_num VALUES (1, 1);");
+
+    SqliteSchemaReader reader(file.path.string());
+    const ProcessSqliteSchemaResult schema = processSqliteSchema(reader);
+    const CodeGenResult header = generateSqliteSchemaHeader(schema);
+    REQUIRE(header.errors.empty());
+    REQUIRE(header.code == "#pragma once\n\n"
+                           "#include <sqlite_orm/sqlite_orm.h>\n"
+                           "#include <cstdint>\n"
+                           "#include <optional>\n"
+                           "#include <string>\n"
+                           "#include <vector>\n\n"
+                           "struct TNum {\n"
+                           "    std::optional<int64_t> id;\n"
+                           "    std::optional<double> x;\n"
+                           "};\n\n\n"
+                           "inline auto make_sqlite_schema_storage(const std::string& db_path) {\n"
+                           "    using namespace sqlite_orm;\n"
+                           "    return make_storage(db_path,\n"
+                           "        make_table(\"t_num\",\n"
+                           "        make_column(\"id\", &TNum::id, primary_key()),\n"
+                           "        make_column(\"x\", &TNum::x)));\n"
+                           "}\n");
+    REQUIRE(header.warnings == std::vector<CodegenWarning>{
+                                   {kNumericAffinityWarning("x", "NUMERIC"), SourceLocation{1, 47}, 7},
+                               });
+
+    constexpr std::string_view kInsert = R"(    TNum written;
+    written.x = 1.0;
+    storage.insert(written);
+)";
+    REQUIRE(syncSchemaProbeOutput(header.code, file.path, kInsert) == "t_num=already_in_sync\n");
+    REQUIRE(queryText(file.path, "SELECT group_concat(typeof(x), ',') FROM t_num;") == "integer,integer");
+
+    TempDbFile created{makeTempDbPath()};
+    REQUIRE(syncSchemaProbeOutput(header.code, created.path, kInsert) == "t_num=new_table_created\n");
+    REQUIRE(queryText(created.path, "SELECT type FROM pragma_table_info('t_num') WHERE name = 'x';") == "REAL");
+    REQUIRE(queryText(created.path, "SELECT typeof(x) || '|' || x FROM t_num;") == "real|1.0");
+}
+
 // sqlite_orm syncs the database objects of a storage in declaration order only in the revisions
 // after the v1.9.1 release: the release itself walks them backwards, so an index or a trigger
 // written after the table it is made for reaches SQLite before that table exists and

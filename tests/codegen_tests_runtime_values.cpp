@@ -3091,19 +3091,33 @@ TEST_CASE("runtime: a CASE over an integer and a REAL branch keeps both values")
             std::vector<std::string>{"9007199254740993", "9223372036854775807", "1.5"});
 }
 
-// What the widening over the branches still cannot reach: `inferTypeFromNode` answers `int` for a
-// node whose type the operation knows rather than the literal under it — a concatenation, a CAST,
-// a function call, a JSON arrow — so such a branch widens nothing and the CASE is read through an
-// `int`. SQLite answers `7x` for the statement below over a = 7 (checked against sqlite3 3.51) and
-// the generated select answers 7. Closing this takes typing an arbitrary SQLite expression, which
-// is its own card; the case pins what a user gets until then, and the COVERAGE.md row that says so.
-TEST_CASE("runtime: a CASE branch typed by its operation is still read through an int") {
+// A concatenation and a JSON arrow answer with text, so a branch holding one widens the CASE to
+// the `std::string` that reads it back: SQLite answers `7x` for the first statement below over
+// a = 7 (checked against sqlite3 3.51), and so does the generated select.
+TEST_CASE("runtime: a CASE branch holding a concatenation is read through a string") {
     const std::vector<std::string> statements{
         generate("SELECT CASE WHEN a THEN a || 'x' ELSE 1 END;"),
     };
     REQUIRE(statements == std::vector<std::string>{
-                              "auto rows = storage.select(as_optional(case_<int>().when(&User::a, "
+                              "auto rows = storage.select(as_optional(case_<std::string>().when(&User::a, "
                               "then(c(&User::a) || \"x\")).else_(1).end()));",
+                          });
+    REQUIRE(selectedValues(statements) == std::vector<std::string>{"7x"});
+}
+
+// What the widening over the branches still cannot reach: `inferTypeFromNode` answers `int` for a
+// node whose type the operation knows rather than the literal under it — a CAST, a function call —
+// so such a branch widens nothing and the CASE is read through an `int`. SQLite answers `7x` for
+// the statement below over a = 7 (checked against sqlite3 3.51) and the generated select answers
+// 7. Closing this takes typing an arbitrary SQLite expression, which is its own card; the case pins
+// what a user gets until then, and the COVERAGE.md row that says so.
+TEST_CASE("runtime: a CASE branch typed by its operation is still read through an int") {
+    const std::vector<std::string> statements{
+        generate("SELECT CASE WHEN a THEN trim(a || 'x') ELSE 1 END;"),
+    };
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select(as_optional(case_<int>().when(&User::a, "
+                              "then(trim(c(&User::a) || \"x\"))).else_(1).end()));",
                           });
     REQUIRE(selectedValues(statements) == std::vector<std::string>{"7"});
 }

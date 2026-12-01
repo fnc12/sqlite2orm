@@ -49,12 +49,14 @@ namespace sqlite2orm {
         const AstNode& rightNode = generatedOperandNode(*binaryOp->rhs);
 
         if (auto* leftCol = dynamic_cast<const ColumnRefNode*>(&leftNode)) {
-            this->context.registerPrefixColumn(toCppIdentifier(leftCol->columnName),
-                                               this->context.inferTypeFromNode(rightNode));
+            this->context.registerPrefixColumn(
+                toCppIdentifier(leftCol->columnName),
+                this->context.inferTypeFromOperandBeside(binaryOp->binaryOperator, rightNode));
         }
         if (auto* rightCol = dynamic_cast<const ColumnRefNode*>(&rightNode)) {
-            this->context.registerPrefixColumn(toCppIdentifier(rightCol->columnName),
-                                               this->context.inferTypeFromNode(leftNode));
+            this->context.registerPrefixColumn(
+                toCppIdentifier(rightCol->columnName),
+                this->context.inferTypeFromOperandBeside(binaryOp->binaryOperator, leftNode));
         }
 
         auto decisionPoints = std::move(leftResult.decisionPoints);

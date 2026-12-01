@@ -397,7 +397,14 @@ namespace sqlite2orm {
 
     void CodeGeneratorContext::registerColumn(const std::string& cppName, const std::string& cppType) {
         auto [it, inserted] = this->columnTypes.try_emplace(cppName, cppType);
-        if (!inserted && it->second == "int" && cppType != "int") {
+        if (inserted || it->second == cppType) {
+            return;
+        }
+        // `int` is also the field every reference to a column registers before anything is known
+        // of it, so it gives way to whatever a use of the column infers. A `bool` gives way to a
+        // type wider than that `int` in the same way: in `x = (a > 1) AND x = 3.5` the column holds
+        // 3.5 as well.
+        if (it->second == "int" || (it->second == "bool" && cppType != "int")) {
             it->second = cppType;
         }
     }
@@ -407,6 +414,31 @@ namespace sqlite2orm {
             return;
         }
         this->registerColumn(cppName, cppType);
+    }
+
+    std::string CodeGeneratorContext::inferTypeFromOperandBeside(BinaryOperator binaryOperator,
+                                                                 const AstNode& otherOperand) const {
+        std::string otherType = this->inferTypeFromNode(otherOperand);
+        switch (binaryOperator) {
+            case BinaryOperator::add:
+            case BinaryOperator::subtract:
+            case BinaryOperator::multiply:
+            case BinaryOperator::divide:
+            case BinaryOperator::modulo:
+            case BinaryOperator::bitwiseAnd:
+            case BinaryOperator::bitwiseOr:
+            case BinaryOperator::shiftLeft:
+            case BinaryOperator::shiftRight:
+                // `amount * (status = 'paid')` multiplies the amount by the 0 or 1 of the
+                // comparison, and `(a || b) * c` reads the text as a number: the column is the
+                // number either way, not the `bool` or `std::string` the other operand is.
+                if (otherType != "int" && otherType != "int64_t" && otherType != "double") {
+                    return "int";
+                }
+                return otherType;
+            default:
+                return otherType;
+        }
     }
 
     std::string CodeGeneratorContext::syntheticColumnCppType(std::string_view cppIdentifier) const {
@@ -433,6 +465,11 @@ namespace sqlite2orm {
         if (dynamic_cast<const BoolLiteralNode*>(&valueNode))
             return "bool";
         if (auto* unaryOperator = dynamic_cast<const UnaryOperatorNode*>(&valueNode)) {
+            if (unaryOperator->unaryOperator == UnaryOperator::logicalNot) {
+                // NOT answers with the 0 or 1 of a truth value whatever it negates, the `bool` a
+                // view column holding it is given by `ViewFieldTypeInferrer`.
+                return "bool";
+            }
             if (unaryOperator->unaryOperator == UnaryOperator::bitwiseNot) {
                 // `~` is a 64-bit complement in SQLite, and it takes a value out of the int32
                 // range as readily as it brings one back in: `~2147483648` is -2147483649. The
@@ -494,6 +531,13 @@ namespace sqlite2orm {
             // leaves the int32 range even where both operands sit inside it: `2147483647 + 1` is
             // 2147483648. The same widening `ViewFieldTypeInferrer` applies to a view column.
             switch (binaryOperator->binaryOperator) {
+                case BinaryOperator::concatenate:
+                case BinaryOperator::jsonArrow:
+                case BinaryOperator::jsonArrow2:
+                    // `||` answers with TEXT whatever it joins — `SELECT typeof(1 || 2)` is text —
+                    // and so do `->` and `->>` as `ViewFieldTypeInferrer` reads them, so the field
+                    // compared against one is the `std::string` it holds rather than an `int`.
+                    return "std::string";
                 case BinaryOperator::add:
                 case BinaryOperator::subtract:
                 case BinaryOperator::multiply:
@@ -511,8 +555,18 @@ namespace sqlite2orm {
                 case BinaryOperator::shiftRight:
                     return "int64_t";
                 default:
-                    break;
+                    // Every other binary operator compares or combines truth values, and answers
+                    // with the 0 or 1 SQLite spells TRUE and FALSE as: `SELECT 1 > 2` is 0.
+                    return "bool";
             }
+        }
+        if (dynamic_cast<const IsNullNode*>(&valueNode) || dynamic_cast<const IsNotNullNode*>(&valueNode) ||
+            dynamic_cast<const BetweenNode*>(&valueNode) || dynamic_cast<const InNode*>(&valueNode) ||
+            dynamic_cast<const ExistsNode*>(&valueNode) || dynamic_cast<const LikeNode*>(&valueNode) ||
+            dynamic_cast<const GlobNode*>(&valueNode) || dynamic_cast<const MatchNode*>(&valueNode)) {
+            // The predicates answer with a truth value as well, the same set `ViewFieldTypeInferrer`
+            // gives a view column `bool` for.
+            return "bool";
         }
         return "int";
     }

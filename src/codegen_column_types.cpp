@@ -98,6 +98,26 @@ namespace sqlite2orm {
             return normalizeSqlName(column.typeName) == "any";
         }
 
+        /**
+         *  Whether SQLite gives a column declared `typeName` NUMERIC affinity: the last of the five
+         *  rules of https://sqlite.org/datatype3.html#determination_of_column_affinity, taken by
+         *  every non-empty name holding none of `INT`, `CHAR`, `CLOB`, `TEXT`, `BLOB`, `REAL`,
+         *  `FLOA` or `DOUB` — NUMERIC and DECIMAL(10, 2), but also DATE, DATETIME, BOOLEAN and
+         *  STRING.
+         */
+        bool typeNameHasNumericAffinity(std::string_view typeName) {
+            const std::string lower = toLowerAscii(typeName);
+            if (lower.empty()) {
+                return false;
+            }
+            for (std::string_view other: {"int", "char", "clob", "text", "blob", "real", "floa", "doub"}) {
+                if (lower.find(other) != std::string::npos) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
     }  // namespace
 
     bool columnAloneInTableKeyIsRowidAlias(const CreateTableNode& createTable, const ColumnDef& column) {
@@ -141,6 +161,27 @@ namespace sqlite2orm {
                        "is mapped to double. Affinity is not a constraint — text NUMERIC affinity cannot convert is "
                        "still stored as text, and `'x'` in this column reads back through the member as 0";
         }
+        if (!column.typeNameLocation) {
+            return CodegenWarning{std::move(message)};
+        }
+        return CodegenWarning{std::move(message), *column.typeNameLocation, underlineLengthOf(column.typeName)};
+    }
+
+    std::optional<CodegenWarning> numericColumnTypeWarning(const CreateTableNode& createTable,
+                                                           const ColumnDef& column) {
+        // ANY has a report of its own, and a column mapped to anything but `double` — the `bool`
+        // of a BOOLEAN, declared INTEGER — is declared with an affinity that stores what NUMERIC
+        // does: the two differ only in a CAST.
+        if (columnTypeIsAny(column) || !typeNameHasNumericAffinity(column.typeName) ||
+            sqliteColumnTypeToCpp(createTable, column) != "double") {
+            return std::nullopt;
+        }
+        std::string message = "column `" + stripIdentifierQuotes(column.name) + "` is declared " + column.typeName +
+                              ", which SQLite gives NUMERIC affinity, and sqlite_orm has no member type it declares "
+                              "a NUMERIC column with: the column is mapped to double, so a table `sync_schema()` "
+                              "creates declares it REAL, and a whole number stored there is kept as a REAL (1 is "
+                              "stored as 1.0) where this column keeps an INTEGER. A table that already exists keeps "
+                              "its NUMERIC column — `sync_schema()` does not compare column types";
         if (!column.typeNameLocation) {
             return CodegenWarning{std::move(message)};
         }

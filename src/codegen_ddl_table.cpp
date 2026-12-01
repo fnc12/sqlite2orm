@@ -129,6 +129,9 @@ namespace sqlite2orm {
             if (auto anyWarning = anyColumnTypeWarning(createTable, column)) {
                 warnings.push_back(std::move(*anyWarning));
             }
+            if (auto numericWarning = numericColumnTypeWarning(createTable, column)) {
+                warnings.push_back(std::move(*numericWarning));
+            }
             std::string memberDeclaration = nullable ? "std::optional<" + cppType + "> " + cppName + ";\n"
                                                      : cppType + " " + cppName + defaultInitializer(cppType) + ";\n";
             structDeclaration += "    " + memberDeclaration;

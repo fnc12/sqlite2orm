@@ -207,6 +207,20 @@ namespace sqlite2orm {
     std::optional<CodegenWarning> anyColumnTypeWarning(const CreateTableNode& createTable, const ColumnDef& column);
 
     /**
+     *  The report for a column SQLite gives NUMERIC affinity and this generator maps to `double`:
+     *  sqlite_orm declares a column by the `type_printer` of its member type, and none of them
+     *  prints NUMERIC, so the table `sync_schema()` creates declares the column REAL. The two
+     *  affinities store a value differently — sqlite3 3.51 keeps `INSERT … VALUES (1)` as
+     *  `integer|1` in a NUMERIC column and as `real|1.0` in a REAL one — and the member reads both
+     *  back as the same `double`, so it is the schema a new database gets that differs, not the
+     *  values read. A table that already exists is left as it is, because `sync_schema()`
+     *  compares a column by name, notnull, default, pk and hidden and never by type. `ANY` has a
+     *  report of its own (`anyColumnTypeWarning`); a BOOLEAN maps to `bool`, declared INTEGER,
+     *  whose affinity stores what NUMERIC does. The span covers the type name.
+     */
+    std::optional<CodegenWarning> numericColumnTypeWarning(const CreateTableNode& createTable, const ColumnDef& column);
+
+    /**
      *  Whether a table-level PRIMARY KEY naming `column` and nothing besides it would make the
      *  column the rowid alias of `createTable` — the column SQLite stores the rowid itself in
      *  rather than beside. This is the rule `columnIsRowidAlias` reads a written key by, asked

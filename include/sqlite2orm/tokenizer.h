@@ -51,6 +51,8 @@ namespace sqlite2orm {
         Token readBlobLiteral(SourceLocation loc);
         Token readBindParameter(SourceLocation loc);
         Token readOperatorOrPunctuation(SourceLocation loc);
+        /** Turns WINDOW, OVER and FILTER into identifiers where SQLite's tokenizer does. */
+        static void foldWindowKeywords(std::vector<Token>& tokens);
     };
 
 }  // namespace sqlite2orm

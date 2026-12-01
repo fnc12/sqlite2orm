@@ -638,6 +638,86 @@ TEST_CASE("tokenizer: ISNULL and NOTNULL keywords") {
                                               });
 }
 
+// SQLite 3.51.0 decides these three by their neighbours: `SELECT count(*) FILTER` and
+// `SELECT 1 FROM t window` run, each naming a column or a table with the word.
+TEST_CASE("tokenizer: WINDOW, OVER and FILTER are keywords only where their clause opens") {
+    SECTION("FILTER after a call and before a parenthesis") {
+        REQUIRE(tokenize("f() FILTER (") == std::vector<Token>{
+                                                {TokenType::identifier, "f"},
+                                                {TokenType::leftParen, "("},
+                                                {TokenType::rightParen, ")"},
+                                                {TokenType::kwFilter, "FILTER"},
+                                                {TokenType::leftParen, "("},
+                                                {TokenType::eof},
+                                            });
+    }
+    SECTION("FILTER with no parenthesis after it") {
+        REQUIRE(tokenize("f() FILTER") == std::vector<Token>{
+                                              {TokenType::identifier, "f"},
+                                              {TokenType::leftParen, "("},
+                                              {TokenType::rightParen, ")"},
+                                              {TokenType::identifier, "FILTER"},
+                                              {TokenType::eof},
+                                          });
+    }
+    SECTION("FILTER that does not follow a call") {
+        REQUIRE(tokenize("x FILTER (") == std::vector<Token>{
+                                              {TokenType::identifier, "x"},
+                                              {TokenType::identifier, "FILTER"},
+                                              {TokenType::leftParen, "("},
+                                              {TokenType::eof},
+                                          });
+    }
+    SECTION("OVER after a call and before a parenthesis or a window name") {
+        REQUIRE(tokenize("f() OVER (") == std::vector<Token>{
+                                              {TokenType::identifier, "f"},
+                                              {TokenType::leftParen, "("},
+                                              {TokenType::rightParen, ")"},
+                                              {TokenType::kwOver, "OVER"},
+                                              {TokenType::leftParen, "("},
+                                              {TokenType::eof},
+                                          });
+        REQUIRE(tokenize("f() OVER abort") == std::vector<Token>{
+                                                  {TokenType::identifier, "f"},
+                                                  {TokenType::leftParen, "("},
+                                                  {TokenType::rightParen, ")"},
+                                                  {TokenType::kwOver, "OVER"},
+                                                  {TokenType::kwAbort, "abort"},
+                                                  {TokenType::eof},
+                                              });
+    }
+    SECTION("OVER before a reserved word") {
+        REQUIRE(tokenize("f() OVER FROM") == std::vector<Token>{
+                                                 {TokenType::identifier, "f"},
+                                                 {TokenType::leftParen, "("},
+                                                 {TokenType::rightParen, ")"},
+                                                 {TokenType::identifier, "OVER"},
+                                                 {TokenType::kwFrom, "FROM"},
+                                                 {TokenType::eof},
+                                             });
+    }
+    SECTION("WINDOW before a name and AS") {
+        REQUIRE(tokenize("WINDOW w AS") == std::vector<Token>{
+                                               {TokenType::kwWindow, "WINDOW"},
+                                               {TokenType::identifier, "w"},
+                                               {TokenType::kwAs, "AS"},
+                                               {TokenType::eof},
+                                           });
+    }
+    SECTION("WINDOW with no definition after it") {
+        REQUIRE(tokenize("t window") == std::vector<Token>{
+                                            {TokenType::identifier, "t"},
+                                            {TokenType::identifier, "window"},
+                                            {TokenType::eof},
+                                        });
+        REQUIRE(tokenize("WINDOW w") == std::vector<Token>{
+                                            {TokenType::identifier, "WINDOW"},
+                                            {TokenType::identifier, "w"},
+                                            {TokenType::eof},
+                                        });
+    }
+}
+
 TEST_CASE("tokenizer: unexpected character") {
     REQUIRE_THROWS_AS(tokenize("SELECT # FROM"), TokenizeError);
 }

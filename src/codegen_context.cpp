@@ -397,7 +397,14 @@ namespace sqlite2orm {
 
     void CodeGeneratorContext::registerColumn(const std::string& cppName, const std::string& cppType) {
         auto [it, inserted] = this->columnTypes.try_emplace(cppName, cppType);
-        if (!inserted && it->second == "int" && cppType != "int") {
+        if (inserted || it->second == cppType) {
+            return;
+        }
+        // `int` is also the field every reference to a column registers before anything is known
+        // of it, so it gives way to whatever a use of the column infers. A `bool` gives way to a
+        // type wider than that `int` in the same way: in `x = (a > 1) AND x = 3.5` the column holds
+        // 3.5 as well.
+        if (it->second == "int" || (it->second == "bool" && cppType != "int")) {
             it->second = cppType;
         }
     }

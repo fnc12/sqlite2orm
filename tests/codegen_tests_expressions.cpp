@@ -2622,6 +2622,15 @@ TEST_CASE("codegen: prefix - inferred bool from a comparison and the predicates"
     REQUIRE(prefixFor("x = EXISTS (SELECT 1)") == "struct User {\n    bool x = false;\n};");
 }
 
+// A truth value is the narrowest thing a column is compared against, so a wider use of the same
+// column takes the field over from it in either order.
+TEST_CASE("codegen: prefix - inferred bool gives way to a wider use of the column") {
+    REQUIRE(prefixFor("x = (a > 1) AND x = 3.5") == "struct User {\n    int a = 0;\n    double x = 0.0;\n};");
+    REQUIRE(prefixFor("x = 3.5 AND x = (a > 1)") == "struct User {\n    int a = 0;\n    double x = 0.0;\n};");
+    REQUIRE(prefixFor("x = (a > 1) AND x = 'a' || 'b'") == "struct User {\n    int a = 0;\n    std::string x;\n};");
+    REQUIRE(prefixFor("x = (a > 1) AND x = 3000000000") == "struct User {\n    int a = 0;\n    int64_t x = 0;\n};");
+}
+
 // The same inference answers for BETWEEN, for IN and for the result type of a CASE, so a literal
 // beyond int32 widens the field there too.
 TEST_CASE("codegen: int64_t literal widens BETWEEN, IN and CASE") {

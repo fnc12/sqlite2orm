@@ -1106,6 +1106,17 @@ namespace sqlite2orm {
      *  (`CAST(1.5 AS BOOLEAN)` is 1.5 in SQLite, 1 here): sqlite_orm has no cast that prints NUMERIC.
      */
     std::string castTypeToCpp(std::string_view typeName);
+    /**
+     *  The report for a CAST to a name SQLite gives NUMERIC affinity — NUMERIC, DECIMAL(10, 2),
+     *  DATE, BOOLEAN, ANY, any name it does not know. Such a CAST keeps a whole number an INTEGER
+     *  and a fractional one a REAL, and sqlite_orm has no cast that writes NUMERIC, so the one
+     *  `castTypeToCpp` picks converts to another affinity: `cast<double>` writes `CAST(… AS REAL)`,
+     *  which over a = 7 answers `CAST(a AS NUMERIC) / 2` with 3.5 where sqlite3 3.51 answers 3,
+     *  `CAST(a AS NUMERIC) || 'x'` with '7.0x' where it answers '7x', and rounds 9007199254740993;
+     *  the `cast<int64_t>` of a BOOLEAN writes `CAST(… AS INTEGER)`, which truncates 1.5 to 1.
+     *  Nothing for a CAST to any other affinity. Anchored at the CAST.
+     */
+    std::optional<CodegenWarning> numericCastWarning(const CastNode& castNode);
     std::string defaultInitializer(std::string_view cppType);
     std::string toStructName(std::string_view sqlName);
 

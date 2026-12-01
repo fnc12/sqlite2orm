@@ -46,7 +46,15 @@ TEST_CASE("codegen: CREATE VIEW - a CAST to BOOLEAN is not read into a bool fiel
                            "\n"
                            "auto storage = make_storage(\"\",\n"
                            "    make_view<V>(select(cast<int64_t>(7))));");
-    REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("v", 1)});
+    REQUIRE(result.warnings ==
+            std::vector<CodegenWarning>{
+                {"CAST to BOOLEAN converts by NUMERIC affinity, which keeps a whole number an INTEGER and a "
+                 "fractional one a REAL, and sqlite_orm has no cast that writes NUMERIC: it is generated as "
+                 "`cast<int64_t>`, which writes CAST(… AS INTEGER) and truncates a fractional value (CAST(1.5 AS "
+                 "BOOLEAN) is 1.5 in SQLite and 1 here)",
+                 SourceLocation{1, 25},
+                 18},
+                cpp26ViewWarning("v", 1)});
 }
 
 // A view is created from the text sqlite_orm serializes its body into, the way a table and a

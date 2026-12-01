@@ -2347,6 +2347,52 @@ TEST_CASE("codegen: CAST - NUMERIC") {
     REQUIRE(generate("CAST(a AS NUMERIC)") == "cast<double>(&User::a)");
 }
 
+// A CAST to a name of NUMERIC affinity keeps a whole number an INTEGER, and sqlite_orm has no cast
+// that writes NUMERIC: the `cast<double>` it is generated as writes CAST(… AS REAL), and sqlite3
+// 3.51 answers `CAST(a AS NUMERIC) / 2` over a = 7 with 3 where the generated SQL answers 3.5,
+// `CAST(a AS NUMERIC) || 'x'` with '7x' where it answers '7.0x'. Reported at the CAST.
+TEST_CASE("codegen: CAST to a NUMERIC-affinity name warns that it is a CAST to REAL") {
+    const auto numericWarning = [](std::string_view typeName, SourceLocation location, std::size_t length) {
+        return CodegenWarning{"CAST to " + std::string(typeName) +
+                                  " converts by NUMERIC affinity, which keeps a whole number an INTEGER and a "
+                                  "fractional one a REAL, and sqlite_orm has no cast that writes NUMERIC: it is "
+                                  "generated as `cast<double>`, which writes CAST(… AS REAL) and turns a whole "
+                                  "number into a REAL — over 7, `/ 2` answers 3.5 where SQLite answers 3 and "
+                                  "`|| 'x'` '7.0x' where it answers '7x', and an integer past 2^53 loses precision",
+                              location,
+                              length};
+    };
+    REQUIRE(generateFull("CAST(a AS NUMERIC)").warnings ==
+            std::vector<CodegenWarning>{numericWarning("NUMERIC", SourceLocation{1, 1}, 18)});
+    REQUIRE(generateFull("CAST(a AS NUMERIC) / 2").warnings ==
+            std::vector<CodegenWarning>{numericWarning("NUMERIC", SourceLocation{1, 1}, 18)});
+    REQUIRE(generateFull("1 + CAST(a AS DECIMAL(10, 2))").warnings ==
+            std::vector<CodegenWarning>{numericWarning("DECIMAL(10, 2)", SourceLocation{1, 5}, 25)});
+    REQUIRE(generateFull("CAST(a AS DATE)").warnings ==
+            std::vector<CodegenWarning>{numericWarning("DATE", SourceLocation{1, 1}, 15)});
+    REQUIRE(generateFull("CAST(a AS FOO)").warnings ==
+            std::vector<CodegenWarning>{numericWarning("FOO", SourceLocation{1, 1}, 14)});
+    // Every other affinity has a cast that writes it, and is silent.
+    REQUIRE(generateFull("CAST(a AS INTEGER)").warnings.empty());
+    REQUIRE(generateFull("CAST(a AS REAL)").warnings.empty());
+    REQUIRE(generateFull("CAST(a AS VARCHAR(5))").warnings.empty());
+    REQUIRE(generateFull("CAST(a AS BLOB)").warnings.empty());
+}
+
+// BOOLEAN falls through to NUMERIC affinity as well, and the `cast<int64_t>` it is generated as
+// writes CAST(… AS INTEGER): SQLite answers `CAST(1.5 AS BOOLEAN)` with 1.5, the generated SQL
+// with 1.
+TEST_CASE("codegen: CAST to BOOLEAN warns that it truncates a fractional value") {
+    REQUIRE(generateFull("CAST(a AS BOOLEAN)").warnings ==
+            std::vector<CodegenWarning>{
+                {"CAST to BOOLEAN converts by NUMERIC affinity, which keeps a whole number an INTEGER "
+                 "and a fractional one a REAL, and sqlite_orm has no cast that writes NUMERIC: it is "
+                 "generated as `cast<int64_t>`, which writes CAST(… AS INTEGER) and truncates a "
+                 "fractional value (CAST(1.5 AS BOOLEAN) is 1.5 in SQLite and 1 here)",
+                 SourceLocation{1, 1},
+                 18}});
+}
+
 TEST_CASE("codegen: searched CASE") {
     REQUIRE(generate("CASE WHEN a > 0 THEN 'pos' ELSE 'neg' END") ==
             "case_<std::string>().when(c(&User::a) > 0, then(\"pos\")).else_(\"neg\").end()");

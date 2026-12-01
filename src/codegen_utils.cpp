@@ -963,6 +963,26 @@ namespace sqlite2orm {
         return "double";
     }
 
+    std::optional<CodegenWarning> numericCastWarning(const CastNode& castNode) {
+        if (typeNameAffinity(castNode.typeName) != TypeAffinity::numeric) {
+            return std::nullopt;
+        }
+        const std::string cppType = castTypeToCpp(castNode.typeName);
+        std::string message = "CAST to " + castNode.typeName +
+                              " converts by NUMERIC affinity, which keeps a whole number an INTEGER and a "
+                              "fractional one a REAL, and sqlite_orm has no cast that writes NUMERIC: ";
+        if (cppType == "int64_t") {
+            message += "it is generated as `cast<int64_t>`, which writes CAST(… AS INTEGER) and truncates a "
+                       "fractional value (CAST(1.5 AS " +
+                       castNode.typeName + ") is 1.5 in SQLite and 1 here)";
+        } else {
+            message += "it is generated as `cast<double>`, which writes CAST(… AS REAL) and turns a whole "
+                       "number into a REAL — over 7, `/ 2` answers 3.5 where SQLite answers 3 and `|| 'x'` "
+                       "'7.0x' where it answers '7x', and an integer past 2^53 loses precision";
+        }
+        return sourceSpanWarning(std::move(message), castNode);
+    }
+
     std::string defaultInitializer(std::string_view cppType) {
         if (cppType == "int" || cppType == "int64_t")
             return " = 0";

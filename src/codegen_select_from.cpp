@@ -23,6 +23,19 @@ namespace sqlite2orm {
     }
 
     /**
+     *  Whether `fromClause` reads `tableName` as a source written without an alias. Such a source
+     *  is the one the bare table name qualifies — `FROM t AS x JOIN t ON x.id = t.id` reads the
+     *  table twice, and `t.id` is the column of the second source, not of `x` — so the name is
+     *  not handed to an aliased source of the same table.
+     */
+    bool fromClauseHasUnaliasedSource(const std::vector<FromClauseItem>& fromClause, std::string_view tableName) {
+        const auto tableKey = normalizeSqlIdentifier(tableName);
+        return std::any_of(fromClause.begin(), fromClause.end(), [&](const FromClauseItem& item) {
+            return !item.table.alias && normalizeSqlIdentifier(item.table.tableName) == tableKey;
+        });
+    }
+
+    /**
      *  Whether the join generated for `item` gives up the reordering barrier the SQL asked
      *  for. A comma and a written `CROSS JOIN` both parse as `crossJoin` and answer the same
      *  rows, but only the keyword keeps SQLite from reordering the tables: measured on 3.51.0

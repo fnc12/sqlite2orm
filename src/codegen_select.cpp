@@ -138,11 +138,16 @@ namespace sqlite2orm {
                 std::string mappedStructName = structForFromTable(ft.tableName);
                 this->context.fromTableAliasToStructName[ft.tableName] = mappedStructName;
                 if (ft.alias && !isCteKey(ft.tableName)) {
+                    // The table name reaches the aliased source too, unless the FROM also reads
+                    // the table unaliased: that source is the one the bare name qualifies.
+                    const bool tableNameNamesAlias = !fromClauseHasUnaliasedSource(selectNode.fromClause, ft.tableName);
                     if (this->context.useCpp20TableAliasStyle()) {
                         std::string varName = toCppIdentifier(*ft.alias);
                         TableAliasInfo info{varName, mappedStructName, ft.tableName};
                         this->context.activeTableAliases[*ft.alias] = info;
-                        this->context.activeTableAliases[ft.tableName] = info;
+                        if (tableNameNamesAlias) {
+                            this->context.activeTableAliases[ft.tableName] = info;
+                        }
                         this->context.declareCpp20TableAlias(
                             Cpp20TableAliasDeclaration{varName, mappedStructName, stripIdentifierQuotes(*ft.alias)});
                     } else {
@@ -150,7 +155,9 @@ namespace sqlite2orm {
                         std::string ormAlias = "alias_" + std::string(1, letter) + "<" + mappedStructName + ">";
                         TableAliasInfo info{ormAlias, mappedStructName, ft.tableName};
                         this->context.activeTableAliases[*ft.alias] = info;
-                        this->context.activeTableAliases[ft.tableName] = info;
+                        if (tableNameNamesAlias) {
+                            this->context.activeTableAliases[ft.tableName] = info;
+                        }
                     }
                     this->context.fromTableAliasToStructName[*ft.alias] = mappedStructName;
                 } else if (ft.alias) {

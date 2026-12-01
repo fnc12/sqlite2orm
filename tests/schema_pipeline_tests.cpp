@@ -3203,6 +3203,197 @@ TEST_CASE("generateSqliteSchemaHeader: the tables FTS5 keeps its index in are fo
     requireCompiles(header.code);
 }
 
+// FTS3 and FTS4 keep their index in tables of their own names: `fts3ShadowName()` claims `_content`,
+// `_docsize`, `_segdir`, `_segments` and `_stat`. The rows below are what sqlite3 3.51, built with
+// FTS3 and FTS4, stores for this schema: `fts3` makes three of the tables, `fts4` all five, and
+// `fts4` with `content=''` all but `_content`. SQLite goes by the name and not by what the module
+// made, so `f4c_content` a user creates beside it is the module's as well — sqlite3 refuses to drop
+// it ("table f4c_content may not be dropped").
+TEST_CASE("generateSqliteSchemaHeader: the tables FTS3 and FTS4 keep their index in are not merged into the storage") {
+    ProcessSqliteSchemaResult schema;
+    schema.statements.push_back(masterRow("table", "docs", "CREATE TABLE docs(id INTEGER PRIMARY KEY, body TEXT)"));
+    schema.statements.push_back(masterRow("table", "f3", "CREATE VIRTUAL TABLE f3 USING fts3(a)"));
+    schema.statements.push_back(
+        masterRow("table", "f3_content", "CREATE TABLE 'f3_content'(docid INTEGER PRIMARY KEY, 'c0a')"));
+    schema.statements.push_back(
+        masterRow("table", "f3_segments", "CREATE TABLE 'f3_segments'(blockid INTEGER PRIMARY KEY, block BLOB)"));
+    schema.statements.push_back(masterRow("table",
+                                          "f3_segdir",
+                                          "CREATE TABLE 'f3_segdir'(level INTEGER,idx INTEGER,start_block "
+                                          "INTEGER,leaves_end_block INTEGER,end_block INTEGER,root BLOB,PRIMARY "
+                                          "KEY(level, idx))"));
+    schema.statements.push_back(masterRow("table", "f4c", "CREATE VIRTUAL TABLE f4c USING fts4(a, content='')"));
+    schema.statements.push_back(
+        masterRow("table", "f4c_docsize", "CREATE TABLE 'f4c_docsize'(docid INTEGER PRIMARY KEY, size BLOB)"));
+    schema.statements.push_back(
+        masterRow("table", "f4c_stat", "CREATE TABLE 'f4c_stat'(id INTEGER PRIMARY KEY, value BLOB)"));
+    schema.statements.push_back(masterRow("table", "f4c_content", "CREATE TABLE f4c_content(x INTEGER PRIMARY KEY)"));
+    REQUIRE(schema.allOk());
+    const CodeGenResult header = generateSqliteSchemaHeader(schema);
+
+    REQUIRE(header.code == "#pragma once\n\n"
+                           "#include <sqlite_orm/sqlite_orm.h>\n"
+                           "#include <cstdint>\n"
+                           "#include <optional>\n"
+                           "#include <string>\n"
+                           "#include <vector>\n\n"
+                           "struct Docs {\n"
+                           "    std::optional<int64_t> id;\n"
+                           "    std::optional<std::string> body;\n"
+                           "};\n\n\n"
+                           "inline auto make_sqlite_schema_storage(const std::string& db_path) {\n"
+                           "    using namespace sqlite_orm;\n"
+                           "    return make_storage(db_path,\n"
+                           "        make_table(\"docs\",\n"
+                           "        make_column(\"id\", &Docs::id, primary_key()),\n"
+                           "        make_column(\"body\", &Docs::body)));\n"
+                           "}\n");
+    REQUIRE(header.warnings ==
+            std::vector<CodegenWarning>{
+                {"CREATE TABLE `f3_content` is an internal FTS3 table of virtual table `f3` and is not merged "
+                 "into make_storage()"},
+                {"CREATE TABLE `f3_segments` is an internal FTS3 table of virtual table `f3` and is not merged "
+                 "into make_storage()"},
+                {"CREATE TABLE `f3_segdir` is an internal FTS3 table of virtual table `f3` and is not merged "
+                 "into make_storage()"},
+                {"CREATE TABLE `f4c_docsize` is an internal FTS4 table of virtual table `f4c` and is not merged "
+                 "into make_storage()"},
+                {"CREATE TABLE `f4c_stat` is an internal FTS4 table of virtual table `f4c` and is not merged "
+                 "into make_storage()"},
+                {"CREATE TABLE `f4c_content` is an internal FTS4 table of virtual table `f4c` and is not merged "
+                 "into make_storage()"},
+                {"CREATE VIRTUAL TABLE `f3` is not merged into make_storage(); run sqlite2orm on its SQL "
+                 "separately"},
+                {"CREATE VIRTUAL TABLE `f4c` is not merged into make_storage(); run sqlite2orm on its SQL "
+                 "separately"}});
+    REQUIRE(header.errors.empty());
+    requireCompiles(header.code);
+}
+
+// R*Tree keeps its index in `_node`, `_parent` and `_rowid` (`rtreeShadowName()`), under `rtree` and
+// `rtree_i32` alike, and Geopoly is the same module underneath with the same three tables. The rows
+// are what sqlite3 3.51, built with R*Tree and Geopoly, stores; the module name is read without
+// regard to case, as SQLite reads it, so `USING RTREE` owns `My_R_node` all the same.
+TEST_CASE("generateSqliteSchemaHeader: the tables R*Tree and Geopoly keep their index in are not merged into the "
+          "storage") {
+    ProcessSqliteSchemaResult schema;
+    schema.statements.push_back(masterRow("table", "r", "CREATE VIRTUAL TABLE r USING rtree(id, x0, x1)"));
+    schema.statements.push_back(
+        masterRow("table", "r_rowid", "CREATE TABLE \"r_rowid\"(rowid INTEGER PRIMARY KEY,nodeno)"));
+    schema.statements.push_back(
+        masterRow("table", "r_node", "CREATE TABLE \"r_node\"(nodeno INTEGER PRIMARY KEY,data)"));
+    schema.statements.push_back(
+        masterRow("table", "r_parent", "CREATE TABLE \"r_parent\"(nodeno INTEGER PRIMARY KEY,parentnode)"));
+    schema.statements.push_back(masterRow("table", "ri", "CREATE VIRTUAL TABLE ri USING rtree_i32(id, x0, x1)"));
+    schema.statements.push_back(
+        masterRow("table", "ri_node", "CREATE TABLE \"ri_node\"(nodeno INTEGER PRIMARY KEY,data)"));
+    schema.statements.push_back(masterRow("table", "g", "CREATE VIRTUAL TABLE g USING geopoly(a)"));
+    schema.statements.push_back(
+        masterRow("table", "g_rowid", "CREATE TABLE \"g_rowid\"(rowid INTEGER PRIMARY KEY,nodeno,a0,a1)"));
+    schema.statements.push_back(masterRow("table", "My_R", "CREATE VIRTUAL TABLE \"My_R\" USING RTREE(id, x0, x1)"));
+    schema.statements.push_back(
+        masterRow("table", "My_R_node", "CREATE TABLE \"My_R_node\"(nodeno INTEGER PRIMARY KEY,data)"));
+    schema.statements.push_back(masterRow("table", "t", "CREATE TABLE t(id INTEGER PRIMARY KEY)"));
+    const CodeGenResult header = generateSqliteSchemaHeader(schema);
+
+    REQUIRE(header.code == "#pragma once\n\n"
+                           "#include <sqlite_orm/sqlite_orm.h>\n"
+                           "#include <cstdint>\n"
+                           "#include <optional>\n"
+                           "#include <string>\n"
+                           "#include <vector>\n\n"
+                           "struct T {\n"
+                           "    std::optional<int64_t> id;\n"
+                           "};\n\n\n"
+                           "inline auto make_sqlite_schema_storage(const std::string& db_path) {\n"
+                           "    using namespace sqlite_orm;\n"
+                           "    return make_storage(db_path,\n"
+                           "        make_table(\"t\",\n"
+                           "        make_column(\"id\", &T::id, primary_key())));\n"
+                           "}\n");
+    REQUIRE(header.warnings ==
+            std::vector<CodegenWarning>{
+                {"CREATE TABLE `r_rowid` is an internal R*Tree table of virtual table `r` and is not merged "
+                 "into make_storage()"},
+                {"CREATE TABLE `r_node` is an internal R*Tree table of virtual table `r` and is not merged "
+                 "into make_storage()"},
+                {"CREATE TABLE `r_parent` is an internal R*Tree table of virtual table `r` and is not merged "
+                 "into make_storage()"},
+                {"CREATE TABLE `ri_node` is an internal R*Tree table of virtual table `ri` and is not merged "
+                 "into make_storage()"},
+                {"CREATE TABLE `g_rowid` is an internal Geopoly table of virtual table `g` and is not merged "
+                 "into make_storage()"},
+                {"CREATE TABLE `My_R_node` is an internal R*Tree table of virtual table `My_R` and is not merged "
+                 "into make_storage()"},
+                {"CREATE VIRTUAL TABLE `r` is not merged into make_storage(); run sqlite2orm on its SQL "
+                 "separately"},
+                {"CREATE VIRTUAL TABLE `ri` is not merged into make_storage(); run sqlite2orm on its SQL "
+                 "separately"},
+                {"CREATE VIRTUAL TABLE `g` is not merged into make_storage(); run sqlite2orm on its SQL "
+                 "separately"},
+                {"CREATE VIRTUAL TABLE `My_R` is not merged into make_storage(); run sqlite2orm on its SQL "
+                 "separately"}});
+    REQUIRE(header.errors.empty());
+    requireCompiles(header.code);
+}
+
+// Every module claims only its own suffixes. sqlite3 3.51 creates and drops `r_data` beside an R*Tree
+// table and `f4_config` and `f4_node` beside an FTS4 one without a word, so they are a user's own;
+// `ri_bogus` is no suffix of anyone's.
+TEST_CASE("generateSqliteSchemaHeader: a suffix of another module is merged as it is") {
+    ProcessSqliteSchemaResult schema;
+    schema.statements.push_back(masterRow("table", "r", "CREATE VIRTUAL TABLE r USING rtree(id, x0, x1)"));
+    schema.statements.push_back(masterRow("table", "r_data", "CREATE TABLE r_data(x INTEGER PRIMARY KEY)"));
+    schema.statements.push_back(masterRow("table", "f4", "CREATE VIRTUAL TABLE f4 USING fts4(a)"));
+    schema.statements.push_back(masterRow("table", "f4_config", "CREATE TABLE f4_config(x INTEGER PRIMARY KEY)"));
+    schema.statements.push_back(masterRow("table", "f4_node", "CREATE TABLE f4_node(x INTEGER PRIMARY KEY)"));
+    schema.statements.push_back(masterRow("table", "ri", "CREATE VIRTUAL TABLE ri USING rtree_i32(id, x0, x1)"));
+    schema.statements.push_back(masterRow("table", "ri_bogus", "CREATE TABLE ri_bogus(x INTEGER PRIMARY KEY)"));
+    REQUIRE(schema.allOk());
+    const CodeGenResult header = generateSqliteSchemaHeader(schema);
+
+    REQUIRE(header.code == "#pragma once\n\n"
+                           "#include <sqlite_orm/sqlite_orm.h>\n"
+                           "#include <cstdint>\n"
+                           "#include <optional>\n"
+                           "#include <string>\n"
+                           "#include <vector>\n\n"
+                           "struct F4Config {\n"
+                           "    std::optional<int64_t> x;\n"
+                           "};\n\n"
+                           "struct F4Node {\n"
+                           "    std::optional<int64_t> x;\n"
+                           "};\n\n"
+                           "struct RData {\n"
+                           "    std::optional<int64_t> x;\n"
+                           "};\n\n"
+                           "struct RiBogus {\n"
+                           "    std::optional<int64_t> x;\n"
+                           "};\n\n\n"
+                           "inline auto make_sqlite_schema_storage(const std::string& db_path) {\n"
+                           "    using namespace sqlite_orm;\n"
+                           "    return make_storage(db_path,\n"
+                           "        make_table(\"f4_config\",\n"
+                           "        make_column(\"x\", &F4Config::x, primary_key())),\n"
+                           "        make_table(\"f4_node\",\n"
+                           "        make_column(\"x\", &F4Node::x, primary_key())),\n"
+                           "        make_table(\"r_data\",\n"
+                           "        make_column(\"x\", &RData::x, primary_key())),\n"
+                           "        make_table(\"ri_bogus\",\n"
+                           "        make_column(\"x\", &RiBogus::x, primary_key())));\n"
+                           "}\n");
+    REQUIRE(header.warnings ==
+            std::vector<CodegenWarning>{
+                {"CREATE VIRTUAL TABLE `r` is not merged into make_storage(); run sqlite2orm on its SQL "
+                 "separately"},
+                {"CREATE VIRTUAL TABLE `f4` is not merged into make_storage(); run sqlite2orm on its SQL "
+                 "separately"},
+                {"CREATE VIRTUAL TABLE `ri` is not merged into make_storage(); run sqlite2orm on its SQL "
+                 "separately"}});
+    REQUIRE(header.errors.empty());
+    requireCompiles(header.code);
+}
+
 // A trigger body statement with no sqlite_orm form is reachable from an ordinary database, not only
 // from `-e`: SQLite stores `SELECT *, a FROM t` as a trigger step and runs it, while sqlite_orm's
 // `asterisk<T>()` is the form for a result list that is a `*` and nothing else. A placeholder

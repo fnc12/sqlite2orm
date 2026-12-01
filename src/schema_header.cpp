@@ -7,6 +7,7 @@
 #include "code_span_builder.h"
 #include "codegen_context.h"
 #include "codegen_utils.h"
+#include "shadow_table_owner.h"
 
 #include <algorithm>
 #include <cctype>
@@ -14,6 +15,7 @@
 #include <optional>
 #include <queue>
 #include <set>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -125,13 +127,55 @@ namespace sqlite2orm {
         }
 
         /**
-         *  The suffixes FTS5 gives the tables it keeps its index in. SQLite decides that a table
+         *  The suffixes a module gives the tables it keeps its index in. SQLite decides that a table
          *  belongs to a module by its name alone: `sqlite3ShadowTableName()` cuts the name at its
          *  LAST underscore, looks the part in front up as a virtual table and asks that module's
-         *  `xShadowName` about the part behind, which for FTS5 is this list, compared without
-         *  regard to case.
+         *  `xShadowName` about the part behind, which compares it to the module's own list without
+         *  regard to case. The lists are those of `fts3ShadowName()`, `fts5ShadowName()` and
+         *  `rtreeShadowName()` in SQLite 3.51.
          */
+        constexpr std::string_view fts3ShadowTableSuffixes[] = {"content", "docsize", "segdir", "segments", "stat"};
         constexpr std::string_view fts5ShadowTableSuffixes[] = {"config", "content", "data", "docsize", "idx"};
+        constexpr std::string_view rtreeShadowTableSuffixes[] = {"node", "parent", "rowid"};
+
+        /**
+         *  The suffixes the module of this name claims, and nothing for a module keeping no storage
+         *  of its own. FTS3 and FTS4 are one module registered twice, and so are `rtree` and
+         *  `rtree_i32`; Geopoly is the R*Tree module with another `xCreate` and the same
+         *  `xShadowName`. A module is looked up by its name without regard to case, as SQLite does.
+         */
+        [[nodiscard]] std::optional<std::span<const std::string_view>>
+        shadowTableSuffixesOfModule(std::string_view moduleName) {
+            if (moduleName == "fts3" || moduleName == "fts4") {
+                return fts3ShadowTableSuffixes;
+            }
+            if (moduleName == "fts5") {
+                return fts5ShadowTableSuffixes;
+            }
+            if (moduleName == "rtree" || moduleName == "rtree_i32" || moduleName == "geopoly") {
+                return rtreeShadowTableSuffixes;
+            }
+            return std::nullopt;
+        }
+
+        /**
+         *  The module as SQLite's documentation names it, for a warning about its storage.
+         */
+        [[nodiscard]] std::string_view shadowTableModuleLabel(std::string_view moduleName) {
+            if (moduleName == "fts3") {
+                return "FTS3";
+            }
+            if (moduleName == "fts4") {
+                return "FTS4";
+            }
+            if (moduleName == "fts5") {
+                return "FTS5";
+            }
+            if (moduleName == "geopoly") {
+                return "Geopoly";
+            }
+            return "R*Tree";
+        }
 
         /**
          *  Whether SQLite keeps this name for itself. Every name spelled `sqlite_...` belongs to
@@ -204,36 +248,41 @@ namespace sqlite2orm {
         }
 
         /**
-         *  The tables FTS5 keeps its own index in, keyed by their normalized name and mapped to the
-         *  virtual table they belong to. They are ordinary `CREATE TABLE` rows of `sqlite_master`
+         *  The tables a module keeps its own index in, keyed by their normalized name and mapped to
+         *  the virtual table they belong to. They are ordinary `CREATE TABLE` rows of `sqlite_master`
          *  and nothing in their SQL says whose they are, so the whole schema is needed to tell them
-         *  apart from a table of the same shape a user wrote. A schema holding no FTS5 table at all
-         *  is answered after one pass over the rows.
+         *  apart from a table of the same shape a user wrote. A schema holding no virtual table of
+         *  such a module at all is answered after one pass over the rows.
+         *
+         *  SQLite goes by the name and the module only, not by which tables the module did create:
+         *  `CREATE VIRTUAL TABLE f USING fts4(a, content='')` keeps no `f_content`, yet a table a
+         *  user then creates under that name is one sqlite3 3.51 refuses to drop ("table f_content
+         *  may not be dropped"), so it is the module's all the same.
          *
          *  Both keys are names out of `sqlite_master` and are normalized as such, without unquoting:
          *  the storage of `CREATE VIRTUAL TABLE "[x]" USING fts5(a)` is filed under `[x]_data` and
          *  the four names beside it, which only cut back to the virtual table `[x]` while the
          *  brackets stay part of both names.
          */
-        [[nodiscard]] std::unordered_map<std::string, std::string>
-        fts5ShadowTables(const ProcessSqliteSchemaResult& schema) {
-            std::unordered_map<std::string, std::string> fts5TableNames;
+        [[nodiscard]] std::unordered_map<std::string, ShadowTableOwner>
+        moduleShadowTables(const ProcessSqliteSchemaResult& schema) {
+            std::unordered_map<std::string, ShadowTableOwner> virtualTables;
             std::vector<const SchemaStatementMeta*> plainTables;
             for (const SchemaStatementResult& statementResult: schema.statements) {
                 if (statementResult.meta.type != "table") {
                     continue;
                 }
-                const std::optional<std::string> moduleName = virtualTableModuleName(statementResult.meta.sql);
+                std::optional<std::string> moduleName = virtualTableModuleName(statementResult.meta.sql);
                 if (!moduleName) {
                     plainTables.push_back(&statementResult.meta);
-                } else if (*moduleName == "fts5") {
-                    fts5TableNames.emplace(normalizeSchemaObjectName(statementResult.meta.name),
-                                           statementResult.meta.name);
+                } else if (shadowTableSuffixesOfModule(*moduleName)) {
+                    virtualTables.emplace(normalizeSchemaObjectName(statementResult.meta.name),
+                                          ShadowTableOwner{statementResult.meta.name, std::move(*moduleName)});
                 }
             }
 
-            std::unordered_map<std::string, std::string> shadowTables;
-            if (fts5TableNames.empty()) {
+            std::unordered_map<std::string, ShadowTableOwner> shadowTables;
+            if (virtualTables.empty()) {
                 return shadowTables;
             }
             for (const SchemaStatementMeta* meta: plainTables) {
@@ -242,13 +291,14 @@ namespace sqlite2orm {
                 if (lastUnderscore == std::string::npos) {
                     continue;
                 }
-                const std::string_view suffix = std::string_view{normalizedName}.substr(lastUnderscore + 1);
-                if (std::find(std::begin(fts5ShadowTableSuffixes), std::end(fts5ShadowTableSuffixes), suffix) ==
-                    std::end(fts5ShadowTableSuffixes)) {
+                const auto virtualTable = virtualTables.find(normalizedName.substr(0, lastUnderscore));
+                if (virtualTable == virtualTables.end()) {
                     continue;
                 }
-                const auto virtualTable = fts5TableNames.find(normalizedName.substr(0, lastUnderscore));
-                if (virtualTable != fts5TableNames.end()) {
+                const std::span<const std::string_view> suffixes =
+                    *shadowTableSuffixesOfModule(virtualTable->second.moduleName);
+                const std::string_view suffix = std::string_view{normalizedName}.substr(lastUnderscore + 1);
+                if (std::find(suffixes.begin(), suffixes.end(), suffix) != suffixes.end()) {
                     shadowTables.emplace(normalizedName, virtualTable->second);
                 }
             }
@@ -295,7 +345,7 @@ namespace sqlite2orm {
          */
         CodeGenResult generateHeaderPass(const ProcessSqliteSchemaResult& schema,
                                          const CodeGenPolicy* policy,
-                                         const std::unordered_map<std::string, std::string>& shadowTables,
+                                         const std::unordered_map<std::string, ShadowTableOwner>& shadowTables,
                                          std::set<std::string>& ungeneratableTables,
                                          std::set<std::string>& ungeneratableViews,
                                          SchemaCoverage& coverage) {
@@ -416,7 +466,7 @@ namespace sqlite2orm {
                                           "make_storage()");
                     continue;
                 }
-                // A table FTS5 keeps its index in is the module's own storage: writing to it
+                // A table a module keeps its index in is the module's own storage: writing to it
                 // through a storage corrupts the index, and sync_schema() would go around the
                 // module. It is left out of make_storage() exactly as the virtual table it
                 // belongs to is, and its name gets no C++ type either, so whatever rests on it
@@ -424,8 +474,9 @@ namespace sqlite2orm {
                 const auto shadowTable = shadowTables.find(normalizeSchemaObjectName(statementResult.meta.name));
                 if (shadowTable != shadowTables.end()) {
                     gen.context().markUngeneratableSchemaTable(statementResult.meta.name);
-                    allWarnings.push_back("CREATE TABLE `" + statementResult.meta.name +
-                                          "` is an internal FTS5 table of virtual table `" + shadowTable->second +
+                    allWarnings.push_back("CREATE TABLE `" + statementResult.meta.name + "` is an internal " +
+                                          std::string(shadowTableModuleLabel(shadowTable->second.moduleName)) +
+                                          " table of virtual table `" + shadowTable->second.virtualTableName +
                                           "` and is not merged into make_storage()");
                     continue;
                 }
@@ -685,9 +736,9 @@ namespace sqlite2orm {
         // statements, so this settles; a schema with nothing left out is generated exactly once.
         std::set<std::string> ungeneratableTables;
         std::set<std::string> ungeneratableViews;
-        // Which tables FTS5 owns is read from the schema, not from what a pass generated, so it is
+        // Which tables a module owns is read from the schema, not from what a pass generated, so it is
         // the same answer every pass and is worked out once.
-        const std::unordered_map<std::string, std::string> shadowTables = fts5ShadowTables(schema);
+        const std::unordered_map<std::string, ShadowTableOwner> shadowTables = moduleShadowTables(schema);
         for (;;) {
             const size_t knownBefore = ungeneratableTables.size();
             CodeGenResult result =

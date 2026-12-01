@@ -2820,11 +2820,19 @@ TEST_CASE("codegen: CREATE TABLE - no NUMERIC report for the other affinities or
 
 // A CAST keeps the affinity rule, because there ANY really is one: sqlite3 3.51 answers
 // `CAST('x' AS ANY)` with the integer 0, exactly as it answers `CAST('x' AS NUMERIC)`. Only the
-// column mapping moved.
+// column mapping moved, and the CAST carries the report every NUMERIC cast does.
 TEST_CASE("codegen: CAST to ANY stays the NUMERIC cast it is") {
     const auto result = generateFull("SELECT CAST(a AS ANY) FROM t;");
     REQUIRE(result.code == "auto rows = storage.select(as_optional(cast<double>(&T::a)));");
-    REQUIRE(result.warnings.empty());
+    REQUIRE(result.warnings ==
+            std::vector<CodegenWarning>{
+                {"CAST to ANY converts by NUMERIC affinity, which keeps a whole number an INTEGER and a "
+                 "fractional one a REAL, and sqlite_orm has no cast that writes NUMERIC: it is generated as "
+                 "`cast<double>`, which writes CAST(… AS REAL) and turns a whole number into a REAL — over 7, "
+                 "`/ 2` answers 3.5 where SQLite answers 3 and `|| 'x'` '7.0x' where it answers '7x', and an "
+                 "integer past 2^53 loses precision",
+                 SourceLocation{1, 8},
+                 14}});
 }
 
 TEST_CASE("codegen: STRICT table warning") {

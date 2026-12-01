@@ -233,6 +233,9 @@ namespace sqlite2orm {
         } else if (auto* castNode = dynamic_cast<const CastNode*>(&astNode)) {
             auto operandResult = this->coordinator.generateNode(*castNode->operand);
             std::string cppType = castTypeToCpp(castNode->typeName);
+            if (auto numericWarning = numericCastWarning(*castNode)) {
+                operandResult.warnings.push_back(std::move(*numericWarning));
+            }
             return spannedResult("cast<" + cppType + ">(" + SpannedCode::takenFrom(operandResult) + ")",
                                  std::move(operandResult.decisionPoints),
                                  std::move(operandResult.warnings));

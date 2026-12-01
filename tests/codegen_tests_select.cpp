@@ -258,6 +258,35 @@ TEST_CASE("codegen: CROSS JOIN ON inside a subquery generates the constraint") {
                                27}});
 }
 
+// NATURAL CROSS JOIN answers the rows of a NATURAL JOIN, but the CROSS keeps SQLite from
+// reordering the tables: measured on sqlite3 3.51.0 with EXPLAIN QUERY PLAN, `FROM big NATURAL
+// CROSS JOIN small` scans `big` first, where `NATURAL JOIN` searches the indexed `big` from
+// `small`. `natural_join<T>()` has no way to say that, which is what the warning is about.
+TEST_CASE("codegen: NATURAL CROSS JOIN generates natural_join and warns") {
+    auto result = generateFull("SELECT * FROM users NATURAL CROSS JOIN posts");
+    REQUIRE(result.code == "auto rows = storage.get_all<Users>(natural_join<Posts>());");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{CodegenWarning{
+                                   "NATURAL CROSS JOIN has no sqlite_orm form; generated natural_join<Posts>() "
+                                   "answers the same rows, but leaves SQLite free to reorder the join"}});
+}
+
+TEST_CASE("codegen: NATURAL JOIN does not warn") {
+    auto result = generateFull("SELECT * FROM users NATURAL JOIN posts");
+    REQUIRE(result.code == "auto rows = storage.get_all<Users>(natural_join<Posts>());");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{});
+}
+
+// A subquery generates its joins through a loop of its own, which warns the same way.
+TEST_CASE("codegen: NATURAL CROSS JOIN inside a subquery generates natural_join and warns") {
+    auto result =
+        generateFull("SELECT name FROM users WHERE id IN (SELECT user_id FROM posts NATURAL CROSS JOIN comments)");
+    REQUIRE(result.code == "auto rows = storage.select(&Users::name, from<Users>(), where(in(&Users::id, "
+                           "select(&Posts::user_id, natural_join<Comments>()))));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{CodegenWarning{
+                                   "NATURAL CROSS JOIN has no sqlite_orm form; generated natural_join<Comments>() "
+                                   "answers the same rows, but leaves SQLite free to reorder the join"}});
+}
+
 // A CROSS JOIN with nothing after it is still the form sqlite_orm has: the constraint is what the
 // generated join is picked by, not the keyword.
 TEST_CASE("codegen: CROSS JOIN without a constraint keeps cross_join") {

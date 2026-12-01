@@ -52,6 +52,17 @@ namespace sqlite2orm {
     }
 
     /**
+     *  The warning a NATURAL CROSS JOIN leaves behind: `natural_join<T>()` answers its rows, but
+     *  the CROSS that kept SQLite from reordering the tables has no sqlite_orm form. The join
+     *  names its columns with no node of its own, so the warning goes out with no anchor.
+     */
+    CodegenWarning naturalCrossJoinWarning(std::string_view generatedType) {
+        return CodegenWarning{"NATURAL CROSS JOIN has no sqlite_orm form; generated natural_join<" +
+                              std::string(generatedType) +
+                              ">() answers the same rows, but leaves SQLite free to reorder the join"};
+    }
+
+    /**
      *  How each item of `fromClause` is written out, indexed like it; the first item is the
      *  select's own source and is marked `inferred` unless the `from<...>()` stands for it.
      *  `sourcesNamedByFromClause` is how many leading items that clause stands for. The join

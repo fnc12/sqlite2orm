@@ -38,6 +38,7 @@ namespace sqlite2orm {
     JoinKind generatedJoinKind(const FromClauseItem& item);
     bool generatedJoinLosesCrossJoinBarrier(const FromClauseItem& item);
     CodegenWarning constrainedCrossJoinWarning(const FromClauseItem& item, std::string_view generatedType);
+    CodegenWarning naturalCrossJoinWarning(std::string_view generatedType);
     std::vector<FromItemEmission> fromItemEmissions(const CodeGeneratorContext& context,
                                                     const std::vector<FromClauseItem>& fromClause,
                                                     size_t sourcesNamedByFromClause);

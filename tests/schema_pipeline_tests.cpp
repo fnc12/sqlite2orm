@@ -2401,6 +2401,27 @@ TEST_CASE("processMultiSql: an unqualified column of a CTE joined with a table c
             "join<U>(on(c(&U::tid) == column<cte_0>(\"k\")))));");
 }
 
+// Over a FROM of CTEs alone a column is the CTE's declaring it, not the first CTE's: `uid` used to
+// come out as `column<cte_0>(&T::uid)`, a member `T` does not have.
+TEST_CASE("processMultiSql: an unqualified column of a CTE joined with a CTE compiles") {
+    const std::string_view joinedTables = "CREATE TABLE t (id INTEGER, name TEXT);\n"
+                                          "CREATE TABLE u (uid INTEGER, tid INTEGER);";
+    REQUIRE(requireStatementCompiles(
+                joinedTables,
+                "WITH a AS (SELECT id FROM t), b AS (SELECT uid FROM u) SELECT id, uid FROM a JOIN b ON id=uid;") ==
+            "using namespace sqlite_orm::literals;\nusing cte_0 = decltype(1_ctealias);\nusing cte_1 = "
+            "decltype(2_ctealias);\nauto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(&T::id)), "
+            "cte<cte_1>().as(select(&U::uid))), select(columns(column<cte_0>(&T::id), column<cte_1>(&U::uid)), "
+            "join<cte_1>(on(column<cte_0>(&T::id) == column<cte_1>(&U::uid)))));");
+    REQUIRE(requireStatementCompiles(joinedTables,
+                                     "WITH a AS (SELECT id FROM t), b AS (SELECT uid FROM u) SELECT id, uid FROM a, b "
+                                     "WHERE id=uid ORDER BY uid;") ==
+            "using namespace sqlite_orm::literals;\nusing cte_0 = decltype(1_ctealias);\nusing cte_1 = "
+            "decltype(2_ctealias);\nauto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(&T::id)), "
+            "cte<cte_1>().as(select(&U::uid))), select(columns(column<cte_0>(&T::id), column<cte_1>(&U::uid)), "
+            "where(column<cte_0>(&T::id) == column<cte_1>(&U::uid)), order_by(column<cte_1>(&U::uid))));");
+}
+
 TEST_CASE("processMultiSql: UPDATE spelling its columns otherwise compiles") {
     REQUIRE(requireStatementCompiles(tablesSpelledOtherwise, "UPDATE t SET ID = 3, NAME = 'c' WHERE name = 'a';") ==
             "storage.update_all(set(c(&T::Id) = 3, c(&T::Name) = \"c\"), where(c(&T::Name) == \"a\"));");

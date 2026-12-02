@@ -282,12 +282,23 @@ namespace sqlite2orm {
                                std::make_move_iterator(placeholder.warnings.end()));
             return placeholder.code;
         };
+        // The driving SELECT of a CTE with no column list notes which of its result columns are
+        // columns of a table alias, which the CTE then names by member (see
+        // `anchorCteAliasColumnMembers`). A widened column is a cast, not that column, and stays
+        // unnamed.
+        const bool collectsAliasColumnMembers = cteBodySelect && this->context.collectingAnchorCteAliasColumnMembers;
+        if (collectsAliasColumnMembers) {
+            this->context.anchorCteAliasColumnMembers.assign(selectNode.columns.size(), std::string{});
+        }
         auto resultColumnCode = [&](size_t colIndex) -> std::string {
             const AstNode& columnExpression = *selectNode.columns.at(colIndex).expression;
-            return colExprWithBinding(
-                colIndex,
-                colExprAsResultColumn(colIndex,
-                                      cteColumnOrPlaceholder(columnExpression, expressionCode(columnExpression))));
+            const std::string code = cteColumnOrPlaceholder(columnExpression, expressionCode(columnExpression));
+            const std::string resultColumn = colExprAsResultColumn(colIndex, code);
+            if (collectsAliasColumnMembers && resultColumn == code &&
+                this->context.emittedAliasColumnNode == &columnExpression) {
+                this->context.anchorCteAliasColumnMembers.at(colIndex) = this->context.emittedAliasColumnMember;
+            }
+            return colExprWithBinding(colIndex, resultColumn);
         };
 
         bool isStar = selectNode.columns.size() == 1 && !selectNode.columns.at(0).expression;
@@ -371,6 +382,9 @@ namespace sqlite2orm {
             }
         }
         this->context.pendingAnchorCteBindings.clear();
+        if (collectsAliasColumnMembers) {
+            this->context.collectingAnchorCteAliasColumnMembers = false;
+        }
         // Every clause after the result list resolves a name against its aliases first.
         this->context.selectResultColumnAliases = resultColumnAliases(selectNode);
 

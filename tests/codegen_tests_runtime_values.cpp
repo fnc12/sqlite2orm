@@ -2809,8 +2809,9 @@ TEST_CASE("runtime: an aliased source after a comma following a JOIN returns the
 // a column qualified with its alias came out as `alias_column<alias_a<T>>`, an `"a"` the statement
 // does not have — every one of these threw `SQL logic error` on prepare (card 476). The column is
 // the plain table's now; the self-join keeps the alias of its second source, and an alias on the
-// second source only was plain already. Expected rows checked against sqlite3 3.51.0 over the
-// fixture.
+// second source only was plain already. `natural_join<alias_b<T>>()` writes no alias either, so a
+// column qualified with it names the plain table too; on master the last two named an alias the
+// statement never writes and threw. Expected rows checked against sqlite3 3.51.0 over the fixture.
 TEST_CASE("runtime: a star over an aliased leading source returns the rows SQLite returns") {
     const std::vector<std::string> statements{
         generate("SELECT * FROM t a JOIN u b ON a.n = b.m ORDER BY a.id;"),
@@ -2818,6 +2819,8 @@ TEST_CASE("runtime: a star over an aliased leading source returns the rows SQLit
         generate("SELECT * FROM t x, u y WHERE x.n = y.m AND y.m = 'hello world';"),
         generate("SELECT * FROM t a JOIN t b ON a.id = b.id + 1;"),
         generate("SELECT * FROM t JOIN u b ON t.n = b.m ORDER BY t.id;"),
+        generate("SELECT * FROM t NATURAL JOIN u b WHERE b.m = 'bye' ORDER BY t.id;"),
+        generate("SELECT * FROM t a NATURAL JOIN u b WHERE b.m = 'bye' ORDER BY a.id;"),
     };
     REQUIRE(statements ==
             std::vector<std::string>{
@@ -2831,8 +2834,12 @@ TEST_CASE("runtime: a star over an aliased leading source returns the rows SQLit
                 "1)));",
                 "auto rows = storage.get_all<T>(join<alias_a<U>>(on(c(&T::n) == alias_column<alias_a<U>>(&U::m))), "
                 "order_by(&T::id));",
+                "auto rows = storage.get_all<T>(natural_join<alias_a<U>>(), where(c(&U::m) == \"bye\"), "
+                "order_by(&T::id));",
+                "auto rows = storage.get_all<T>(natural_join<alias_b<U>>(), where(c(&U::m) == \"bye\"), "
+                "order_by(&T::id));",
             });
-    REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"1,2", "2", "1", "2", "1,2"});
+    REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"1,2", "2", "1", "2", "1,2", "1,2", "1,2"});
 }
 
 // The same table named under the MATCH and by a subquery: the mention under the MATCH is the

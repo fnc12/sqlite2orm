@@ -938,6 +938,17 @@ TEST_CASE("codegen: MATCH against the table name of an aliased FTS5 source writt
             "where(match(c<Docs>()->*&fts5::hidden::any, \"hello\")));");
 }
 
+// The same holds for a column the select qualifies with that alias: it names the plain table, as
+// `natural_join<alias_b<T>>()` leaves it, beside a star and beside a select list alike. It was
+// `alias_column<alias_a<Posts>>` before card 476, an alias the statement never writes.
+TEST_CASE("codegen: a column qualified with the alias of a natural join names the plain table") {
+    REQUIRE(generateFull("SELECT * FROM users NATURAL JOIN posts b WHERE b.title = 'x'").code ==
+            "auto rows = storage.get_all<Users>(natural_join<alias_a<Posts>>(), where(c(&Posts::title) == \"x\"));");
+    REQUIRE(generateFull("SELECT u.name FROM users u NATURAL JOIN posts b WHERE b.title = 'x'").code ==
+            "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::name), natural_join<alias_b<Posts>>(), "
+            "where(c(&Posts::title) == \"x\"));");
+}
+
 // The alias is no column of the source: SQLite answers `no such column: d`, so the name is not
 // taken for the hidden column and goes out as any other column the table does not declare.
 TEST_CASE("codegen: MATCH against the alias of an FTS5 source is not the hidden column") {

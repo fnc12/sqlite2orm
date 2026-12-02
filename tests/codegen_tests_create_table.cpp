@@ -1911,11 +1911,11 @@ TEST_CASE("codegen: CREATE TABLE - a key over one column with a DEFAULT expressi
     }
 }
 
-// A DEFAULT whose NULL is not told before it runs — a function, a division, which gives NULL for a
-// zero divisor, arithmetic that may reach an infinity, which gives NULL for a NaN, AND or OR over a
-// NULL — names what the key does with a repeated value and with NULL alike: `nullif(1, 1)`,
-// `1e999 * 0`, `'1e999' * 0` and `1e308 * 10 - 1e308 * 10` give NULL and `lower('X')` gives 'x'. Checked against sqlite3 3.51.0 and
-// the pinned sqlite_orm on a live database (tests/schema_pipeline_tests.cpp).
+// A DEFAULT whose NULL is not told before it runs — a function, a division, which gives NULL for a zero divisor,
+// arithmetic that may reach an infinity, which gives NULL for a NaN, AND or OR over a NULL — names what the key does
+// with a repeated value and with NULL alike: `nullif(1, 1)`, `1e999 * 0`, `'1e999' * 0` and `1e308 * 10 - 1e308 * 10`
+// give NULL and `lower('X')` gives 'x'. Checked against sqlite3 3.51.0 and the pinned sqlite_orm on a live database
+// (tests/schema_pipeline_tests.cpp).
 TEST_CASE("codegen: CREATE TABLE - a key over one column with a DEFAULT that may give NULL reports both outcomes") {
     const std::string stored =
         "SQLite takes every such row, as a key that is no rowid alias holds NULL as often as it is given. ";

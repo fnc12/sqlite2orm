@@ -324,8 +324,7 @@ namespace sqlite2orm {
             if (this->context.activeCteTypedefByTableKey.find(tableKey) !=
                 this->context.activeCteTypedefByTableKey.end())
                 return true;
-            std::string tableName = std::string(qualifiedColumnRefNode->tableName);
-            if (this->context.activeTableAliases.find(tableName) != this->context.activeTableAliases.end())
+            if (this->context.qualifierAlias(qualifiedColumnRefNode->tableName))
                 return true;
             if (policyEquals(this->context.codeGenPolicy, "column_ref_style", "column_pointer"))
                 return true;

@@ -23,6 +23,24 @@ namespace sqlite2orm {
     }
 
     /**
+     *  The join actually written for a FROM item that is a join clause of its own. A comma or a
+     *  CROSS JOIN bringing in an aliased source cannot go through `cross_join<alias_b<T>>()`:
+     *  sqlite_orm serializes that as a plain `CROSS JOIN "t"`, and every `alias_column<alias_b<T>>`
+     *  naming the source then names one the statement does not have — `SQL logic error`. Only a
+     *  join carrying a constraint writes the alias out, so such an item becomes
+     *  `join<alias_b<T>>(on(true))`: `JOIN "t" "b" ON 1` answers the rows of the cartesian product,
+     *  and, like the comma it stands for, raises no reordering barrier.
+     */
+    JoinKind emittedJoinKind(const CodeGeneratorContext& context, const FromClauseItem& item) {
+        const JoinKind joinKind = generatedJoinKind(item);
+        if (joinKind == JoinKind::crossJoin && item.table.alias &&
+            context.activeTableAliases.find(*item.table.alias) != context.activeTableAliases.end()) {
+            return JoinKind::joinPlain;
+        }
+        return joinKind;
+    }
+
+    /**
      *  Whether `fromClause` reads `tableName` as a source written without an alias. Such a source
      *  is the one the bare table name qualifies — `FROM t AS x JOIN t ON x.id = t.id` reads the
      *  table twice, and `t.id` is the column of the second source, not of `x` — so the name is
@@ -50,6 +68,16 @@ namespace sqlite2orm {
     }
 
     /**
+     *  Whether the join written for `item` gives up the barrier of a written `CROSS JOIN` for
+     *  the alias of its source: `join<alias_b<T>>(on(true))` answers the rows, the barrier has
+     *  no form that keeps the alias. A comma raised none, so it loses nothing.
+     */
+    bool aliasedCrossJoinLosesBarrier(const CodeGeneratorContext& context, const FromClauseItem& item) {
+        return item.leadingJoin == JoinKind::crossJoin && !item.leadingJoinWrittenAsComma &&
+               generatedJoinKind(item) == JoinKind::crossJoin && emittedJoinKind(context, item) != JoinKind::crossJoin;
+    }
+
+    /**
      *  The warning a written CROSS JOIN carrying a constraint leaves behind, anchored on the
      *  condition the ON was written with. A USING names its columns with no node of its own,
      *  so there is no span to underline and the warning goes out with no anchor at all.
@@ -62,6 +90,17 @@ namespace sqlite2orm {
             return sourceSpanWarning(std::move(message), *item.onExpression);
         }
         return CodegenWarning{std::move(message)};
+    }
+
+    /**
+     *  The warning a written `CROSS JOIN` of an aliased source leaves behind. The join carries no
+     *  constraint, so there is no node to anchor at and the warning goes out unanchored.
+     */
+    CodegenWarning aliasedCrossJoinWarning(std::string_view generatedType) {
+        return CodegenWarning{"CROSS JOIN of an aliased source has no sqlite_orm form that writes the alias; generated "
+                              "join<" +
+                              std::string(generatedType) +
+                              ">(on(true)) answers the same rows, but leaves SQLite free to reorder the join"};
     }
 
     /**
@@ -184,13 +223,14 @@ namespace sqlite2orm {
     /**
      *  The recordsets of `fromClause` that reach sqlite_orm with no alias written for them,
      *  however they are aliased in the SQL. A bare `*` reads its leading source as the plain
-     *  struct — `get_all<T>()` or `asterisk<T>()` — and `cross_join<alias_b<T>>()` and
-     *  `natural_join<alias_b<T>>()` serialize as a plain `CROSS JOIN "t"` / `NATURAL JOIN "t"`
-     *  wherever in the FROM they stand; `from<alias_a<T>>()` and a constrained
-     *  `join<alias_a<T>>(on(…))` write the alias out. Read off the same `emissions` the join
-     *  loop writes the clauses from, so the two cannot drift apart.
+     *  struct — `get_all<T>()` or `asterisk<T>()` — and `natural_join<alias_b<T>>()` serializes
+     *  as a plain `NATURAL JOIN "t"` wherever in the FROM it stands; `from<alias_a<T>>()` and a
+     *  constrained `join<alias_a<T>>(on(…))` — the aliased comma source included — write the
+     *  alias out. Read off the same `emissions` and `emittedJoinKind` the join loop writes the
+     *  clauses from, so the two cannot drift apart.
      */
-    std::vector<std::string> sourcesWrittenWithoutAlias(const std::vector<FromClauseItem>& fromClause,
+    std::vector<std::string> sourcesWrittenWithoutAlias(const CodeGeneratorContext& context,
+                                                        const std::vector<FromClauseItem>& fromClause,
                                                         const SelectFromSources& sources,
                                                         const std::vector<FromItemEmission>& emissions,
                                                         bool isStar) {
@@ -202,7 +242,7 @@ namespace sqlite2orm {
             if (emissions.at(joinIndex) != FromItemEmission::joinClause) {
                 continue;
             }
-            switch (generatedJoinKind(fromClause.at(joinIndex))) {
+            switch (emittedJoinKind(context, fromClause.at(joinIndex))) {
                 case JoinKind::crossJoin:
                 case JoinKind::naturalInnerJoin:
                 case JoinKind::naturalLeftJoin:

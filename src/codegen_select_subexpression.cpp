@@ -304,7 +304,7 @@ namespace sqlite2orm {
                 : 0u;
         const auto fromEmissions = fromItemEmissions(this->context, selectNode.fromClause, sourcesNamedByFromClause);
         this->context.sourcesWrittenWithoutAlias =
-            sourcesWrittenWithoutAlias(selectNode.fromClause, fromSources, fromEmissions, isStar);
+            sourcesWrittenWithoutAlias(this->context, selectNode.fromClause, fromSources, fromEmissions, isStar);
         std::string columnPart;
         if (isStar) {
             if (selectNode.fromClause.empty()) {
@@ -410,7 +410,7 @@ namespace sqlite2orm {
         std::vector<std::string> tailParts;
         for (size_t joinIndex = 1; joinIndex < selectNode.fromClause.size(); ++joinIndex) {
             const auto& joinItem = selectNode.fromClause.at(joinIndex);
-            const JoinKind joinKind = generatedJoinKind(joinItem);
+            const JoinKind joinKind = emittedJoinKind(this->context, joinItem);
             if (fromEmissions.at(joinIndex) != FromItemEmission::joinClause) {
                 // The `from<...>()` written below stands for this item, or sqlite_orm infers it.
                 continue;
@@ -440,6 +440,9 @@ namespace sqlite2orm {
                     std::string api(joinSqliteOrmApiName(joinKind));
                     if (generatedJoinLosesCrossJoinBarrier(joinItem)) {
                         subWarnings.push_back(constrainedCrossJoinWarning(joinItem, rightType));
+                    }
+                    if (aliasedCrossJoinLosesBarrier(this->context, joinItem)) {
+                        subWarnings.push_back(aliasedCrossJoinWarning(rightType));
                     }
                     if (!joinItem.usingColumnNames.empty()) {
                         bool rightIsCte = isCteSource(joinItem.table.tableName);

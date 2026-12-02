@@ -4058,6 +4058,101 @@ TEST_CASE("generateSqliteSchemaHeader: a single-column key with a DEFAULT NULL g
             "strict_null_default: insert refused refused, keys 'r' 'v'\n");
 }
 
+// A DEFAULT that is no NULL literal but gives NULL — `CAST(NULL AS TEXT)`, `NULL || 'x'` — is
+// answered as a DEFAULT NULL is: a rowid table takes NULL in every row insert() leaves it to, a key
+// declared NOT NULL refuses the first row already, and a column of a key over more columns than one
+// takes NULL as well. `nullif(1, 1)` gives NULL too, though the report cannot tell it before it runs,
+// and `lower('X')` gives 'x', whose second row repeats the key. The same holds in the database the
+// header was generated from and in one built from it. The report is pinned in
+// tests/codegen_tests_create_table.cpp. Measured against sqlite3 3.51.0 and the pinned sqlite_orm.
+TEST_CASE("generateSqliteSchemaHeader: a single-column key with a DEFAULT expression that gives NULL gets NULL or "
+          "a NOT NULL refusal from insert()") {
+    const std::vector<std::pair<std::string, std::string>> structs = {{"cast_default", "CastDefault"},
+                                                                      {"concat_default", "ConcatDefault"},
+                                                                      {"not_null_cast_default", "NotNullCastDefault"},
+                                                                      {"nullif_default", "NullifDefault"},
+                                                                      {"lower_default", "LowerDefault"},
+                                                                      {"cmp_cast_default", "CmpCastDefault"}};
+    TempDbFile source{makeTempDbPath()};
+    execSql(source.path,
+            "CREATE TABLE cast_default (a TEXT PRIMARY KEY DEFAULT (CAST(NULL AS TEXT)), b INTEGER);"
+            "CREATE TABLE concat_default (a TEXT PRIMARY KEY DEFAULT (NULL || 'x'), b INTEGER);"
+            "CREATE TABLE not_null_cast_default (a TEXT NOT NULL PRIMARY KEY DEFAULT (CAST(NULL AS TEXT)), b INTEGER);"
+            "CREATE TABLE nullif_default (a TEXT PRIMARY KEY DEFAULT (nullif(1, 1)), b INTEGER);"
+            "CREATE TABLE lower_default (a TEXT PRIMARY KEY DEFAULT (lower('X')), b INTEGER);"
+            "CREATE TABLE cmp_cast_default (a TEXT DEFAULT (CAST(NULL AS TEXT)), b INTEGER, c INTEGER, "
+            "PRIMARY KEY(a, b));");
+
+    SqliteSchemaReader reader(source.path.string());
+    const ProcessSqliteSchemaResult schema = processSqliteSchema(reader);
+    const CodeGenResult header = generateSqliteSchemaHeader(schema);
+    REQUIRE(header.errors.empty());
+
+    std::string probe = R"probe(    {
+        const auto keys = [&argv](const std::string& table) {
+            sqlite3* db = nullptr;
+            sqlite3_open(argv[1], &db);
+            sqlite3_stmt* statement = nullptr;
+            sqlite3_prepare_v2(db, ("SELECT quote(a) FROM " + table + " ORDER BY b").c_str(), -1, &statement, nullptr);
+            std::string text;
+            while (sqlite3_step(statement) == SQLITE_ROW) {
+                text += std::string(" ") + reinterpret_cast<const char*>(sqlite3_column_text(statement, 0));
+            }
+            sqlite3_finalize(statement);
+            sqlite3_close(db);
+            return text;
+        };
+        const auto writeRows = [&storage, &keys](auto row, const std::string& table) {
+            using Row = decltype(row);
+            std::string inserts;
+            for (const auto& [key, b]: {std::pair<std::string, int64_t>{"k", 70}, {"m", 71}}) {
+                row.a = key;
+                row.b = b;
+                try {
+                    storage.insert(row);
+                    inserts += " taken";
+                } catch (const std::exception&) {
+                    inserts += " refused";
+                }
+            }
+            row.a = "r";
+            row.b = 80;
+            storage.replace(row);
+            storage.insert(sqlite_orm::into<Row>(),
+                           sqlite_orm::columns(&Row::a, &Row::b),
+                           sqlite_orm::values(std::make_tuple("v", 90)));
+            std::cout << table << ": insert" << inserts << ", keys" << keys(table) << "\n";
+        };
+)probe";
+    for (const auto& [table, structName]: structs) {
+        probe += "        writeRows(" + structName + "{}, \"" + table + "\");\n";
+    }
+    probe += "    }\n";
+
+    const std::string rows = "cast_default: insert taken taken, keys NULL NULL 'r' 'v'\n"
+                             "concat_default: insert taken taken, keys NULL NULL 'r' 'v'\n"
+                             "not_null_cast_default: insert refused refused, keys 'r' 'v'\n"
+                             "nullif_default: insert taken taken, keys NULL NULL 'r' 'v'\n"
+                             "lower_default: insert taken refused, keys 'x' 'r' 'v'\n"
+                             "cmp_cast_default: insert taken taken, keys NULL NULL 'r' 'v'\n";
+    REQUIRE(syncSchemaProbeOutput(header.code, source.path, probe) == "cast_default=already_in_sync\n"
+                                                                      "cmp_cast_default=already_in_sync\n"
+                                                                      "concat_default=already_in_sync\n"
+                                                                      "lower_default=already_in_sync\n"
+                                                                      "not_null_cast_default=already_in_sync\n"
+                                                                      "nullif_default=already_in_sync\n" +
+                                                                          rows);
+
+    TempDbFile built{makeTempDbPath()};
+    REQUIRE(syncSchemaProbeOutput(header.code, built.path, probe) == "cast_default=new_table_created\n"
+                                                                     "cmp_cast_default=new_table_created\n"
+                                                                     "concat_default=new_table_created\n"
+                                                                     "lower_default=new_table_created\n"
+                                                                     "not_null_cast_default=new_table_created\n"
+                                                                     "nullif_default=new_table_created\n" +
+                                                                         rows);
+}
+
 // A table-level key over more columns than one is no different for a column with a DEFAULT:
 // sqlite_orm's `insert()` leaves the member of every such column of the key out, in a rowid table
 // and a WITHOUT ROWID one alike, so ("k", 70), ("m", 71) and ("n", 71) are stored as ('x', 70) and

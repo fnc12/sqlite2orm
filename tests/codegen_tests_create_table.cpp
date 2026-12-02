@@ -120,6 +120,23 @@ namespace {
     }
 
     /**
+     *  What a key over one column with a DEFAULT NULL is reported as: `insert()` leaves the member
+     *  out, and `whatSqliteDoes` tells what each database makes of the NULL SQLite fills in.
+     */
+    [[nodiscard]] std::string kNullDefaultKeyMemberLeftOutWarning(std::string_view columnName,
+                                                                  std::string_view cppType,
+                                                                  std::string_view whatSqliteDoes) {
+        const std::string column(columnName);
+        return "column '" + column +
+               "' declares a DEFAULT and the generated key is over this column alone. The generated member is " +
+               std::string(cppType) +
+               ". sqlite_orm takes the column of a key over one column with a DEFAULT for one SQLite fills in "
+               "itself, so `insert()` leaves the member of '" +
+               column + "' out of the row it writes, and the DEFAULT here is NULL: " + std::string(whatSqliteDoes) +
+               "`replace()` and `insert(into<T>(), columns(...), values(...))` write the member's value as given";
+    }
+
+    /**
      *  What a table-level PRIMARY KEY that spells a column again before the key has named every
      *  column of it is reported as: SQLite leaves the rank the repeat sits at unused, and no
      *  `primary_key(...)` is read back with that gap in it. Only the name of the repeated column
@@ -1695,6 +1712,54 @@ TEST_CASE("codegen: CREATE TABLE - a table-level key over a column with a DEFAUL
     REQUIRE(generateFull("CREATE TABLE t (a REAL PRIMARY KEY DEFAULT 1.5, b INTEGER)").warnings ==
             std::vector<CodegenWarning>{
                 {kDefaultKeyMemberLeftOutWarning("a", "double"), SourceLocation{1, 44}, 3},
+            });
+}
+
+// A DEFAULT NULL is left out the same way, but SQLite answers the NULL it fills in by whether it
+// enforces NOT NULL on the key: a rowid table takes NULL in a key that is no alias, every row of
+// it, while a WITHOUT ROWID table, a declared NOT NULL and STRICT refuse the first row already. The
+// generated code drops STRICT but keeps the member of such a key no optional, which sqlite_orm
+// declares NOT NULL, so a database created from it refuses the row as well. Checked against sqlite3
+// 3.51.0 and the pinned sqlite_orm on a live database (tests/schema_pipeline_tests.cpp).
+TEST_CASE("codegen: CREATE TABLE - a key over one column with a DEFAULT NULL reports what SQLite makes of the NULL "
+          "insert() leaves to it") {
+    const std::string stored =
+        "in the database the header was generated from and in one created from the generated code alike, that "
+        "INSERT stores NULL rather than the member's value, and SQLite takes every such row, as a key that is no "
+        "rowid alias holds NULL as often as it is given. ";
+    const std::string refused =
+        "in the database the header was generated from and in one created from the generated code alike, that "
+        "INSERT is refused from the first row on (\"NOT NULL constraint failed\"): SQLite enforces NOT NULL on the "
+        "key where it is declared or implied by WITHOUT ROWID or STRICT, and sqlite_orm declares it NOT NULL for the "
+        "member, which is no optional, in the table it creates. ";
+
+    const auto rowid = generateFull("CREATE TABLE t (a TEXT PRIMARY KEY DEFAULT NULL, b INTEGER)");
+    REQUIRE(rowid.code == "struct T {\n"
+                          "    std::optional<std::string> a;\n"
+                          "    std::optional<int64_t> b;\n"
+                          "};\n"
+                          "\n"
+                          "auto storage = make_storage(\"\",\n"
+                          "    make_table(\"t\",\n"
+                          "        make_column(\"a\", &T::a, primary_key(), default_value(nullptr)),\n"
+                          "        make_column(\"b\", &T::b)));");
+    REQUIRE(rowid.warnings ==
+            std::vector<CodegenWarning>{
+                {kNullDefaultKeyMemberLeftOutWarning("a", "std::string", stored), SourceLocation{1, 44}, 4},
+            });
+    REQUIRE(generateFull("CREATE TABLE t (a TEXT DEFAULT NULL, b INTEGER, PRIMARY KEY(a)) WITHOUT ROWID").warnings ==
+            std::vector<CodegenWarning>{
+                {kNullDefaultKeyMemberLeftOutWarning("a", "std::string", refused), SourceLocation{1, 32}, 4},
+            });
+    REQUIRE(generateFull("CREATE TABLE t (a TEXT NOT NULL PRIMARY KEY DEFAULT NULL, b INTEGER)").warnings ==
+            std::vector<CodegenWarning>{
+                {kNullDefaultKeyMemberLeftOutWarning("a", "std::string", refused), SourceLocation{1, 53}, 4},
+            });
+    REQUIRE(generateFull("CREATE TABLE t (a TEXT PRIMARY KEY DEFAULT NULL, b INTEGER) STRICT").warnings ==
+            std::vector<CodegenWarning>{
+                {"STRICT is not yet supported in sqlite_orm and was ignored for table t (converted as a regular "
+                 "table)"},
+                {kNullDefaultKeyMemberLeftOutWarning("a", "std::string", refused), SourceLocation{1, 44}, 4},
             });
 }
 

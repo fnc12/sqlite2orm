@@ -3,6 +3,8 @@
 #include <sqlite2orm/ast.h>
 #include <sqlite2orm/codegen_result.h>
 
+#include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -53,6 +55,15 @@ namespace sqlite2orm {
          *  query's scope.
          */
         CodeGenResult generateColumnRef(const ColumnRefNode* columnRef, const AstNode& astNode);
+        /**
+         *  A column naming no table that belongs to the CTE of `cteTypedef` — the single source of
+         *  the FROM, or the one source of several declaring it. `cteTableKey` is the CTE's
+         *  normalized name, and `memberOf` the member a column of a source table is written as.
+         */
+        CodeGenResult generateCteColumnRef(std::string_view columnName,
+                                           const std::string& cteTypedef,
+                                           const std::optional<std::string>& cteTableKey,
+                                           const std::function<std::string(std::string_view)>& memberOf);
         CodeGenResult generateQualifiedColumnRef(const QualifiedColumnRefNode* qualifiedRef);
         CodeGenResult generateQualifiedAsterisk(const QualifiedAsteriskNode* qualifiedAsterisk);
         CodeGenResult generateBinaryOperator(const BinaryOperatorNode* binaryOp);

@@ -3272,3 +3272,26 @@ TEST_CASE("runtime: a statement over a table with an index hint answers the rows
             });
     REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"2,3", "2,3", "1,20,30", "1"});
 }
+
+// A self-join of an aliased source and a plain one: the bare table name qualifies the plain
+// source. It used to reach the alias, so the ON compared the alias with itself — `x.a = x.a + 1`
+// held for no row and the selects answered nothing. Expected rows checked against sqlite3 3.51
+// over `users(a INTEGER)` holding 1, 2 and 3.
+TEST_CASE("runtime: a self-join of an aliased and a plain source returns SQLite's rows") {
+    const std::vector<std::string> statements{
+        generate("SELECT users.a FROM users AS x JOIN users ON x.a = users.a + 1 ORDER BY users.a;"),
+        generate("SELECT x.a FROM users AS x JOIN users ON x.a = users.a + 1 ORDER BY x.a;"),
+        generate("SELECT a FROM users WHERE a IN (SELECT users.a FROM users AS x JOIN users ON x.a = users.a + 1);"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(&Users::a, join<Users>(on(alias_column<alias_a<Users>>(&Users::a) == "
+                "c(&Users::a) + 1)), order_by(&Users::a));",
+                "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::a), "
+                "join<Users>(on(alias_column<alias_a<Users>>(&Users::a) == c(&Users::a) + 1)), "
+                "order_by(alias_column<alias_a<Users>>(&Users::a)));",
+                "auto rows = storage.select(&Users::a, from<Users>(), where(in(&Users::a, select(&Users::a, "
+                "join<Users>(on(alias_column<alias_a<Users>>(&Users::a) == c(&Users::a) + 1))))));",
+            });
+    REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"1,2", "2,3", "1,2"});
+}

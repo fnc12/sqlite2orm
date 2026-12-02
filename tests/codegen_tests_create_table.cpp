@@ -88,6 +88,33 @@ namespace {
     }
 
     /**
+     *  What a table-level key of a rowid table over one column whose member is not integral is
+     *  reported as: `insert()` leaves the member out and compiles, and the row gets NULL or, where
+     *  the key is NOT NULL, is refused.
+     */
+    [[nodiscard]] std::string kTableKeyMemberWarning(std::string_view column, std::string_view cppType, bool refused) {
+        const std::string name(column);
+        std::string text = "column '" + name +
+                           "' is the only column of the generated table-level key. The generated "
+                           "member is " +
+                           std::string(cppType) +
+                           ". sqlite_orm takes the column of a table-level primary_key() over one column of a rowid "
+                           "table for one SQLite fills in itself whatever the type of its member, so `insert()` "
+                           "leaves the member of '" +
+                           name +
+                           "' out of the row it writes, and compiles, where a column-level primary_key() over the "
+                           "same member does not: in the database the header was generated from and in one created "
+                           "from the generated code alike, ";
+        text += refused ? "that INSERT is refused from the first row on (\"NOT NULL constraint failed\"): SQLite "
+                          "enforces NOT NULL on the key where it is declared or implied by STRICT, and sqlite_orm "
+                          "declares it NOT NULL for the member, which is no optional, in the table it creates. "
+                        : "that INSERT stores NULL rather than the member's value, and SQLite takes every such row, "
+                          "as a key that is no rowid alias holds NULL as often as it is given. ";
+        return text + "`replace()` and `insert(into<T>(), columns(...), values(...))` write the member's value as "
+                      "given";
+    }
+
+    /**
      *  What a key spelled DESC on a column with an integral member is reported as: the column is
      *  no rowid alias in either database, and `insert()` leaves its member out all the same.
      */
@@ -1365,9 +1392,11 @@ TEST_CASE("codegen: CREATE TABLE - a column a table-level PRIMARY KEY repeats is
 }
 
 // The price is the alias, not the collapse: a key left over a TEXT column is no rowid alias however
-// few terms it has, so nothing changed and nothing is reported. Checked against sqlite3 3.51.0,
-// where an INSERT naming neither key column stores NULL in it under both spellings of the key.
-TEST_CASE("codegen: CREATE TABLE - a repeated TEXT key column is collapsed with nothing to report") {
+// few terms it has, so the collapse changes nothing and is not reported. Checked against sqlite3
+// 3.51.0, where an INSERT naming neither key column stores NULL in it under both spellings of the
+// key. What is reported is the one-column key the generated code writes, whose member insert()
+// leaves out.
+TEST_CASE("codegen: CREATE TABLE - a repeated TEXT key column is collapsed with only insert() to report") {
     const auto result = generateFull("CREATE TABLE t (a TEXT, b INTEGER, PRIMARY KEY (a, a))");
     REQUIRE(result.code == "struct T {\n"
                            "    std::optional<std::string> a;\n"
@@ -1379,7 +1408,9 @@ TEST_CASE("codegen: CREATE TABLE - a repeated TEXT key column is collapsed with 
                            "        make_column(\"a\", &T::a),\n"
                            "        make_column(\"b\", &T::b),\n"
                            "        primary_key(&T::a)));");
-    REQUIRE(result.warnings == std::vector<CodegenWarning>{});
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{
+                                   {kTableKeyMemberWarning("a", "std::string", false), SourceLocation{1, 17}, 1},
+                               });
 }
 
 // A WITHOUT ROWID table has no rowid to alias onto a column, so collapsing its key costs nothing
@@ -1559,10 +1590,13 @@ TEST_CASE("codegen: CREATE TABLE - a spelling repeated on a repeated key column 
                            "        make_column(\"b\", &T::b),\n"
                            "        primary_key(&T::a)));");
     REQUIRE(result.warnings ==
-            std::vector<CodegenWarning>{"COLLATE NOCASE on column 'a' of a table-level PRIMARY KEY is not supported "
-                                        "in sqlite_orm — ignored in codegen",
-                                        "DESC on column 'a' of a table-level PRIMARY KEY is not supported in "
-                                        "sqlite_orm — ignored in codegen"});
+            std::vector<CodegenWarning>{
+                {"COLLATE NOCASE on column 'a' of a table-level PRIMARY KEY is not supported in sqlite_orm — ignored "
+                 "in codegen"},
+                {"DESC on column 'a' of a table-level PRIMARY KEY is not supported in sqlite_orm — ignored in "
+                 "codegen"},
+                {kTableKeyMemberWarning("a", "std::string", false), SourceLocation{1, 17}, 1},
+            });
 }
 
 // SQLite makes the column of a single-column key the rowid alias only when its declared type is
@@ -1782,10 +1816,11 @@ TEST_CASE("codegen: CREATE TABLE - a key with a DEFAULT that insert() writes rep
             });
 }
 
-// The keys insert() writes right in both databases: a key of two columns, which sqlite_orm writes
-// whole; a WITHOUT ROWID table, whose key insert() always writes; a column declared INTEGER, in any
-// quoting, which is the alias on both sides; and a column whose member is not integral, which
-// insert() refuses to compile for. Checked against sqlite3 3.51.0 and the pinned sqlite_orm.
+// The keys insert() writes right in both databases, or refuses to compile for: a key of two columns,
+// which sqlite_orm writes whole; a WITHOUT ROWID table, whose key insert() always writes; a column
+// declared INTEGER, in any quoting, which is the alias on both sides; and a column-level key whose
+// member is not integral, which insert() refuses to compile for. A table-level key over such a member
+// does compile, and is reported below. Checked against sqlite3 3.51.0 and the pinned sqlite_orm.
 TEST_CASE("codegen: CREATE TABLE - a key that is the rowid alias on both sides or on neither reports nothing") {
     for (const std::string_view sql: {
              "CREATE TABLE t (a INT, b INTEGER, PRIMARY KEY (a, b))",
@@ -1794,12 +1829,43 @@ TEST_CASE("codegen: CREATE TABLE - a key that is the rowid alias on both sides o
              "CREATE TABLE t (a \"INTEGER\" PRIMARY KEY, b INTEGER)",
              "CREATE TABLE t (a [integer], b INTEGER, PRIMARY KEY (a))",
              "CREATE TABLE t (a TEXT PRIMARY KEY, b INTEGER)",
-             "CREATE TABLE t (a REAL, b INTEGER, PRIMARY KEY (a))",
-             "CREATE TABLE t (a, b INTEGER, PRIMARY KEY (a))",
+             "CREATE TABLE t (a TEXT, b INTEGER, PRIMARY KEY (a)) WITHOUT ROWID",
+             "CREATE TABLE t (a REAL, b REAL, PRIMARY KEY (a, b))",
          }) {
         CAPTURE(sql);
         REQUIRE(generateFull(sql).warnings == std::vector<CodegenWarning>{});
     }
+}
+
+// sqlite_orm leaves the member of a single-column table-level key of a rowid table out of insert()
+// whatever its type, and its static_assert asks only about a column-level primary_key(), so the
+// call compiles. On a live database, `insert(T{"k", 7})` twice stores (NULL, 7) and (NULL, 8) in the
+// source table and in one sync_schema() creates alike, for TEXT, REAL and no type; where the key is
+// NOT NULL or the table STRICT both inserts throw "constraint failed". `replace()` and
+// `insert(o, columns(...))` store 'k'. Checked against sqlite3 3.51.0 and the pinned sqlite_orm.
+TEST_CASE("codegen: CREATE TABLE - a table-level key over a member that is not integral reports insert()") {
+    REQUIRE(generateFull("CREATE TABLE t (a TEXT, b INTEGER, PRIMARY KEY (a))").warnings ==
+            std::vector<CodegenWarning>{
+                {kTableKeyMemberWarning("a", "std::string", false), SourceLocation{1, 17}, 1},
+            });
+    REQUIRE(generateFull("CREATE TABLE t (a REAL, b INTEGER, PRIMARY KEY (a))").warnings ==
+            std::vector<CodegenWarning>{
+                {kTableKeyMemberWarning("a", "double", false), SourceLocation{1, 17}, 1},
+            });
+    REQUIRE(generateFull("CREATE TABLE t (\"Key\", b INTEGER, PRIMARY KEY (\"Key\"))").warnings ==
+            std::vector<CodegenWarning>{
+                {kTableKeyMemberWarning("Key", "std::vector<char>", false), SourceLocation{1, 17}, 5},
+            });
+    REQUIRE(generateFull("CREATE TABLE t (a TEXT NOT NULL, b INTEGER, PRIMARY KEY (a))").warnings ==
+            std::vector<CodegenWarning>{
+                {kTableKeyMemberWarning("a", "std::string", true), SourceLocation{1, 17}, 1},
+            });
+    REQUIRE(generateFull("CREATE TABLE t (a TEXT, b INTEGER, PRIMARY KEY (a)) STRICT").warnings ==
+            std::vector<CodegenWarning>{
+                {"STRICT is not yet supported in sqlite_orm and was ignored for table t (converted as a regular "
+                 "table)"},
+                {kTableKeyMemberWarning("a", "std::string", true), SourceLocation{1, 17}, 1},
+            });
 }
 
 // A table that is not generated has no database to be created from it, so there is no alias to
@@ -1855,10 +1921,13 @@ TEST_CASE("codegen: CREATE TABLE - a COLLATE in a table-level PRIMARY KEY is not
                            "        make_column(\"a\", &T::a),\n"
                            "        primary_key(&T::a)));");
     REQUIRE(result.warnings ==
-            std::vector<CodegenWarning>{"COLLATE NOCASE on column 'a' of a table-level PRIMARY KEY is not supported "
-                                        "in sqlite_orm — ignored in codegen",
-                                        "DESC on column 'a' of a table-level PRIMARY KEY is not supported in "
-                                        "sqlite_orm — ignored in codegen"});
+            std::vector<CodegenWarning>{
+                {"COLLATE NOCASE on column 'a' of a table-level PRIMARY KEY is not supported in sqlite_orm — ignored "
+                 "in codegen"},
+                {"DESC on column 'a' of a table-level PRIMARY KEY is not supported in sqlite_orm — ignored in "
+                 "codegen"},
+                {kTableKeyMemberWarning("a", "std::string", false), SourceLocation{1, 17}, 1},
+            });
 }
 
 // sqlite3 keeps the last of repeated collations, so that is the one the warning names.

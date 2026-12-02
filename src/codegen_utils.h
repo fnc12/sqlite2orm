@@ -273,11 +273,12 @@ namespace sqlite2orm {
      *  `aliasInCreatedDatabase` the database built from the generated code gets the next rowid.
      *  For a DEFAULT both databases get the DEFAULT, and the second such row repeats the key; for a
      *  DEFAULT that gives NULL the row gets NULL, without a refusal, or is refused by NOT NULL, as
-     *  the reason tells; a DEFAULT whose NULL is not told before it runs gets both outcomes named. A table-level key of a rowid table is left out whatever the type of its member, and
-     *  where that member is not integral and the column has no DEFAULT the row gets NULL or a NOT
-     *  NULL refusal, as the reason tells. A column of a table-level key over more columns than one
-     *  is left out where it has a DEFAULT, in a rowid table and a WITHOUT ROWID one alike, and the
-     *  row gets the DEFAULT, NULL or a NOT NULL refusal, as the reason tells.
+     *  the reason tells; a DEFAULT whose NULL is not told before it runs gets both outcomes named.
+     *  A table-level key of a rowid table is left out whatever the type of its member, and where
+     *  that member is not integral and the column has no DEFAULT the row gets NULL or a NOT NULL
+     *  refusal, as the reason tells. A column of a table-level key over more columns than one is
+     *  left out where it has a DEFAULT, in a rowid table and a WITHOUT ROWID one alike, and the row
+     *  gets the DEFAULT, NULL or a NOT NULL refusal, as the reason tells.
      *  `aliasInCreatedDatabase` is read for an integral member only. Checked against sqlite3 3.51.0
      *  and the pinned sqlite_orm on a live database, on both the database the header was generated
      *  from and one created from it.

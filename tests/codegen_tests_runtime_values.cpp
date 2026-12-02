@@ -3331,3 +3331,31 @@ TEST_CASE("runtime: a self-join of an aliased and a plain source returns SQLite'
             });
     REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"1,2", "2,3", "1,2"});
 }
+
+// A self-join of a plain source and an aliased one joined to it. The inferred FROM lost the plain
+// source to `join<alias_a<Users>>` — sqlite_orm drops the first collected `users` for every join of
+// it — and each select threw `SQL logic error` (card 524). Expected rows checked against sqlite3
+// 3.51 over `users(a INTEGER)` holding 1, 2 and 3.
+TEST_CASE("runtime: a self-join of a plain and an aliased source returns SQLite's rows") {
+    const std::vector<std::string> statements{
+        generate("SELECT users.a FROM users JOIN users AS x ON x.a = users.a + 1 ORDER BY users.a;"),
+        generate("SELECT x.a FROM users JOIN users AS x ON x.a = users.a + 1 ORDER BY x.a;"),
+        generate("SELECT users.a FROM users, users x WHERE x.a = users.a + 1 ORDER BY users.a;"),
+        generate("SELECT a FROM users WHERE a IN (SELECT users.a FROM users JOIN users AS x ON x.a = users.a + 1);"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(&Users::a, from<Users>(), "
+                "join<alias_a<Users>>(on(alias_column<alias_a<Users>>(&Users::a) == c(&Users::a) + 1)), "
+                "order_by(&Users::a));",
+                "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::a), from<Users>(), "
+                "join<alias_a<Users>>(on(alias_column<alias_a<Users>>(&Users::a) == c(&Users::a) + 1)), "
+                "order_by(alias_column<alias_a<Users>>(&Users::a)));",
+                "auto rows = storage.select(&Users::a, from<Users, alias_a<Users>>(), "
+                "where(alias_column<alias_a<Users>>(&Users::a) == c(&Users::a) + 1), order_by(&Users::a));",
+                "auto rows = storage.select(&Users::a, from<Users>(), where(in(&Users::a, select(&Users::a, "
+                "from<Users>(), join<alias_a<Users>>(on(alias_column<alias_a<Users>>(&Users::a) == "
+                "c(&Users::a) + 1))))));",
+            });
+    REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"1,2", "2,3", "1,2", "1,2"});
+}

@@ -2879,6 +2879,29 @@ TEST_CASE("codegen: a self-join of an aliased and a plain source keeps the plain
         "join<Users>(on(alias_column<alias_a<Users>>(&Users::a) == c(&Users::a) + 1))))));");
 }
 
+// The other way round: a plain source with an aliased one joined to it. For every join sqlite_orm
+// drops the first collected table of the same name from the FROM it infers, and `("users", "")`
+// goes before `("users", "a")`, so `join<alias_a<Users>>` took the plain source away and the
+// select threw `SQL logic error` (card 524). The FROM is named instead; over a comma the whole
+// run is named, as it was before. Rows checked in "runtime:
+// a self-join of a plain and an aliased source returns SQLite's rows".
+TEST_CASE("codegen: a self-join of a plain and an aliased source names the plain one") {
+    REQUIRE(generate("SELECT users.a FROM users JOIN users AS x ON x.a = users.a + 1 ORDER BY users.a") ==
+            "auto rows = storage.select(&Users::a, from<Users>(), "
+            "join<alias_a<Users>>(on(alias_column<alias_a<Users>>(&Users::a) == c(&Users::a) + 1)), "
+            "order_by(&Users::a));");
+    REQUIRE(generate("SELECT users.a FROM users, users x WHERE x.a = users.a + 1") ==
+            "auto rows = storage.select(&Users::a, from<Users, alias_a<Users>>(), "
+            "where(alias_column<alias_a<Users>>(&Users::a) == c(&Users::a) + 1));");
+}
+
+// A join of an aliased source of some other table leaves the plain source to the inferred FROM.
+TEST_CASE("codegen: a plain source joined with an aliased source of another table keeps the inferred FROM") {
+    REQUIRE(generate("SELECT users.name FROM users JOIN orders AS x ON x.id = users.id") ==
+            "auto rows = storage.select(&Users::name, "
+            "join<alias_a<Orders>>(on(alias_column<alias_a<Orders>>(&Orders::id) == &Users::id)));");
+}
+
 TEST_CASE("codegen: a self-join of an aliased and a plain source keeps the plain one C++20 style") {
     CodeGenPolicy pol;
     pol.chosenAlternativeValueByCategory["table_alias_style"] = "cpp20";

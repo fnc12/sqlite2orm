@@ -368,6 +368,35 @@ namespace sqlite2orm {
             return clause;
         }
 
+        /**
+         *  Whether the FROM sqlite_orm infers would drop a source written without an alias because
+         *  a join brings in an aliased source of the same table. For every join sqlite_orm erases
+         *  from the tables it collected the first one of the same name, and the collected set is
+         *  ordered by table and alias, so `("users", "")` goes before `("users", "a")`:
+         *  `FROM users JOIN users AS x ON x.a = users.a + 1` came out as `JOIN "users" "a" ON …`
+         *  with no FROM for `"users"` — `SQL logic error`. A `from<Users>()` keeps the plain source.
+         */
+        bool inferredFromDropsUnaliasedSource(const CodeGeneratorContext& context,
+                                              const std::vector<FromClauseItem>& fromClause) {
+            const auto emissions = fromItemEmissions(context, fromClause, 0u);
+            for (size_t joinIndex = 1; joinIndex < fromClause.size(); ++joinIndex) {
+                const auto& joinTable = fromClause.at(joinIndex).table;
+                if (emissions.at(joinIndex) != FromItemEmission::joinClause || !joinTable.alias ||
+                    context.activeTableAliases.find(*joinTable.alias) == context.activeTableAliases.end()) {
+                    continue;
+                }
+                const auto tableKey = normalizeSqlIdentifier(joinTable.tableName);
+                for (size_t index = 0; index < fromClause.size(); ++index) {
+                    const auto& table = fromClause.at(index).table;
+                    if (emissions.at(index) == FromItemEmission::inferred && !table.alias &&
+                        normalizeSqlIdentifier(table.tableName) == tableKey) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
     }  // namespace
 
     /**
@@ -388,7 +417,8 @@ namespace sqlite2orm {
      *  its own leaves it with no FROM to infer), or it would LOSE an alias this select has
      *  already named. The second half cannot be vetoed: the forms that took `canNameInferredFromSources`
      *  up are already generated, and `count<alias_a<T>>()` carries no table at all, so without
-     *  the clause the select would go out with no FROM whatsoever.
+     *  the clause the select would go out with no FROM whatsoever. A self-join of a plain source
+     *  with an aliased one pins the FROM too: the inferred one would DROP the plain source.
      */
     std::string selectExplicitFrom(CodeGeneratorContext& context,
                                    const SelectNode& selectNode,
@@ -409,6 +439,8 @@ namespace sqlite2orm {
             context.recordComment(sourceSpanComment(kCommentAliasedFromSources, selectNode));
         } else if (!sources.implicitTypes.empty() && clausesNameEveryMention(sources, context.ownEmittedTableTypes) &&
                    implicitFromDiffers(sources, context.emittedTableTypes, context.ownVisibleEmittedTableTypes)) {
+            explicitFrom = explicitFromClause(sources.implicitTypes);
+        } else if (!sources.implicitTypes.empty() && inferredFromDropsUnaliasedSource(context, selectNode.fromClause)) {
             explicitFrom = explicitFromClause(sources.implicitTypes);
         }
         for (const auto& sourceType: sources.allTypes) {

@@ -2805,6 +2805,36 @@ TEST_CASE("runtime: an aliased source after a comma following a JOIN returns the
                                                                          "1,2"});
 }
 
+// A bare `*` over an aliased leading source: `get_all<T>()` writes that source as a plain `"t"`, and
+// a column qualified with its alias came out as `alias_column<alias_a<T>>`, an `"a"` the statement
+// does not have — every one of these threw `SQL logic error` on prepare (card 476). The column is
+// the plain table's now; the self-join keeps the alias of its second source, and an alias on the
+// second source only was plain already. Expected rows checked against sqlite3 3.51.0 over the
+// fixture.
+TEST_CASE("runtime: a star over an aliased leading source returns the rows SQLite returns") {
+    const std::vector<std::string> statements{
+        generate("SELECT * FROM t a JOIN u b ON a.n = b.m ORDER BY a.id;"),
+        generate("SELECT * FROM t a LEFT JOIN u b ON a.n = b.m WHERE b.m = 'bye';"),
+        generate("SELECT * FROM t x, u y WHERE x.n = y.m AND y.m = 'hello world';"),
+        generate("SELECT * FROM t a JOIN t b ON a.id = b.id + 1;"),
+        generate("SELECT * FROM t JOIN u b ON t.n = b.m ORDER BY t.id;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.get_all<T>(join<alias_b<U>>(on(c(&T::n) == alias_column<alias_b<U>>(&U::m))), "
+                "order_by(&T::id));",
+                "auto rows = storage.get_all<T>(left_join<alias_b<U>>(on(c(&T::n) == "
+                "alias_column<alias_b<U>>(&U::m))), where(alias_column<alias_b<U>>(&U::m) == \"bye\"));",
+                "auto rows = storage.get_all<T>(join<alias_b<U>>(on(true)), where(c(&T::n) == "
+                "alias_column<alias_b<U>>(&U::m) and alias_column<alias_b<U>>(&U::m) == \"hello world\"));",
+                "auto rows = storage.get_all<T>(join<alias_b<T>>(on(c(&T::id) == alias_column<alias_b<T>>(&T::id) + "
+                "1)));",
+                "auto rows = storage.get_all<T>(join<alias_a<U>>(on(c(&T::n) == alias_column<alias_a<U>>(&U::m))), "
+                "order_by(&T::id));",
+            });
+    REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"1,2", "2", "1", "2", "1,2"});
+}
+
 // The same table named under the MATCH and by a subquery: the mention under the MATCH is the
 // select's own and invisible to sqlite_orm, the one the subquery made is visible and not the
 // select's own, so a criterion that weighs one set alone finds a FROM to infer where there is

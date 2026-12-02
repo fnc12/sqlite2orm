@@ -756,6 +756,21 @@ namespace sqlite2orm {
         ColumnSource implicitColumnSource(const ColumnNameScope& scope, std::string_view columnName) const;
 
         /**
+         *  Whether the aliased source `alias` reaches sqlite_orm with no alias written for it — one
+         *  of `sourcesWrittenWithoutAlias`. Its columns are then the plain table's: the SQL has a
+         *  `"users"` where the alias would stand, and an `alias_column<alias_a<Users>>` beside it
+         *  names an `"a"` the statement does not have.
+         */
+        bool isWrittenWithoutAlias(const TableAliasInfo& alias) const;
+
+        /**
+         *  The alias a column qualified with `tableName` is written through — `alias_column<…>` or
+         *  `a->*&T::x` — or null where the qualifier names no alias, or the alias of a source that
+         *  `isWrittenWithoutAlias`: such a column is the plain table's, `&T::x`.
+         */
+        const TableAliasInfo* qualifierAlias(std::string_view tableName) const;
+
+        /**
          *  The enclosing query a column naming no table is a correlated reference to: the one
          *  SQLite resolves it in when the FROM of the query at hand declares no such column, and
          *  neither does any query between the two. An enclosing query reading a source whose

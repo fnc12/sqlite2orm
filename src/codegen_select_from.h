@@ -14,6 +14,7 @@ namespace sqlite2orm {
 
     class CodeGeneratorContext;
     struct ColumnSource;
+    struct TableAliasInfo;
 
     /** How a join loop writes a FROM item after the first out. */
     enum class FromItemEmission {
@@ -47,12 +48,16 @@ namespace sqlite2orm {
     std::vector<FromItemEmission> fromItemEmissions(const CodeGeneratorContext& context,
                                                     const std::vector<FromClauseItem>& fromClause,
                                                     size_t sourcesNamedByFromClause);
-    SelectFromSources selectFromSources(CodeGeneratorContext& context, const std::vector<FromClauseItem>& fromClause);
+    SelectFromSources selectFromSources(CodeGeneratorContext& context,
+                                        const std::vector<FromClauseItem>& fromClause,
+                                        bool starReadsPlainStruct);
+    const TableAliasInfo* starLeadingSourceAlias(const CodeGeneratorContext& context,
+                                                 const std::vector<FromClauseItem>& fromClause);
     std::vector<std::string> sourcesWrittenWithoutAlias(const CodeGeneratorContext& context,
                                                         const std::vector<FromClauseItem>& fromClause,
                                                         const SelectFromSources& sources,
                                                         const std::vector<FromItemEmission>& emissions,
-                                                        bool isStar);
+                                                        bool starReadsPlainStruct);
     bool namesInferredSource(const SelectFromSources& sources, std::string_view rowType);
     bool inferredFromWouldBeInvented(const SelectNode& selectNode, const CodeGeneratorContext& context);
     std::string selectExplicitFrom(CodeGeneratorContext& context,

@@ -4,6 +4,7 @@
 
 #include <sqlite2orm/utils.h>
 
+#include <algorithm>
 #include <utility>
 
 namespace sqlite2orm {
@@ -305,6 +306,20 @@ namespace sqlite2orm {
             declaringSource = &source;
         }
         return declaringSource ? *declaringSource : firstSource;
+    }
+
+    bool CodeGeneratorContext::isWrittenWithoutAlias(const TableAliasInfo& alias) const {
+        return std::find(this->sourcesWrittenWithoutAlias.begin(),
+                         this->sourcesWrittenWithoutAlias.end(),
+                         alias.ormAliasType) != this->sourcesWrittenWithoutAlias.end();
+    }
+
+    const TableAliasInfo* CodeGeneratorContext::qualifierAlias(std::string_view tableName) const {
+        const auto aliasIt = this->activeTableAliases.find(std::string(tableName));
+        if (aliasIt == this->activeTableAliases.end() || this->isWrittenWithoutAlias(aliasIt->second)) {
+            return nullptr;
+        }
+        return &aliasIt->second;
     }
 
     const ColumnNameScope* CodeGeneratorContext::correlatedColumnNameScope(std::string_view columnName) const {

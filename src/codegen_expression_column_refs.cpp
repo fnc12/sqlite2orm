@@ -139,7 +139,9 @@ namespace sqlite2orm {
         // be the first one: `SELECT uid FROM t JOIN u` reads `u`'s `uid`, and `&T::uid` names a
         // member `T` does not have.
         const ColumnSource source = this->context.implicitColumnSource(columnRef->columnName);
-        if (source.alias) {
+        // A source written with no alias — the row of a bare `*` — is the plain table to
+        // sqlite_orm, and so are its columns.
+        if (source.alias && !this->context.isWrittenWithoutAlias(*source.alias)) {
             // The source this column belongs to is aliased in the FROM, so the column is one
             // of the alias, not of the plain table — the same form a column the SQL qualified
             // with that alias takes, and for the same reason: sqlite_orm reads `&T::x` as a
@@ -261,9 +263,12 @@ namespace sqlite2orm {
             return CodeGenResult{"column<" + cteIt->second + ">(" + colLit + ")", {}, std::move(qualWarnings), {}, {}};
         }
         std::string tableKey = std::string(qualifiedRef->tableName);
-        auto tableAliasIt = this->context.activeTableAliases.find(tableKey);
-        if (tableAliasIt != this->context.activeTableAliases.end()) {
-            const auto& info = tableAliasIt->second;
+        // The alias of a source sqlite_orm gets with no alias written is no name the statement
+        // has: `get_all<Users>(...)` over `FROM users a` writes a plain `"users"`, so `a.id` is
+        // that table's column, `"users"."id"`, and not an `"a"."id"` SQLite answers with
+        // "no such column".
+        if (const TableAliasInfo* alias = this->context.qualifierAlias(tableKey)) {
+            const auto& info = *alias;
             const std::string colCpp = this->context.structColumnMember(info.baseStructName, qualifiedRef->columnName);
             this->context.registerPrefixColumn(colCpp, this->context.syntheticColumnCppType(colCpp));
             this->context.recordEmittedTableType(info.ormAliasType);

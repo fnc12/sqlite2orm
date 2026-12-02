@@ -442,11 +442,7 @@ namespace sqlite2orm {
                     // A source sqlite_orm gets with no alias written — the row of a bare `*`,
                     // a `cross_join<alias_a<Docs>>()` — is a plain `"docs"` in the SQL, and an
                     // `"a"."docs"` beside it names a source the statement does not have.
-                    const bool writtenWithoutAlias =
-                        aliased &&
-                        std::find(this->context.sourcesWrittenWithoutAlias.begin(),
-                                  this->context.sourcesWrittenWithoutAlias.end(),
-                                  aliasIt->second.ormAliasType) != this->context.sourcesWrittenWithoutAlias.end();
+                    const bool writtenWithoutAlias = aliased && this->context.isWrittenWithoutAlias(aliasIt->second);
                     if (aliased && !writtenWithoutAlias) {
                         const auto& info = aliasIt->second;
                         // The table of an aliased source is read through its alias alone, so

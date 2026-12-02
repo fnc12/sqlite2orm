@@ -1,5 +1,7 @@
 #include "codegen_tests_common.hpp"
 
+#include <algorithm>
+
 namespace {
 
     /** Must match `kCommentCpp20ColumnAliases` in codegen.cpp (C++20 `_col` aliases). */
@@ -934,6 +936,17 @@ TEST_CASE("codegen: MATCH against the table name of an aliased FTS5 source writt
     REQUIRE(generateFull("SELECT t.id FROM t NATURAL JOIN docs d WHERE docs MATCH 'hello'").code ==
             "auto rows = storage.select(&T::id, natural_join<alias_a<Docs>>(), "
             "where(match(c<Docs>()->*&fts5::hidden::any, \"hello\")));");
+}
+
+// The same holds for a column the select qualifies with that alias: it names the plain table, as
+// `natural_join<alias_b<T>>()` leaves it, beside a star and beside a select list alike. It was
+// `alias_column<alias_a<Posts>>` before card 476, an alias the statement never writes.
+TEST_CASE("codegen: a column qualified with the alias of a natural join names the plain table") {
+    REQUIRE(generateFull("SELECT * FROM users NATURAL JOIN posts b WHERE b.title = 'x'").code ==
+            "auto rows = storage.get_all<Users>(natural_join<alias_a<Posts>>(), where(c(&Posts::title) == \"x\"));");
+    REQUIRE(generateFull("SELECT u.name FROM users u NATURAL JOIN posts b WHERE b.title = 'x'").code ==
+            "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::name), natural_join<alias_b<Posts>>(), "
+            "where(c(&Posts::title) == \"x\"));");
 }
 
 // The alias is no column of the source: SQLite answers `no such column: d`, so the name is not
@@ -2702,21 +2715,24 @@ TEST_CASE("codegen: a star select carries the FROM only in its select(...) varia
 }
 
 // A `*` is read back as a row of the type `asterisk<T>()` names, and an aliased source is not
-// named by it today (card 1868205961584313865). A FROM naming the alias would leave the star
-// reading a table the select no longer names — `SELECT "users".* FROM "users" "a"`, which SQLite
-// refuses with `no such table: users` — so where the two disagree the star keeps its old form and
-// the cartesian product waits for that card.
-TEST_CASE("codegen: a star over an aliased source keeps its FROM implicit") {
+// named by it (card 1868205961584313865): the star reads the plain struct, and so do the columns of
+// that source (card 476). The FROM is then the plain table, and pinned like that of any other
+// select: left implicit, the subquery's table came in as a second source.
+TEST_CASE("codegen: a star over an aliased source pins its FROM to the plain table") {
     auto result = generateFull("SELECT * FROM users u WHERE id IN (SELECT uid FROM orders);");
     REQUIRE(result.code == "auto rows = storage.get_all<Users>(where(in(&Users::id, select(&Orders::uid))));");
     REQUIRE(result.decisionPoints.at(0).options.at(2).code ==
-            "auto rows = storage.select(asterisk<Users>(), where(in(&Users::id, select(&Orders::uid))));");
+            "auto rows = storage.select(asterisk<Users>(), from<Users>(), where(in(&Users::id, "
+            "select(&Orders::uid))));");
 }
 
-TEST_CASE("codegen: a star subquery over an aliased source keeps its FROM implicit") {
+// Left implicit, the FROM of the subquery took the alias and the enclosing `users` in —
+// `FROM "posts", "posts" "a", "users"` — and the correlation with the outer row was lost: over
+// users 1 and 2 and posts of user 1 alone it answered both users where SQLite answers one.
+TEST_CASE("codegen: a star subquery over an aliased source pins its FROM to the plain table") {
     REQUIRE(generate("SELECT id FROM users WHERE EXISTS (SELECT * FROM orders o WHERE o.uid = users.id);") ==
             "auto rows = storage.select(&Users::id, from<Users>(), where(exists(select(asterisk<Orders>(), "
-            "where(alias_column<alias_a<Orders>>(&Orders::uid) == &Users::id)))));");
+            "from<Orders>(), where(c(&Orders::uid) == &Users::id)))));");
 }
 
 TEST_CASE("codegen: a star subquery pins its FROM down like any other") {
@@ -2927,6 +2943,78 @@ TEST_CASE("codegen: a star over aliased sources is left as it was") {
     REQUIRE(generate("SELECT * FROM users u;") == "auto rows = storage.get_all<Users>();");
     REQUIRE(generate("SELECT * FROM users a, users b") ==
             "auto rows = storage.get_all<Users>(join<alias_b<Users>>(on(true)));");
+}
+
+// `get_all<T>()` writes the leading source of a bare `*` as a plain `"users"`, so a column the SQL
+// qualified with that source's alias is the plain table's: `alias_column<alias_a<Users>>` named an
+// `"a"` nothing declared, and `FROM "users" JOIN "posts" "b" ON "a"."id" = "b"."user_id"` threw
+// `SQL logic error` on prepare (card 476). The same for every join kind, for the comma, and for a
+// column the SQL left unqualified.
+TEST_CASE("codegen: a star names the columns of its aliased leading source plainly") {
+    REQUIRE(generate("SELECT * FROM users a JOIN posts b ON a.id = b.user_id;") ==
+            "auto rows = storage.get_all<Users>(join<alias_b<Posts>>(on(c(&Users::id) == "
+            "alias_column<alias_b<Posts>>(&Posts::user_id))));");
+    REQUIRE(generate("SELECT * FROM users a LEFT JOIN posts b ON a.id = b.user_id WHERE a.name = 'x';") ==
+            "auto rows = storage.get_all<Users>(left_join<alias_b<Posts>>(on(c(&Users::id) == "
+            "alias_column<alias_b<Posts>>(&Posts::user_id))), where(c(&Users::name) == \"x\"));");
+    REQUIRE(generate("SELECT * FROM users a INNER JOIN posts b ON a.id = b.user_id;") ==
+            "auto rows = storage.get_all<Users>(inner_join<alias_b<Posts>>(on(c(&Users::id) == "
+            "alias_column<alias_b<Posts>>(&Posts::user_id))));");
+    REQUIRE(generate("SELECT * FROM users u, posts p WHERE u.id = p.user_id;") ==
+            "auto rows = storage.get_all<Users>(join<alias_b<Posts>>(on(true)), where(c(&Users::id) == "
+            "alias_column<alias_b<Posts>>(&Posts::user_id)));");
+    REQUIRE(generate("SELECT * FROM users a ORDER BY a.name;") ==
+            "auto rows = storage.get_all<Users>(order_by(&Users::name));");
+    REQUIRE(generateLastOfBatch("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT); "
+                                "CREATE TABLE posts (user_id INTEGER, title TEXT); "
+                                "SELECT * FROM users a JOIN posts b ON id = user_id;")
+                .code == "auto rows = storage.get_all<Users>(join<alias_b<Posts>>(on(c(&Users::id) == "
+                         "alias_column<alias_b<Posts>>(&Posts::user_id))));");
+}
+
+// A self-join under two aliases: the leading one is written plainly and the other keeps its alias,
+// `FROM "users" JOIN "users" "b" ON "users"."id" = "b"."id"`, which SQLite runs as written.
+TEST_CASE("codegen: a star self-join names its leading source plainly") {
+    REQUIRE(generate("SELECT * FROM users a JOIN users b ON a.id = b.id;") ==
+            "auto rows = storage.get_all<Users>(join<alias_b<Users>>(on(c(&Users::id) == "
+            "alias_column<alias_b<Users>>(&Users::id))));");
+    REQUIRE(generate("SELECT * FROM users a, users b WHERE a.id = b.id;") ==
+            "auto rows = storage.get_all<Users>(join<alias_b<Users>>(on(true)), where(c(&Users::id) == "
+            "alias_column<alias_b<Users>>(&Users::id)));");
+}
+
+// The alias of the second source only: the leading one was plain already and stays so.
+TEST_CASE("codegen: a star with an alias on its second source only") {
+    REQUIRE(generate("SELECT * FROM users JOIN posts b ON users.id = b.user_id;") ==
+            "auto rows = storage.get_all<Users>(join<alias_a<Posts>>(on(c(&Users::id) == "
+            "alias_column<alias_a<Posts>>(&Posts::user_id))));");
+}
+
+// Where the FROM reads the table of the aliased leading source unaliased too, the plain name is
+// taken — `FROM "users" JOIN "users"` is ambiguous to SQLite — so the star reads the alias, and
+// `asterisk<alias_a<T>>()` is the one form that takes one: neither `get_all<T>()` nor `object<T>()`
+// does, so there is no api_level to choose.
+TEST_CASE("codegen: a star reads its leading alias where the table is also read unaliased") {
+    const auto result = generateFull("SELECT * FROM users a JOIN users ON a.id = users.id;");
+    REQUIRE(result.code == "auto rows = storage.select(asterisk<alias_a<Users>>(), join<Users>(on("
+                           "alias_column<alias_a<Users>>(&Users::id) == &Users::id)));");
+    REQUIRE(std::none_of(result.decisionPoints.begin(), result.decisionPoints.end(), [](const DecisionPoint& point) {
+        return point.category == "api_level";
+    }));
+    REQUIRE(result.warnings.empty());
+    REQUIRE(generate("SELECT * FROM users a, users WHERE a.id = users.id;") ==
+            "auto rows = storage.select(asterisk<alias_a<Users>>(), from<alias_a<Users>, Users>(), "
+            "where(alias_column<alias_a<Users>>(&Users::id) == &Users::id));");
+    REQUIRE(generate("SELECT title FROM posts WHERE EXISTS (SELECT * FROM users a JOIN users ON a.id = users.id);") ==
+            "auto rows = storage.select(&Posts::title, from<Posts>(), where(exists(select(asterisk<alias_a<Users>>(), "
+            "join<Users>(on(alias_column<alias_a<Users>>(&Users::id) == &Users::id))))));");
+}
+
+TEST_CASE("codegen: a star subquery names the columns of its aliased leading source plainly") {
+    REQUIRE(
+        generate("SELECT title FROM posts WHERE EXISTS (SELECT * FROM users a JOIN posts b ON a.id = b.user_id);") ==
+        "auto rows = storage.select(&Posts::title, from<Posts>(), where(exists(select(asterisk<Users>(), "
+        "join<alias_b<Posts>>(on(c(&Users::id) == alias_column<alias_b<Posts>>(&Posts::user_id)))))));");
 }
 
 // A subquery answers for its own sources, and the enclosing select answers for the widening its

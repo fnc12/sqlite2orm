@@ -158,18 +158,23 @@ namespace sqlite2orm {
     /**
      *  The FROM sources of `fromClause` as the select generators spell them: the same alias,
      *  CTE and struct resolution their clause loops use, and the same rule for which items
-     *  become a `join<T>(...)` clause and which are left for sqlite_orm to infer.
+     *  become a `join<T>(...)` clause and which are left for sqlite_orm to infer. Where
+     *  `starReadsPlainStruct`, the leading source is the plain struct the star reads, however the
+     *  SQL aliased it: that is the recordset `get_all<T>()` and `asterisk<T>()` put in the FROM.
      */
-    SelectFromSources selectFromSources(CodeGeneratorContext& context, const std::vector<FromClauseItem>& fromClause) {
+    SelectFromSources selectFromSources(CodeGeneratorContext& context,
+                                        const std::vector<FromClauseItem>& fromClause,
+                                        bool starReadsPlainStruct) {
         SelectFromSources sources;
         auto isCteSource = [&](std::string_view tableName) -> bool {
             auto key = normalizeSqlIdentifier(tableName);
             return context.activeCteTypedefByTableKey.find(key) != context.activeCteTypedefByTableKey.end();
         };
         auto recordsetType = [&](const FromTableClause& table) -> std::string {
+            const bool readPlain = starReadsPlainStruct && &table == &fromClause.front().table;
             const std::string aliasKey = table.alias ? *table.alias : table.tableName;
             auto aliasIt = context.activeTableAliases.find(aliasKey);
-            if (aliasIt != context.activeTableAliases.end()) {
+            if (aliasIt != context.activeTableAliases.end() && !readPlain) {
                 return aliasIt->second.ormAliasType;
             }
             auto key = normalizeSqlIdentifier(table.tableName);
@@ -193,7 +198,7 @@ namespace sqlite2orm {
             }
             if (inLeadingRun) {
                 sources.leadingTypes.push_back(recordsetType(item.table));
-                if (item.table.alias &&
+                if (item.table.alias && !(starReadsPlainStruct && index == 0) &&
                     context.activeTableAliases.find(*item.table.alias) != context.activeTableAliases.end()) {
                     sources.leadingAnyAliased = true;
                 }
@@ -221,22 +226,47 @@ namespace sqlite2orm {
     }
 
     /**
+     *  The alias a bare `*` has to read its leading source through, or null where the plain struct
+     *  does. `get_all<T>()` and `asterisk<T>()` write the leading source as a plain `"t"`, which is
+     *  all an aliased one needs as long as nothing else in the FROM answers to that name: its
+     *  qualified columns are then the plain table's (`FROM users a JOIN users b ON a.id = b.id`
+     *  runs as `FROM "users" JOIN "users" "b" ON "users"."id" = "b"."id"`). Where the FROM also
+     *  reads the table unaliased, the name is taken — `FROM "users" JOIN "users"` is ambiguous to
+     *  SQLite — and the star reads the alias, `asterisk<alias_a<T>>()`.
+     */
+    const TableAliasInfo* starLeadingSourceAlias(const CodeGeneratorContext& context,
+                                                 const std::vector<FromClauseItem>& fromClause) {
+        if (fromClause.empty()) {
+            return nullptr;
+        }
+        const auto& leading = fromClause.front().table;
+        if (!leading.alias || !fromClauseHasUnaliasedSource(fromClause, leading.tableName)) {
+            return nullptr;
+        }
+        const auto aliasIt = context.activeTableAliases.find(*leading.alias);
+        return aliasIt != context.activeTableAliases.end() ? &aliasIt->second : nullptr;
+    }
+
+    /**
      *  The recordsets of `fromClause` that reach sqlite_orm with no alias written for them,
-     *  however they are aliased in the SQL. A bare `*` reads its leading source as the plain
-     *  struct — `get_all<T>()` or `asterisk<T>()` — and `natural_join<alias_b<T>>()` serializes
-     *  as a plain `NATURAL JOIN "t"` wherever in the FROM it stands; `from<alias_a<T>>()` and a
-     *  constrained `join<alias_a<T>>(on(…))` — the aliased comma source included — write the
-     *  alias out. Read off the same `emissions` and `emittedJoinKind` the join loop writes the
-     *  clauses from, so the two cannot drift apart.
+     *  however they are aliased in the SQL. A bare `*` that `starReadsPlainStruct` reads its
+     *  leading source as the plain struct — `get_all<T>()` or `asterisk<T>()` — and
+     *  `natural_join<alias_b<T>>()` serializes as a plain `NATURAL JOIN "t"` wherever in the FROM
+     *  it stands; `from<alias_a<T>>()` and a constrained `join<alias_a<T>>(on(…))` — the aliased
+     *  comma source included — write the alias out. Read off the same `emissions` and
+     *  `emittedJoinKind` the join loop writes the clauses from, so the two cannot drift apart.
      */
     std::vector<std::string> sourcesWrittenWithoutAlias(const CodeGeneratorContext& context,
                                                         const std::vector<FromClauseItem>& fromClause,
                                                         const SelectFromSources& sources,
                                                         const std::vector<FromItemEmission>& emissions,
-                                                        bool isStar) {
+                                                        bool starReadsPlainStruct) {
         std::vector<std::string> types;
-        if (isStar && !sources.allTypes.empty()) {
-            types.push_back(sources.allTypes.front());
+        if (starReadsPlainStruct && !fromClause.empty() && fromClause.front().table.alias) {
+            if (const auto aliasIt = context.activeTableAliases.find(*fromClause.front().table.alias);
+                aliasIt != context.activeTableAliases.end()) {
+                types.push_back(aliasIt->second.ormAliasType);
+            }
         }
         for (size_t joinIndex = 1; joinIndex < fromClause.size(); ++joinIndex) {
             if (emissions.at(joinIndex) != FromItemEmission::joinClause) {

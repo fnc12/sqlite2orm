@@ -291,31 +291,39 @@ namespace sqlite2orm {
         };
 
         bool isStar = selectNode.columns.size() == 1 && !selectNode.columns.at(0).expression;
+        const TableAliasInfo* starAlias =
+            isStar ? starLeadingSourceAlias(this->context, selectNode.fromClause) : nullptr;
+        const bool starReadsPlainStruct = isStar && !starAlias;
         // A subquery answers for its own sources the way the outer select does, and settles them
         // at the same point, before the first clause is generated.
-        const SelectFromSources fromSources = selectFromSources(this->context, selectNode.fromClause);
-        if (isStar) {
+        const SelectFromSources fromSources =
+            selectFromSources(this->context, selectNode.fromClause, starReadsPlainStruct);
+        if (starReadsPlainStruct) {
             // Same rule as the outer star: the row comes from the plain struct, so no reference of
             // this select may name the alias.
             this->context.implicitSourceAlias.reset();
         }
         this->context.canNameInferredFromSources =
-            fromSources.leadingAnyAliased && !fromSources.hasCteSource && !isStar;
+            fromSources.leadingAnyAliased && !fromSources.hasCteSource && !starReadsPlainStruct;
         // The same count and the same emissions the outer select settles, for the same reason.
         const size_t sourcesNamedByFromClause =
             this->context.canNameInferredFromSources && fromSources.leadingTypes.size() > 1u
                 ? fromSources.leadingTypes.size()
                 : 0u;
         const auto fromEmissions = fromItemEmissions(this->context, selectNode.fromClause, sourcesNamedByFromClause);
-        this->context.sourcesWrittenWithoutAlias =
-            sourcesWrittenWithoutAlias(this->context, selectNode.fromClause, fromSources, fromEmissions, isStar);
+        this->context.sourcesWrittenWithoutAlias = sourcesWrittenWithoutAlias(this->context,
+                                                                              selectNode.fromClause,
+                                                                              fromSources,
+                                                                              fromEmissions,
+                                                                              starReadsPlainStruct);
         std::string columnPart;
         if (isStar) {
             if (selectNode.fromClause.empty()) {
                 subWarnings.push_back("SELECT * subexpression requires FROM for sqlite_orm asterisk<...>()");
                 return CodeGenResult{{}, std::move(subDecisionPoints), std::move(subWarnings)};
             }
-            const std::string& subStarRow = this->context.implicitSingleSourceCteTypedef
+            const std::string& subStarRow = starAlias ? starAlias->ormAliasType
+                                            : this->context.implicitSingleSourceCteTypedef
                                                 ? *this->context.implicitSingleSourceCteTypedef
                                                 : this->context.structName;
             columnPart = "asterisk<" + subStarRow + ">()";
@@ -587,7 +595,8 @@ namespace sqlite2orm {
         // The same single point, with the same criterion, for a subquery: a correlated reference
         // to the enclosing table widens the FROM sqlite_orm infers here just like any other
         // mention, and an alias of its own is lost there just the same.
-        const std::string& subStarRowType = this->context.implicitSingleSourceCteTypedef
+        const std::string& subStarRowType = starAlias ? starAlias->ormAliasType
+                                            : this->context.implicitSingleSourceCteTypedef
                                                 ? *this->context.implicitSingleSourceCteTypedef
                                                 : this->context.structName;
         const std::string explicitFrom =

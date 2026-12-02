@@ -164,6 +164,26 @@ namespace {
     }
 
     /**
+     *  What a column with a DEFAULT in a table-level key over more columns than one is reported
+     *  as: `insert()` leaves its member out, and `whatSqliteDoes` tells what each database makes of
+     *  the DEFAULT SQLite fills in, preceded by ": " or by the words about a DEFAULT NULL.
+     */
+    [[nodiscard]] std::string kCompositeKeyDefaultMemberWarning(std::string_view columnName,
+                                                                std::string_view cppType,
+                                                                std::string_view whatSqliteDoes) {
+        const std::string column(columnName);
+        return "column '" + column +
+               "' declares a DEFAULT and is one of the columns of the generated table-level key. The generated "
+               "member is " +
+               std::string(cppType) +
+               ". sqlite_orm takes every column of a table-level primary_key() that has a DEFAULT for one SQLite "
+               "fills in itself, whatever the type of its member and in a rowid table and a WITHOUT ROWID one "
+               "alike, so `insert()` leaves the member of '" +
+               column + "' out of the row it writes" + std::string(whatSqliteDoes) +
+               "`replace()` and `insert(into<T>(), columns(...), values(...))` write the member's value as given";
+    }
+
+    /**
      *  What a table-level PRIMARY KEY that spells a column again before the key has named every
      *  column of it is reported as: SQLite leaves the rank the repeat sits at unused, and no
      *  `primary_key(...)` is read back with that gap in it. Only the name of the repeated column
@@ -1865,6 +1885,77 @@ TEST_CASE("codegen: CREATE TABLE - a table-level key over a member that is not i
                 {"STRICT is not yet supported in sqlite_orm and was ignored for table t (converted as a regular "
                  "table)"},
                 {kTableKeyMemberWarning("a", "std::string", true), SourceLocation{1, 17}, 1},
+            });
+}
+
+// sqlite_orm leaves out every column of a table-level key that has a DEFAULT, not only the column of
+// a key over one: `insert(T{"k", 7})` and `insert(T{"m", 8})` store ('x', 7) and ('x', 8), and a third
+// row repeating 8 is refused by the key, in a rowid table and a WITHOUT ROWID one alike. Each such
+// column of the key is reported, an integral one too, anchored on its DEFAULT; a DEFAULT on a column
+// the key is not over is not. Measured on a live database in tests/schema_pipeline_tests.cpp.
+TEST_CASE("codegen: CREATE TABLE - a column with a DEFAULT in a table-level key over more columns reports the "
+          "member insert() leaves out") {
+    const std::string stored =
+        ": in the database the header was generated from and in one created from the generated code alike, that "
+        "INSERT stores the column's DEFAULT rather than the member's value, and a row whose other key columns "
+        "repeat those of a row stored that way is refused as a repeat of the key (\"UNIQUE constraint failed\"). ";
+    const auto rowid = generateFull("CREATE TABLE t (a TEXT DEFAULT 'x', b INTEGER, c INTEGER, PRIMARY KEY(a, b))");
+    REQUIRE(rowid.code == "struct T {\n"
+                          "    std::optional<std::string> a;\n"
+                          "    std::optional<int64_t> b;\n"
+                          "    std::optional<int64_t> c;\n"
+                          "};\n"
+                          "\n"
+                          "auto storage = make_storage(\"\",\n"
+                          "    make_table(\"t\",\n"
+                          "        make_column(\"a\", &T::a, default_value(\"x\")),\n"
+                          "        make_column(\"b\", &T::b),\n"
+                          "        make_column(\"c\", &T::c),\n"
+                          "        primary_key(&T::a, &T::b)));");
+    REQUIRE(rowid.warnings ==
+            std::vector<CodegenWarning>{
+                {kCompositeKeyDefaultMemberWarning("a", "std::string", stored), SourceLocation{1, 32}, 3},
+            });
+    REQUIRE(generateFull("CREATE TABLE t (a TEXT DEFAULT 'x', b INTEGER, c INTEGER, PRIMARY KEY(a, b)) WITHOUT ROWID")
+                .warnings ==
+            std::vector<CodegenWarning>{
+                {kCompositeKeyDefaultMemberWarning("a", "std::string", stored), SourceLocation{1, 32}, 3},
+            });
+    REQUIRE(generateFull("CREATE TABLE t (a TEXT DEFAULT 'x', b INTEGER DEFAULT 5, c REAL DEFAULT 1.5, "
+                         "PRIMARY KEY(b, a, b))")
+                .warnings ==
+            std::vector<CodegenWarning>{
+                {kCompositeKeyDefaultMemberWarning("b", "int64_t", stored), SourceLocation{1, 55}, 1},
+                {kCompositeKeyDefaultMemberWarning("a", "std::string", stored), SourceLocation{1, 32}, 3},
+            });
+}
+
+// A DEFAULT NULL is left out the same way, and SQLite answers the NULL by whether it enforces NOT
+// NULL on the key column: a rowid table takes it, as often as it is given, while a WITHOUT ROWID
+// table, a declared NOT NULL and STRICT refuse the first row already. Measured on a live database
+// in tests/schema_pipeline_tests.cpp.
+TEST_CASE("codegen: CREATE TABLE - a column with a DEFAULT NULL in a table-level key over more columns reports "
+          "what SQLite makes of the NULL") {
+    const std::string stored =
+        ", and the DEFAULT here is NULL: in the database the header was generated from and in one created from the "
+        "generated code alike, that INSERT stores NULL rather than the member's value, and SQLite takes every such "
+        "row, as a key of a rowid table holds NULL as often as it is given. ";
+    const std::string refused =
+        ", and the DEFAULT here is NULL: in the database the header was generated from and in one created from the "
+        "generated code alike, that INSERT is refused from the first row on (\"NOT NULL constraint failed\"): SQLite "
+        "enforces NOT NULL on the key where it is declared or implied by WITHOUT ROWID or STRICT, and sqlite_orm "
+        "declares it NOT NULL for the member, which is no optional, in the table it creates. ";
+    REQUIRE(generateFull("CREATE TABLE t (a TEXT DEFAULT NULL, b INTEGER, PRIMARY KEY(a, b))").warnings ==
+            std::vector<CodegenWarning>{
+                {kCompositeKeyDefaultMemberWarning("a", "std::string", stored), SourceLocation{1, 32}, 4},
+            });
+    REQUIRE(generateFull("CREATE TABLE t (a TEXT DEFAULT NULL, b INTEGER, PRIMARY KEY(a, b)) WITHOUT ROWID").warnings ==
+            std::vector<CodegenWarning>{
+                {kCompositeKeyDefaultMemberWarning("a", "std::string", refused), SourceLocation{1, 32}, 4},
+            });
+    REQUIRE(generateFull("CREATE TABLE t (a TEXT NOT NULL DEFAULT NULL, b INTEGER, PRIMARY KEY(a, b))").warnings ==
+            std::vector<CodegenWarning>{
+                {kCompositeKeyDefaultMemberWarning("a", "std::string", refused), SourceLocation{1, 41}, 4},
             });
 }
 

@@ -141,6 +141,33 @@ namespace sqlite2orm {
             text += "`replace()` and `insert(into<T>(), columns(...), values(...))` write the member's value as given";
             return text;
         }
+        if (reason == KeyMemberLeftOutReason::compositeKeyDefaultValue ||
+            reason == KeyMemberLeftOutReason::compositeKeyNullDefaultStored ||
+            reason == KeyMemberLeftOutReason::compositeKeyNullDefaultRefused) {
+            std::string text = "sqlite_orm takes every column of a table-level primary_key() that has a DEFAULT for "
+                               "one SQLite fills in itself, whatever the type of its member and in a rowid table and "
+                               "a WITHOUT ROWID one alike, so `insert()` leaves the member of '" +
+                               column + "' out of the row it writes";
+            if (reason == KeyMemberLeftOutReason::compositeKeyDefaultValue) {
+                text += ": in the database the header was generated from and in one created from the generated "
+                        "code alike, that INSERT stores the column's DEFAULT rather than the member's value, and a "
+                        "row whose other key columns repeat those of a row stored that way is refused as a repeat "
+                        "of the key (\"UNIQUE constraint failed\"). ";
+            } else if (reason == KeyMemberLeftOutReason::compositeKeyNullDefaultStored) {
+                text += ", and the DEFAULT here is NULL: in the database the header was generated from and in one "
+                        "created from the generated code alike, that INSERT stores NULL rather than the member's "
+                        "value, and SQLite takes every such row, as a key of a rowid table holds NULL as often as "
+                        "it is given. ";
+            } else {
+                text += ", and the DEFAULT here is NULL: in the database the header was generated from and in one "
+                        "created from the generated code alike, that INSERT is refused from the first row on "
+                        "(\"NOT NULL constraint failed\"): SQLite enforces NOT NULL on the key where it is declared "
+                        "or implied by WITHOUT ROWID or STRICT, and sqlite_orm declares it NOT NULL for the member, "
+                        "which is no optional, in the table it creates. ";
+            }
+            text += "`replace()` and `insert(into<T>(), columns(...), values(...))` write the member's value as given";
+            return text;
+        }
         std::string text = "sqlite_orm takes the column of a key over one column with ";
         if (reason == KeyMemberLeftOutReason::integralMember) {
             text += "an integral member for the rowid alias, so `insert()` leaves the member of '" + column +
@@ -266,6 +293,22 @@ namespace sqlite2orm {
                               "' is the only column of the generated table-level key. The generated member is " +
                               cppType + ". " + keyMemberLeftOutByInsertText(columnName, reason, false);
         return sourceSpanWarning(std::move(message), column.nameSpan);
+    }
+
+    CodegenWarning compositeKeyDefaultMemberWarning(const CreateTableNode& createTable, const ColumnDef& column) {
+        KeyMemberLeftOutReason reason = KeyMemberLeftOutReason::compositeKeyDefaultValue;
+        if (dynamic_cast<const NullLiteralNode*>(column.defaultValue.get())) {
+            reason = columnMemberIsNullable(createTable, column)
+                         ? KeyMemberLeftOutReason::compositeKeyNullDefaultStored
+                         : KeyMemberLeftOutReason::compositeKeyNullDefaultRefused;
+        }
+        const std::string columnName = stripIdentifierQuotes(column.name);
+        std::string message = "column '" + columnName +
+                              "' declares a DEFAULT and is one of the columns of the generated table-level key. The "
+                              "generated member is " +
+                              sqliteColumnTypeToCpp(createTable, column) + ". " +
+                              keyMemberLeftOutByInsertText(columnName, reason, false);
+        return sourceSpanWarning(std::move(message), *column.defaultValue);
     }
 
     std::string sqliteColumnTypeToCpp(const CreateTableNode& createTable, const ColumnDef& column) {

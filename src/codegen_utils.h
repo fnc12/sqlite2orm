@@ -244,6 +244,10 @@ namespace sqlite2orm {
         nullDefaultStored,
         /** A DEFAULT NULL both databases refuse: the key is NOT NULL there, and its member no optional. */
         nullDefaultRefused,
+        /** A DEFAULT that may give NULL or not, and both databases store NULL. */
+        defaultValueOrNullStored,
+        /** A DEFAULT that may give NULL or not, and both databases refuse NULL. */
+        defaultValueOrNullRefused,
         /** A table-level key of a rowid table over a member that is not integral, and both databases store NULL. */
         tableKeyNullStored,
         /** A table-level key of a rowid table over a member that is not integral, and both databases refuse NULL. */
@@ -254,6 +258,10 @@ namespace sqlite2orm {
         compositeKeyNullDefaultStored,
         /** A DEFAULT NULL on a column of such a key, and both databases refuse NULL. */
         compositeKeyNullDefaultRefused,
+        /** A DEFAULT that may give NULL or not on a column of such a key, and both databases store NULL. */
+        compositeKeyDefaultValueOrNullStored,
+        /** A DEFAULT that may give NULL or not on a column of such a key, and both databases refuse NULL. */
+        compositeKeyDefaultValueOrNullRefused,
     };
 
     /**
@@ -264,8 +272,8 @@ namespace sqlite2orm {
      *  alias the row gets NULL, the DEFAULT or a NOT NULL refusal instead of the value, and where
      *  `aliasInCreatedDatabase` the database built from the generated code gets the next rowid.
      *  For a DEFAULT both databases get the DEFAULT, and the second such row repeats the key; for a
-     *  DEFAULT NULL the row gets NULL, without a refusal, or is refused by NOT NULL, as the reason
-     *  tells. A table-level key of a rowid table is left out whatever the type of its member, and
+     *  DEFAULT that gives NULL the row gets NULL, without a refusal, or is refused by NOT NULL, as
+     *  the reason tells; a DEFAULT whose NULL is not told before it runs gets both outcomes named. A table-level key of a rowid table is left out whatever the type of its member, and
      *  where that member is not integral and the column has no DEFAULT the row gets NULL or a NOT
      *  NULL refusal, as the reason tells. A column of a table-level key over more columns than one
      *  is left out where it has a DEFAULT, in a rowid table and a WITHOUT ROWID one alike, and the
@@ -298,8 +306,10 @@ namespace sqlite2orm {
      *  an integral one is reported by `integralKeyMemberWarning`. sqlite_orm's `insert()` leaves
      *  the member of such a column out (see `keyMemberLeftOutByInsertText`) in a rowid table
      *  whichever way the key is written, and in a WITHOUT ROWID table only for a table-level key:
-     *  `keyGeneratedOnColumn` tells which the generated code writes. A DEFAULT NULL gets a reason of
-     *  its own, by whether SQLite enforces NOT NULL on the key in each database. The span covers
+     *  `keyGeneratedOnColumn` tells which the generated code writes. A DEFAULT that gives NULL — `NULL`
+     *  itself, `CAST(NULL AS TEXT)`, `NULL || 'x'`, folded by `constantNullness` — gets a reason of
+     *  its own, by whether SQLite enforces NOT NULL on the key in each database, and so does one
+     *  that may give NULL or not. The span covers
      *  the DEFAULT. Checked against sqlite3 3.51.0 and the pinned sqlite_orm on a live database.
      */
     std::optional<CodegenWarning>
@@ -325,8 +335,9 @@ namespace sqlite2orm {
      *  generated column keeps the DEFAULT the source declares. sqlite_orm's `insert()` leaves out
      *  every column of a table-level key that has a DEFAULT, whatever the type of its member and in
      *  a rowid table and a WITHOUT ROWID one alike (see `keyMemberLeftOutByInsertText`), so each
-     *  such column of the key gets a report of its own. A DEFAULT NULL gets a reason of its own, by
-     *  whether SQLite enforces NOT NULL on the column in each database. The span covers the
+     *  such column of the key gets a report of its own. A DEFAULT that gives NULL, folded by
+     *  `constantNullness`, gets a reason of its own, by whether SQLite enforces NOT NULL on the
+     *  column in each database, and so does one that may give NULL or not. The span covers the
      *  DEFAULT. Checked against sqlite3 3.51.0 and the pinned sqlite_orm on a live database.
      */
     CodegenWarning compositeKeyDefaultMemberWarning(const CreateTableNode& createTable, const ColumnDef& column);

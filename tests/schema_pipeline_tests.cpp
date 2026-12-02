@@ -2340,6 +2340,40 @@ TEST_CASE("processMultiSql: SELECT spelling its columns otherwise compiles") {
             "auto rows = storage.get_all<A>(join<B>(on(c(&A::k) == c(&B::K) and c(&A::V) == c(&B::v))));");
 }
 
+// A column naming no table belongs to the source of the FROM declaring it, which over a join need
+// not be the first one: `uid` of `u` used to come out as `&T::uid`, a member `T` does not have
+// (card 491). sqlite3 3.51.0 takes every one of these statements.
+TEST_CASE("processMultiSql: an unqualified column of a joined table compiles") {
+    const std::string_view joinedTables = "CREATE TABLE t (id INTEGER, name TEXT);\n"
+                                          "CREATE TABLE u (uid INTEGER, tid INTEGER);";
+    REQUIRE(requireStatementCompiles(joinedTables, "SELECT uid, name FROM t JOIN u ON u.tid=t.id WHERE uid > 0;") ==
+            "auto rows = storage.select(columns(&U::uid, &T::name), join<U>(on(c(&U::tid) == &T::id)), "
+            "where(c(&U::uid) > 0));");
+    REQUIRE(
+        requireStatementCompiles(joinedTables, "SELECT uid, name FROM t JOIN u AS b ON b.tid=t.id WHERE uid > 0;") ==
+        "auto rows = storage.select(columns(alias_column<alias_a<U>>(&U::uid), &T::name), "
+        "join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::tid) == &T::id)), "
+        "where(c(alias_column<alias_a<U>>(&U::uid)) > 0));");
+    REQUIRE(requireStatementCompiles(joinedTables, "SELECT uid, name FROM t AS a JOIN u ON tid=a.id;") ==
+            "auto rows = storage.select(columns(&U::uid, alias_column<alias_a<T>>(&T::name)), "
+            "join<U>(on(c(&U::tid) == alias_column<alias_a<T>>(&T::id))));");
+    // The code names `U` alone, so the FROM is spelled out: the cross join takes `U` back out of
+    // the tables sqlite_orm collects, and `t` would be left with no FROM at all.
+    REQUIRE(requireStatementCompiles(joinedTables, "SELECT uid FROM t, u;") ==
+            "auto rows = storage.select(&U::uid, from<T>(), cross_join<U>());");
+    // In a subquery, and as a correlated reference to a joined table of the query around it.
+    REQUIRE(requireStatementCompiles(
+                joinedTables,
+                "SELECT name FROM t WHERE EXISTS (SELECT 1 FROM t AS x JOIN u ON u.tid = x.id WHERE uid = id);") ==
+            "auto rows = storage.select(&T::name, from<T>(), where(exists(select(1, join<U>(on(c(&U::tid) == "
+            "alias_column<alias_a<T>>(&T::id))), where(c(&U::uid) == alias_column<alias_a<T>>(&T::id))))));");
+    REQUIRE(requireStatementCompiles(
+                joinedTables,
+                "SELECT name FROM t JOIN u ON tid = id WHERE EXISTS (SELECT 1 FROM t AS x WHERE x.id = uid);") ==
+            "auto rows = storage.select(&T::name, from<T>(), join<U>(on(c(&U::tid) == &T::id)), "
+            "where(exists(select(1, from<alias_a<T>>(), where(alias_column<alias_a<T>>(&T::id) == &U::uid)))));");
+}
+
 TEST_CASE("processMultiSql: UPDATE spelling its columns otherwise compiles") {
     REQUIRE(requireStatementCompiles(tablesSpelledOtherwise, "UPDATE t SET ID = 3, NAME = 'c' WHERE name = 'a';") ==
             "storage.update_all(set(c(&T::Id) = 3, c(&T::Name) = \"c\"), where(c(&T::Name) == \"a\"));");

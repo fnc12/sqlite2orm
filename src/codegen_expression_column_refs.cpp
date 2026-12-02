@@ -135,12 +135,16 @@ namespace sqlite2orm {
             std::string cteCol = "column<" + *this->context.implicitSingleSourceCteTypedef + ">(" + colLit + ")";
             return CodeGenResult{std::move(cteCol), {}, {}, {}};
         }
-        if (this->context.implicitSourceAlias) {
+        // The column belongs to the source of the FROM declaring it, which over a join need not
+        // be the first one: `SELECT uid FROM t JOIN u` reads `u`'s `uid`, and `&T::uid` names a
+        // member `T` does not have.
+        const ColumnSource source = this->context.implicitColumnSource(columnRef->columnName);
+        if (source.alias) {
             // The source this column belongs to is aliased in the FROM, so the column is one
             // of the alias, not of the plain table — the same form a column the SQL qualified
             // with that alias takes, and for the same reason: sqlite_orm reads `&T::x` as a
             // second, unaliased source and infers a FROM naming both.
-            const auto& info = *this->context.implicitSourceAlias;
+            const auto& info = *source.alias;
             this->context.recordEmittedTableType(info.ormAliasType);
             const std::string aliasedMember = memberOf(info.baseStructName);
             std::string aliasedCode =
@@ -149,10 +153,10 @@ namespace sqlite2orm {
                     : "alias_column<" + info.ormAliasType + ">(&" + info.baseStructName + "::" + aliasedMember + ")";
             return CodeGenResult{std::move(aliasedCode), {}, {}, {}, {}};
         }
-        std::string memberPointer = "&" + this->context.structName + "::" + memberOf(this->context.structName);
-        std::string columnPointer = "column<" + this->context.structName + ">(" + memberPointer + ")";
+        std::string memberPointer = "&" + source.structName + "::" + memberOf(source.structName);
+        std::string columnPointer = "column<" + source.structName + ">(" + memberPointer + ")";
         this->context.emittedTableTypedColumnRef = true;
-        this->context.recordEmittedTableType(this->context.structName);
+        this->context.recordEmittedTableType(source.structName);
         if (this->context.columnRefUnderLogicalNot) {
             // Only the column-pointer form survives under a NOT, so there is no style left to
             // decide between and no decision point to offer.

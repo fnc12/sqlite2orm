@@ -19,6 +19,7 @@ namespace sqlite2orm {
         std::swap(this->context.implicitSingleSourceCteTypedef, scope.implicitSingleSourceCteTypedef);
         std::swap(this->context.implicitCteFromTableKeyNorm, scope.implicitCteFromTableKeyNorm);
         std::swap(this->context.selectSourceTables, scope.sourceTables);
+        std::swap(this->context.selectColumnSources, scope.columnSources);
     }
 
 }  // namespace sqlite2orm

@@ -1573,14 +1573,13 @@ TEST_CASE("codegen: a call inside a scalar subquery is typed by the subquery's o
                            "alias_column<alias_a<U>>(&U::b), 1))), from<T>());");
     REQUIRE(result.warnings.empty());
 
-    // Over a join, the reference is a member of the struct of the FIRST source whatever table
-    // declares the name — `y` of `v` comes out `&U::y` — so the type is taken from `u`, which has
-    // no such field, and the call keeps the form it was generated with. Reading `v`'s column here
-    // would have spelled a type for a field the code does not name.
+    // Over a join, the reference is a member of the struct of the source declaring the name — `y`
+    // of `v` comes out `&V::y`, not `&U::y`, a field `u` does not have (card 491) — so the type is
+    // taken from `v`'s TEXT column, and the call spells it as over a single source.
     result = generateLastOfBatch("CREATE TABLE t(z INT); CREATE TABLE u(x TEXT, k INT); CREATE TABLE v(y TEXT, k INT); "
                                  "SELECT (SELECT coalesce(y, 1) FROM u JOIN v ON u.k=v.k) FROM t;");
-    REQUIRE(result.code ==
-            "auto rows = storage.select(select(coalesce(&U::y, 1), join<V>(on(c(&U::k) == &V::k))), from<T>());");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(select(coalesce<std::string>(&V::y, 1), "
+                           "join<V>(on(c(&U::k) == &V::k)))), from<T>());");
     REQUIRE(result.warnings.empty());
 
     // A CTE of the statement shadowing a table of the batch: the nested scope reads the CTE, whose

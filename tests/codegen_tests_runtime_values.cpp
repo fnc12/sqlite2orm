@@ -2741,6 +2741,35 @@ TEST_CASE("runtime: MATCH against the table name of an aliased FTS5 source writt
     REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"1,2", "1,2", "1,2", "1,2"});
 }
 
+// A column naming no table is read from the source of the FROM declaring it, the joined one
+// included (card 491): before, `m` of `u` came out as `&T::m`, which does not compile. Where the
+// code names only the joined table the FROM is spelled out, or the first source is dropped and
+// the statement throws `SQL logic error`. Expected rows checked against sqlite3 3.51.0 over the
+// fixture.
+TEST_CASE("runtime: an unqualified column of a joined table returns the rows SQLite returns") {
+    const std::string_view tables = "CREATE TABLE t (id INTEGER PRIMARY KEY, n TEXT);\n"
+                                    "CREATE TABLE u (m TEXT);\n";
+    const std::vector<std::string> statements{
+        generateLastOfBatch(std::string(tables) + "SELECT m FROM t JOIN u ON n = m ORDER BY m;").code,
+        generateLastOfBatch(std::string(tables) + "SELECT m FROM t AS a JOIN u ON a.n = m ORDER BY id;").code,
+        generateLastOfBatch(std::string(tables) + "SELECT m FROM t JOIN u AS x ON n = m ORDER BY m;").code,
+        generateLastOfBatch(std::string(tables) + "SELECT m FROM t, u ORDER BY m;").code,
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(&U::m, join<U>(on(c(&T::n) == &U::m)), order_by(&U::m));",
+                "auto rows = storage.select(&U::m, join<U>(on(alias_column<alias_a<T>>(&T::n) == &U::m)), "
+                "order_by(alias_column<alias_a<T>>(&T::id)));",
+                "auto rows = storage.select(alias_column<alias_a<U>>(&U::m), join<alias_a<U>>(on(c(&T::n) == "
+                "alias_column<alias_a<U>>(&U::m))), order_by(alias_column<alias_a<U>>(&U::m)));",
+                "auto rows = storage.select(&U::m, from<T>(), cross_join<U>(), order_by(&U::m));",
+            });
+    REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"bye,hello world",
+                                                                         "hello world,bye",
+                                                                         "bye,hello world",
+                                                                         "bye,bye,hello world,hello world"});
+}
+
 // The card 490 repro: a comma after a JOIN bringing in an aliased source. It used to come out as
 // `cross_join<alias_a<Docs>>()`, which sqlite_orm writes as a plain `CROSS JOIN "docs"`, while the
 // column named `"a"."body"` — a source the statement does not have, `SQL logic error`. Written as

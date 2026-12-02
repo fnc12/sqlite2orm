@@ -46,6 +46,7 @@ namespace sqlite2orm {
             std::vector<std::string> savedPlainRowSourceTypes;
             bool savedCountedAliasedSource;
             std::optional<std::vector<std::string>> savedSelectSourceTables;
+            std::optional<std::vector<ColumnSource>> savedSelectColumnSources;
             std::map<std::string, const AstNode*> savedResultColumnAliases;
 
             SubselectAliasRestore(CodeGeneratorContext* context) :
@@ -66,6 +67,7 @@ namespace sqlite2orm {
                 savedPlainRowSourceTypes(context->sourcesWrittenWithoutAlias),
                 savedCountedAliasedSource(context->countedAliasedSource),
                 savedSelectSourceTables(context->selectSourceTables),
+                savedSelectColumnSources(std::exchange(context->selectColumnSources, std::nullopt)),
                 // The result list of the subquery sees no alias, its own or one of the query around it.
                 savedResultColumnAliases(std::exchange(context->selectResultColumnAliases, {})) {}
 
@@ -83,6 +85,7 @@ namespace sqlite2orm {
                 ctx->sourcesWrittenWithoutAlias = std::move(savedPlainRowSourceTypes);
                 ctx->countedAliasedSource = savedCountedAliasedSource;
                 ctx->selectSourceTables = std::move(savedSelectSourceTables);
+                ctx->selectColumnSources = std::move(savedSelectColumnSources);
                 ctx->selectResultColumnAliases = std::move(savedResultColumnAliases);
             }
         } restore{&this->context};
@@ -197,6 +200,7 @@ namespace sqlite2orm {
                     this->context.implicitSourceAlias = aliasIt->second;
                 }
             }
+            this->context.selectColumnSources = fromColumnSources(selectNode, this->context);
         }
         if (!selectNode.fromClause.empty()) {
             const auto& firstFrom = selectNode.fromClause.at(0).table;

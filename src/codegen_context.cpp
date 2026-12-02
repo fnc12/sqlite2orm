@@ -259,16 +259,15 @@ namespace sqlite2orm {
                 if (correlated->implicitSingleSourceCteTypedef) {
                     return nullptr;
                 }
-                return this->findStructColumn(correlated->implicitSourceAlias
-                                                  ? correlated->implicitSourceAlias->baseStructName
-                                                  : correlated->structName,
+                const ColumnSource source = this->implicitColumnSource(*correlated, columnRef->columnName);
+                return this->findStructColumn(source.alias ? source.alias->baseStructName : source.structName,
                                               columnRef->columnName);
             }
-            // A reference that names no table belongs to the source the select reads, which the
-            // emitter has settled into `structName` — or, where that source carries a SQL alias,
-            // into the alias's base struct, the one the `alias_column<…>(&T::x)` form names.
-            return this->findStructColumn(this->implicitSourceAlias ? this->implicitSourceAlias->baseStructName
-                                                                    : this->structName,
+            // A reference that names no table belongs to the source of the select declaring it —
+            // or, where that source carries a SQL alias, to the alias's base struct, the one the
+            // `alias_column<…>(&T::x)` form names.
+            const ColumnSource source = this->implicitColumnSource(columnRef->columnName);
+            return this->findStructColumn(source.alias ? source.alias->baseStructName : source.structName,
                                           columnRef->columnName);
         }
         return nullptr;
@@ -279,7 +278,33 @@ namespace sqlite2orm {
                                this->implicitSourceAlias,
                                this->implicitSingleSourceCteTypedef,
                                this->implicitCteFromTableKeyNorm,
-                               this->selectSourceTables};
+                               this->selectSourceTables,
+                               this->selectColumnSources};
+    }
+
+    ColumnSource CodeGeneratorContext::implicitColumnSource(std::string_view columnName) const {
+        return this->implicitColumnSource(this->columnNameScope(), columnName);
+    }
+
+    ColumnSource CodeGeneratorContext::implicitColumnSource(const ColumnNameScope& scope,
+                                                            std::string_view columnName) const {
+        ColumnSource firstSource{scope.structName, scope.implicitSourceAlias};
+        if (!scope.sourceTables || !scope.columnSources || scope.sourceTables->size() != scope.columnSources->size()) {
+            return firstSource;
+        }
+        const ColumnSource* declaringSource = nullptr;
+        for (size_t sourceIndex = 0; sourceIndex < scope.sourceTables->size(); ++sourceIndex) {
+            const std::string& tableName = (*scope.sourceTables)[sourceIndex];
+            const ColumnSource& source = (*scope.columnSources)[sourceIndex];
+            if (tableName.empty() || source.structName.empty() || !this->findSourceTableColumn(tableName, columnName)) {
+                continue;
+            }
+            if (declaringSource) {
+                return firstSource;
+            }
+            declaringSource = &source;
+        }
+        return declaringSource ? *declaringSource : firstSource;
     }
 
     const ColumnNameScope* CodeGeneratorContext::correlatedColumnNameScope(std::string_view columnName) const {

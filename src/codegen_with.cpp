@@ -22,6 +22,7 @@ namespace sqlite2orm {
                 context->activeCteTypedefByTableKey.clear();
                 context->cteBaseStructByKey.clear();
                 context->cteColumnNamesByTableKey.clear();
+                context->cteResultColumnNamesByTableKey.clear();
                 context->activeWithCteStyle.reset();
                 context->withCteLegacyColVarByPipeKey.clear();
                 context->withCteCpp20MonikerVarByCteKey.clear();
@@ -174,6 +175,7 @@ namespace sqlite2orm {
 
         this->context.cteBaseStructByKey.clear();
         this->context.cteColumnNamesByTableKey.clear();
+        this->context.cteResultColumnNamesByTableKey.clear();
         for (size_t cteIndex = 0; cteIndex < ctes.size(); ++cteIndex) {
             const std::string cteKey = normalizeSqlIdentifier(ctes[cteIndex].cteName);
             if (!ctes[cteIndex].columnNames.empty()) {
@@ -185,6 +187,24 @@ namespace sqlite2orm {
                 if (auto* compound = dynamic_cast<const CompoundSelectNode*>(bodyAst)) {
                     if (!compound->selects.empty()) {
                         anchorSelect = dynamic_cast<const SelectNode*>(compound->selects[0].get());
+                    }
+                }
+            }
+            // A compound CTE takes the names of its columns from its first SELECT, as a view does.
+            std::vector<std::string>& resultColumnNames = this->context.cteResultColumnNamesByTableKey[cteKey];
+            if (!ctes[cteIndex].columnNames.empty()) {
+                for (const auto& columnName: ctes[cteIndex].columnNames) {
+                    resultColumnNames.push_back(normalizeSqlIdentifier(columnName));
+                }
+            } else if (anchorSelect) {
+                for (const auto& column: anchorSelect->columns) {
+                    if (!column.alias.empty()) {
+                        resultColumnNames.push_back(toLowerAscii(stripColumnAliasQuotes(column.alias)));
+                    } else if (auto* columnRef = dynamic_cast<const ColumnRefNode*>(column.expression.get())) {
+                        resultColumnNames.push_back(normalizeSqlIdentifier(columnRef->columnName));
+                    } else if (auto* qualifiedRef =
+                                   dynamic_cast<const QualifiedColumnRefNode*>(column.expression.get())) {
+                        resultColumnNames.push_back(normalizeSqlIdentifier(qualifiedRef->columnName));
                     }
                 }
             }

@@ -29,12 +29,15 @@ namespace sqlite2orm {
     /**
      *  A source of a select's FROM as a column naming no table is written a member of it: the
      *  struct the member is taken from, and the alias it is read through where the source carries
-     *  one. A CTE, a derived table and a table-valued function are no such source and stand here
-     *  with an empty struct name.
+     *  one. A CTE is a source of its own columns, which are written columns of the CTE: the
+     *  struct name is the CTE's typedef then, and `cteTableKey` the CTE's normalized name. A
+     *  derived table and a table-valued function are no such source and stand here with an empty
+     *  struct name.
      */
     struct ColumnSource {
         std::string structName;
         std::optional<TableAliasInfo> alias;
+        std::optional<std::string> cteTableKey;
     };
 
     /**
@@ -290,6 +293,13 @@ namespace sqlite2orm {
         std::map<std::string, std::string> cteBaseStructByKey;
         /** CTE key (normalized) → explicit SQL column names from the CTE definition. */
         std::map<std::string, std::vector<std::string>> cteColumnNamesByTableKey;
+        /**
+         *  CTE key (normalized) → the normalized names of the columns the CTE's rows carry, as far
+         *  as they are known: its column list, or else the names the result columns of its driving SELECT
+         *  give, an alias before the column a result reads. A `*` or an unnamed expression of the
+         *  body adds nothing.
+         */
+        std::map<std::string, std::vector<std::string>> cteResultColumnNamesByTableKey;
         std::optional<std::string> implicitSingleSourceCteTypedef;
         std::optional<std::string> implicitCteFromTableKeyNorm;
         std::map<std::string, std::string> activeSelectColumnAliases;
@@ -643,6 +653,8 @@ namespace sqlite2orm {
         bool withCteCpp20Monikers() const;
         bool columnRefIsSelectAliasNoWrap(const ColumnRefNode& ref) const;
         bool isExplicitCteColumn(std::string_view cteKeyNorm, std::string_view columnName) const;
+        /** Whether the CTE of `cteKeyNorm` is known to carry a column SQLite reads `columnName` as. */
+        bool cteDeclaresColumn(std::string_view cteKeyNorm, std::string_view columnName) const;
 
         void registerSourceTable(std::string_view tableName, std::vector<SourceTableColumn> columns);
 

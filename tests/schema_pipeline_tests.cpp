@@ -2374,6 +2374,54 @@ TEST_CASE("processMultiSql: an unqualified column of a joined table compiles") {
             "where(exists(select(1, from<alias_a<T>>(), where(alias_column<alias_a<T>>(&T::id) == &U::uid)))));");
 }
 
+// A column of a CTE joined with a table is the CTE's, the one source declaring it: `k` used to come
+// out as `&U::k`, a member `U` does not have (card 571). sqlite3 3.51.0 takes every one of these
+// statements.
+TEST_CASE("processMultiSql: an unqualified column of a CTE joined with a table compiles") {
+    const std::string_view joinedTables = "CREATE TABLE t (id INTEGER, name TEXT);\n"
+                                          "CREATE TABLE u (uid INTEGER, tid INTEGER);";
+    REQUIRE(requireStatementCompiles(joinedTables,
+                                     "WITH c AS (SELECT id FROM t) SELECT uid, id FROM c JOIN u ON tid=id;") ==
+            "using namespace sqlite_orm::literals;\nusing cte_0 = decltype(1_ctealias);\nauto rows = "
+            "storage.with(cte<cte_0>().as(select(&T::id)), select(columns(&U::uid, column<cte_0>(&T::id)), "
+            "join<U>(on(c(&U::tid) == column<cte_0>(&T::id)))));");
+    REQUIRE(requireStatementCompiles(joinedTables,
+                                     "WITH c(k) AS (SELECT id FROM t) SELECT uid, k FROM c JOIN u ON tid=k;") ==
+            "using namespace sqlite_orm::literals;\nusing cte_0 = decltype(1_ctealias);\nconstexpr auto c__k = "
+            "colalias_a{};\nauto rows = storage.with(cte<cte_0>(\"k\").as(select(&T::id >>= c__k)), "
+            "select(columns(&U::uid, column<cte_0>(c__k)), join<U>(on(c(&U::tid) == column<cte_0>(c__k)))));");
+    // A column the CTE names with AS over an expression is written by its name, as under a FROM of
+    // the CTE alone; sqlite_orm finds a CTE column by a member pointer only, so neither compiles
+    // yet (card 474).
+    const auto results = processMultiSql(std::string(joinedTables) +
+                                         "\nWITH c AS (SELECT 1 AS k) SELECT uid, k FROM c JOIN u ON tid=k;");
+    REQUIRE(results.back().codegen.code ==
+            "using namespace sqlite_orm::literals;\nusing cte_0 = decltype(1_ctealias);\nauto rows = "
+            "storage.with(cte<cte_0>().as(select(1)), select(columns(&U::uid, column<cte_0>(\"k\")), "
+            "join<U>(on(c(&U::tid) == column<cte_0>(\"k\")))));");
+}
+
+// Over a FROM of CTEs alone a column is the CTE's declaring it, not the first CTE's: `uid` used to
+// come out as `column<cte_0>(&T::uid)`, a member `T` does not have.
+TEST_CASE("processMultiSql: an unqualified column of a CTE joined with a CTE compiles") {
+    const std::string_view joinedTables = "CREATE TABLE t (id INTEGER, name TEXT);\n"
+                                          "CREATE TABLE u (uid INTEGER, tid INTEGER);";
+    REQUIRE(requireStatementCompiles(
+                joinedTables,
+                "WITH a AS (SELECT id FROM t), b AS (SELECT uid FROM u) SELECT id, uid FROM a JOIN b ON id=uid;") ==
+            "using namespace sqlite_orm::literals;\nusing cte_0 = decltype(1_ctealias);\nusing cte_1 = "
+            "decltype(2_ctealias);\nauto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(&T::id)), "
+            "cte<cte_1>().as(select(&U::uid))), select(columns(column<cte_0>(&T::id), column<cte_1>(&U::uid)), "
+            "join<cte_1>(on(column<cte_0>(&T::id) == column<cte_1>(&U::uid)))));");
+    REQUIRE(requireStatementCompiles(joinedTables,
+                                     "WITH a AS (SELECT id FROM t), b AS (SELECT uid FROM u) SELECT id, uid FROM a, b "
+                                     "WHERE id=uid ORDER BY uid;") ==
+            "using namespace sqlite_orm::literals;\nusing cte_0 = decltype(1_ctealias);\nusing cte_1 = "
+            "decltype(2_ctealias);\nauto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(&T::id)), "
+            "cte<cte_1>().as(select(&U::uid))), select(columns(column<cte_0>(&T::id), column<cte_1>(&U::uid)), "
+            "where(column<cte_0>(&T::id) == column<cte_1>(&U::uid)), order_by(column<cte_1>(&U::uid))));");
+}
+
 TEST_CASE("processMultiSql: UPDATE spelling its columns otherwise compiles") {
     REQUIRE(requireStatementCompiles(tablesSpelledOtherwise, "UPDATE t SET ID = 3, NAME = 'c' WHERE name = 'a';") ==
             "storage.update_all(set(c(&T::Id) = 3, c(&T::Name) = \"c\"), where(c(&T::Name) == \"a\"));");

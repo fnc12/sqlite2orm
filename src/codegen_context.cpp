@@ -71,6 +71,15 @@ namespace sqlite2orm {
         return false;
     }
 
+    bool CodeGeneratorContext::cteDeclaresColumn(std::string_view cteKeyNorm, std::string_view columnName) const {
+        const auto namesIterator = this->cteResultColumnNamesByTableKey.find(std::string(cteKeyNorm));
+        if (namesIterator == this->cteResultColumnNamesByTableKey.end()) {
+            return false;
+        }
+        const std::vector<std::string>& names = namesIterator->second;
+        return std::find(names.begin(), names.end(), normalizeSqlIdentifier(columnName)) != names.end();
+    }
+
     void CodeGeneratorContext::registerSourceTable(std::string_view tableName, std::vector<SourceTableColumn> columns) {
         this->sourceTableColumnsByNormalizedName[normalizeSqlIdentifier(tableName)] = std::move(columns);
     }
@@ -261,6 +270,9 @@ namespace sqlite2orm {
                     return nullptr;
                 }
                 const ColumnSource source = this->implicitColumnSource(*correlated, columnRef->columnName);
+                if (source.cteTableKey) {
+                    return nullptr;
+                }
                 return this->findStructColumn(source.alias ? source.alias->baseStructName : source.structName,
                                               columnRef->columnName);
             }
@@ -268,6 +280,10 @@ namespace sqlite2orm {
             // or, where that source carries a SQL alias, to the alias's base struct, the one the
             // `alias_column<…>(&T::x)` form names.
             const ColumnSource source = this->implicitColumnSource(columnRef->columnName);
+            if (source.cteTableKey) {
+                // A column of a CTE is no field of a source table either.
+                return nullptr;
+            }
             return this->findStructColumn(source.alias ? source.alias->baseStructName : source.structName,
                                           columnRef->columnName);
         }
@@ -289,7 +305,12 @@ namespace sqlite2orm {
 
     ColumnSource CodeGeneratorContext::implicitColumnSource(const ColumnNameScope& scope,
                                                             std::string_view columnName) const {
-        ColumnSource firstSource{scope.structName, scope.implicitSourceAlias};
+        // A FROM of CTEs alone falls back to its first CTE, the one a column no source declares
+        // is written of.
+        ColumnSource firstSource =
+            scope.implicitSingleSourceCteTypedef
+                ? ColumnSource{*scope.implicitSingleSourceCteTypedef, std::nullopt, scope.implicitCteFromTableKeyNorm}
+                : ColumnSource{scope.structName, scope.implicitSourceAlias};
         if (!scope.sourceTables || !scope.columnSources || scope.sourceTables->size() != scope.columnSources->size()) {
             return firstSource;
         }
@@ -297,7 +318,10 @@ namespace sqlite2orm {
         for (size_t sourceIndex = 0; sourceIndex < scope.sourceTables->size(); ++sourceIndex) {
             const std::string& tableName = (*scope.sourceTables)[sourceIndex];
             const ColumnSource& source = (*scope.columnSources)[sourceIndex];
-            if (tableName.empty() || source.structName.empty() || !this->findSourceTableColumn(tableName, columnName)) {
+            const bool declares = source.cteTableKey ? this->cteDeclaresColumn(*source.cteTableKey, columnName)
+                                                     : !tableName.empty() && !source.structName.empty() &&
+                                                           this->findSourceTableColumn(tableName, columnName);
+            if (!declares) {
                 continue;
             }
             if (declaringSource) {

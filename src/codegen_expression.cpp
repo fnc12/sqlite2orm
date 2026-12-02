@@ -330,8 +330,10 @@ namespace sqlite2orm {
                 return true;
             return false;
         }
-        if (dynamic_cast<const ColumnRefNode*>(node)) {
+        if (auto* columnRefNode = dynamic_cast<const ColumnRefNode*>(node)) {
             if (this->context.implicitSingleSourceCteTypedef)
+                return true;
+            if (this->context.implicitColumnSource(columnRefNode->columnName).cteTableKey)
                 return true;
             if (policyEquals(this->context.codeGenPolicy, "column_ref_style", "column_pointer"))
                 return true;

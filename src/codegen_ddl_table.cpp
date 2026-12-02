@@ -51,6 +51,10 @@ namespace sqlite2orm {
         // out as well, by where the key is written.
         bool soleGeneratedKeyOnColumn = false;
         std::vector<const ColumnDef*> columnsWithGeneratedDefault;
+        // The columns of a generated table-level key over more columns than one, in the order the
+        // key names them: insert() leaves out each of them that keeps a DEFAULT, in a rowid table
+        // and a WITHOUT ROWID one alike.
+        std::vector<const ColumnDef*> generatedTableKeyColumns;
         // A DEFAULT / CHECK / generated-column expression is the one place an expression clause
         // reaches codegen without going through the validator, so its warnings are the only word a
         // user gets about it — `-0x8000000000000000` is refused by SQLite wherever it is used, and a
@@ -799,6 +803,15 @@ namespace sqlite2orm {
                         break;
                     }
                 }
+            } else {
+                for (const std::string& keyName: spelledNormalizedNames) {
+                    for (const ColumnDef& column: createTable.columns) {
+                        if (normalizeSqlIdentifier(column.name) == keyName) {
+                            generatedTableKeyColumns.push_back(&column);
+                            break;
+                        }
+                    }
+                }
             }
             tableConstraints.push_back(std::move(constraint));
         }
@@ -929,6 +942,14 @@ namespace sqlite2orm {
             } else if (!soleGeneratedKeyOnColumn) {
                 if (auto tableKeyWarning = tableKeyMemberWarning(createTable, *soleGeneratedKeyColumn)) {
                     warnings.push_back(std::move(*tableKeyWarning));
+                }
+            }
+        }
+        if (generatedPrimaryKeyCount == 1) {
+            for (const ColumnDef* keyColumn: generatedTableKeyColumns) {
+                if (std::find(columnsWithGeneratedDefault.begin(), columnsWithGeneratedDefault.end(), keyColumn) !=
+                    columnsWithGeneratedDefault.end()) {
+                    warnings.push_back(compositeKeyDefaultMemberWarning(createTable, *keyColumn));
                 }
             }
         }

@@ -248,6 +248,12 @@ namespace sqlite2orm {
         tableKeyNullStored,
         /** A table-level key of a rowid table over a member that is not integral, and both databases refuse NULL. */
         tableKeyNullRefused,
+        /** A DEFAULT on a column of a table-level key over more columns than one. */
+        compositeKeyDefaultValue,
+        /** A DEFAULT NULL on a column of such a key, and both databases store NULL. */
+        compositeKeyNullDefaultStored,
+        /** A DEFAULT NULL on a column of such a key, and both databases refuse NULL. */
+        compositeKeyNullDefaultRefused,
     };
 
     /**
@@ -261,9 +267,12 @@ namespace sqlite2orm {
      *  DEFAULT NULL the row gets NULL, without a refusal, or is refused by NOT NULL, as the reason
      *  tells. A table-level key of a rowid table is left out whatever the type of its member, and
      *  where that member is not integral and the column has no DEFAULT the row gets NULL or a NOT
-     *  NULL refusal, as the reason tells. `aliasInCreatedDatabase` is read for an integral member only. Checked against sqlite3 3.51.0 and the pinned
-     *  sqlite_orm on a live database, on both the database the header was generated from and one
-     *  created from it.
+     *  NULL refusal, as the reason tells. A column of a table-level key over more columns than one
+     *  is left out where it has a DEFAULT, in a rowid table and a WITHOUT ROWID one alike, and the
+     *  row gets the DEFAULT, NULL or a NOT NULL refusal, as the reason tells.
+     *  `aliasInCreatedDatabase` is read for an integral member only. Checked against sqlite3 3.51.0
+     *  and the pinned sqlite_orm on a live database, on both the database the header was generated
+     *  from and one created from it.
      */
     std::string keyMemberLeftOutByInsertText(std::string_view columnName,
                                              KeyMemberLeftOutReason reason,
@@ -310,6 +319,17 @@ namespace sqlite2orm {
      *  sqlite_orm on a live database.
      */
     std::optional<CodegenWarning> tableKeyMemberWarning(const CreateTableNode& createTable, const ColumnDef& column);
+
+    /**
+     *  The report for a column of a table-level PRIMARY KEY over more columns than one, when the
+     *  generated column keeps the DEFAULT the source declares. sqlite_orm's `insert()` leaves out
+     *  every column of a table-level key that has a DEFAULT, whatever the type of its member and in
+     *  a rowid table and a WITHOUT ROWID one alike (see `keyMemberLeftOutByInsertText`), so each
+     *  such column of the key gets a report of its own. A DEFAULT NULL gets a reason of its own, by
+     *  whether SQLite enforces NOT NULL on the column in each database. The span covers the
+     *  DEFAULT. Checked against sqlite3 3.51.0 and the pinned sqlite_orm on a live database.
+     */
+    CodegenWarning compositeKeyDefaultMemberWarning(const CreateTableNode& createTable, const ColumnDef& column);
 
     struct SourceTableColumn;
     std::vector<SourceTableColumn> sourceTableColumnsFromCreateTable(const CreateTableNode& createTable);

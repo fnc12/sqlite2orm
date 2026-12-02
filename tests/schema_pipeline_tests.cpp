@@ -3846,6 +3846,96 @@ TEST_CASE("generateSqliteSchemaHeader: a single-column key over an integral non-
             "sized_key: insert=2 replace=0\n");
 }
 
+// A key over one column with a DEFAULT is the other shape sqlite_orm's `insert()` takes for one
+// SQLite fills in itself: it leaves the member out, whatever its type, so the "k" written through it
+// is stored as the DEFAULT, and the "m" after it repeats that DEFAULT and is refused by the key.
+// That holds in the database the header was generated from and in one built from it, for a key
+// written on the column or on the table, and in a WITHOUT ROWID table for a table-level key only:
+// the column-level key there is written as given. `replace()` and `insert(into<T>(), ...)` write
+// the value as given everywhere. The report the generator hands out for it is pinned in
+// tests/codegen_tests_create_table.cpp. Measured against sqlite3 3.51.0 and the pinned sqlite_orm.
+TEST_CASE("generateSqliteSchemaHeader: a single-column key with a DEFAULT gets the DEFAULT from insert()") {
+    const std::vector<std::pair<std::string, std::string>> structs = {{"col_default", "ColDefault"},
+                                                                      {"tbl_default", "TblDefault"},
+                                                                      {"wr_col_default", "WrColDefault"},
+                                                                      {"wr_tbl_default", "WrTblDefault"}};
+    TempDbFile source{makeTempDbPath()};
+    execSql(source.path,
+            "CREATE TABLE col_default (a TEXT PRIMARY KEY DEFAULT 'x', b INTEGER);"
+            "CREATE TABLE tbl_default (a TEXT DEFAULT 'x', b INTEGER, PRIMARY KEY(a));"
+            "CREATE TABLE wr_col_default (a TEXT PRIMARY KEY DEFAULT 'x', b INTEGER) WITHOUT ROWID;"
+            "CREATE TABLE wr_tbl_default (a TEXT DEFAULT 'x', b INTEGER, PRIMARY KEY(a)) WITHOUT ROWID;");
+
+    SqliteSchemaReader reader(source.path.string());
+    const ProcessSqliteSchemaResult schema = processSqliteSchema(reader);
+    const CodeGenResult header = generateSqliteSchemaHeader(schema);
+    REQUIRE(header.errors.empty());
+
+    // For each table: two rows through insert(), one through replace() and one through
+    // insert(into<T>(), ...), then the key of each row SQLite holds, in the order of `b`.
+    std::string probe = R"probe(    {
+        const auto keys = [&argv](const std::string& table) {
+            sqlite3* db = nullptr;
+            sqlite3_open(argv[1], &db);
+            sqlite3_stmt* statement = nullptr;
+            sqlite3_prepare_v2(db, ("SELECT quote(a) FROM " + table + " ORDER BY b").c_str(), -1, &statement, nullptr);
+            std::string text;
+            while (sqlite3_step(statement) == SQLITE_ROW) {
+                text += std::string(" ") + reinterpret_cast<const char*>(sqlite3_column_text(statement, 0));
+            }
+            sqlite3_finalize(statement);
+            sqlite3_close(db);
+            return text;
+        };
+        const auto writeRows = [&storage, &keys](auto row, const std::string& table) {
+            using Row = decltype(row);
+            std::string inserts;
+            for (const auto& [key, b]: {std::pair<std::string, int64_t>{"k", 70}, {"m", 71}}) {
+                row.a = key;
+                row.b = b;
+                try {
+                    storage.insert(row);
+                    inserts += " taken";
+                } catch (const std::exception&) {
+                    inserts += " refused";
+                }
+            }
+            row.a = "r";
+            row.b = 80;
+            storage.replace(row);
+            storage.insert(sqlite_orm::into<Row>(),
+                           sqlite_orm::columns(&Row::a, &Row::b),
+                           sqlite_orm::values(std::make_tuple("v", 90)));
+            std::cout << table << ": insert" << inserts << ", keys" << keys(table) << "\n";
+        };
+)probe";
+    for (const auto& [table, structName]: structs) {
+        probe += "        writeRows(" + structName + "{}, \"" + table + "\");\n";
+    }
+    probe += "    }\n";
+
+    REQUIRE(syncSchemaProbeOutput(header.code, source.path, probe) ==
+            "col_default=already_in_sync\n"
+            "tbl_default=already_in_sync\n"
+            "wr_col_default=already_in_sync\n"
+            "wr_tbl_default=already_in_sync\n"
+            "col_default: insert taken refused, keys 'x' 'r' 'v'\n"
+            "tbl_default: insert taken refused, keys 'x' 'r' 'v'\n"
+            "wr_col_default: insert taken taken, keys 'k' 'm' 'r' 'v'\n"
+            "wr_tbl_default: insert taken refused, keys 'x' 'r' 'v'\n");
+
+    TempDbFile built{makeTempDbPath()};
+    REQUIRE(syncSchemaProbeOutput(header.code, built.path, probe) ==
+            "col_default=new_table_created\n"
+            "tbl_default=new_table_created\n"
+            "wr_col_default=new_table_created\n"
+            "wr_tbl_default=new_table_created\n"
+            "col_default: insert taken refused, keys 'x' 'r' 'v'\n"
+            "tbl_default: insert taken refused, keys 'x' 'r' 'v'\n"
+            "wr_col_default: insert taken taken, keys 'k' 'm' 'r' 'v'\n"
+            "wr_tbl_default: insert taken refused, keys 'x' 'r' 'v'\n");
+}
+
 // The shape naming a repeated column once cannot carry over, and what it costs on a live database
 // with rows in it. SQLite ranks a key column of a rowid table by the term its name is first spelled
 // at and leaves the rank a repeat sits at unused, so a repeat standing before a column the key has

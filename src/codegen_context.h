@@ -336,6 +336,19 @@ namespace sqlite2orm {
         std::map<std::string, std::string> withCteCpp20ColVarByPipeKey;
         std::map<std::string, std::string> withCteIndexedColVarByPipeKey;
         std::vector<std::string> pendingAnchorCteBindings;
+        /**
+         *  Set by the WITH generator before it generates the body of a CTE with no column list:
+         *  the driving SELECT of that body, the one sqlite_orm takes the CTE's columns from, fills
+         *  `anchorCteAliasColumnMembers` and clears it, so the arms after it leave the list alone.
+         */
+        bool collectingAnchorCteAliasColumnMembers = false;
+        /**
+         *  The member pointer `&T::x` of each result column of that driving SELECT that is a column
+         *  of a table alias, empty for any other column. sqlite_orm reads `alias_column<…>(&T::x)`
+         *  as an unnamed expression and gives the CTE column a numeric alias, so `column<cte_0>(&T::x)`
+         *  finds no column ("Column not found") unless the CTE names the member itself.
+         */
+        std::vector<std::string> anchorCteAliasColumnMembers;
         std::vector<Cpp20TableAliasDeclaration> cpp20TableAliasDeclarations;
 
         bool suppressWithCteStyleDecisionPoint = false;
@@ -424,6 +437,13 @@ namespace sqlite2orm {
          *  the end of the batch, so a stale value cannot equal a node of another statement.
          */
         const AstNode* emittedSubqueryFormNode = nullptr;
+        /**
+         *  The node whose whole generated code is a column of a table alias — `alias_column<A>(&T::x)`
+         *  or `a->*&T::x` — and the member pointer `&T::x` that code reads, set as the code is handed
+         *  back. Compared against like `emittedSubqueryFormNode`, and for the same reason never reset.
+         */
+        const AstNode* emittedAliasColumnNode = nullptr;
+        std::string emittedAliasColumnMember;
         /**
          *  The node the enclosing form wraps in parentheses of its own, which is `where(...)` and
          *  nothing else: `where_t` serializes as `WHERE (…)`, while `having(...)`, `on(...)`,

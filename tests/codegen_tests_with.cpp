@@ -1080,9 +1080,58 @@ TEST_CASE("codegen: WITH cpp20_monikers declares an alias shared by the CTE body
     REQUIRE(codeGenResult.code == "using namespace sqlite_orm::literals;\n"
                                   "constexpr orm_cte_moniker auto c_cte = \"c\"_cte;\n"
                                   "constexpr orm_table_alias auto u = \"u\"_alias.for_<Users>();\n"
-                                  "auto rows = storage.with(c_cte().as(select(u->*&Users::id)), "
+                                  "auto rows = storage.with(c_cte(&Users::id).as(select(u->*&Users::id)), "
                                   "select(u->*&Users::name, from<u>(), "
                                   "where(in(u->*&Users::id, select(c_cte->*&Users::id)))));");
+}
+
+// sqlite_orm reads a column of a table alias in the driving SELECT of a CTE as an unnamed
+// expression and gives the CTE column a numeric alias, so `column<cte_0>(&Users::id)` compiled and
+// threw "Column not found" when the statement was prepared (card 495). The CTE names the member
+// itself, `std::ignore` keeping the name and the reference sqlite_orm gives any other column.
+TEST_CASE("codegen: WITH names the member of a CTE column read through a table alias") {
+    const std::string prologue = "using namespace sqlite_orm::literals;\n"
+                                 "using cte_0 = decltype(1_ctealias);\n";
+    REQUIRE(generate("WITH c AS (SELECT u.id FROM users u) SELECT u.name FROM users u WHERE u.id IN (SELECT id FROM "
+                     "c);") ==
+            prologue + "auto rows = storage.with(cte<cte_0>(&Users::id).as(select(alias_column<alias_a<Users>>(&Users::"
+                       "id))), select(alias_column<alias_a<Users>>(&Users::name), from<alias_a<Users>>(), "
+                       "where(in(alias_column<alias_a<Users>>(&Users::id), select(column<cte_0>(&Users::id))))));");
+    REQUIRE(generate("WITH c AS (SELECT id FROM users u) SELECT id FROM c;") ==
+            prologue + "auto rows = storage.with(cte<cte_0>(&Users::id).as(select(alias_column<alias_a<Users>>(&Users::"
+                       "id))), select(column<cte_0>(&Users::id)));");
+    REQUIRE(generate("WITH c AS (SELECT u.id, u.id + 1, u.name FROM users u) SELECT id, name FROM c;") ==
+            prologue + "auto rows = storage.with(cte<cte_0>(&Users::id, std::ignore, &Users::name).as(select(columns("
+                       "alias_column<alias_a<Users>>(&Users::id), alias_column<alias_a<Users>>(&Users::id) + 1, "
+                       "alias_column<alias_a<Users>>(&Users::name)))), select(columns(column<cte_0>(&Users::id), "
+                       "column<cte_0>(&Users::name))));");
+    // sqlite_orm takes the columns of a compound CTE from its first arm alone.
+    REQUIRE(generate("WITH c AS (SELECT u.id FROM users u UNION SELECT 5) SELECT id FROM c;") ==
+            prologue + "auto rows = storage.with(cte<cte_0>(&Users::id).as(union_(select(alias_column<alias_a<Users>>(&"
+                       "Users::id)), select(5))), select(column<cte_0>(&Users::id)));");
+    REQUIRE(generate("WITH c AS (SELECT 5 UNION SELECT u.id FROM users u) SELECT * FROM c;") ==
+            prologue +
+                "auto rows = storage.with(cte<cte_0>().as(union_(select(5), select(alias_column<alias_a<Users>>(&"
+                "Users::id)))), select(asterisk<cte_0>()));");
+    // A column list names the columns already, and a bare column is a member pointer sqlite_orm finds.
+    REQUIRE(generate("WITH c(k) AS (SELECT u.id FROM users u) SELECT k FROM c;") ==
+            prologue + "constexpr auto c__k = colalias_a{};\n"
+                       "auto rows = storage.with(cte<cte_0>(\"k\").as(select(alias_column<alias_a<Users>>(&Users::id) "
+                       ">>= c__k)), select(column<cte_0>(c__k)));");
+    REQUIRE(generate("WITH c AS (SELECT id FROM users) SELECT id FROM c;") ==
+            prologue +
+                "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), select(column<cte_0>(&Users::id)));");
+}
+
+TEST_CASE("codegen: WITH legacy_colalias over a CTE read through a table alias names its member as indexed_typedef") {
+    CodeGenPolicy pol;
+    pol.chosenAlternativeValueByCategory["with_cte_style"] = "legacy_colalias";
+    const CodeGenResult result =
+        generateWithPolicySuppressWithCteDp("WITH c AS (SELECT u.id FROM users u) SELECT id FROM c;", pol);
+    REQUIRE(result.code == "using namespace sqlite_orm::literals;\n"
+                           "using cte_0 = decltype(1_ctealias);\n"
+                           "auto rows = storage.with(cte<cte_0>(&Users::id).as(select(alias_column<alias_a<Users>>(&"
+                           "Users::id))), select(column<cte_0>(&Users::id)));");
 }
 
 TEST_CASE("codegen: WITH indexed_typedef declares the C++20 table alias of the outer SELECT") {

@@ -2621,6 +2621,53 @@ TEST_CASE("runtime: an aliased source with a subquery over its own table returns
     REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"2,3", "2,3", "1,2,3"});
 }
 
+// A column of a table alias in the driving SELECT of a CTE is an unnamed expression to sqlite_orm,
+// which numbers the CTE column, so the outer `column<cte_0>(&Users::a)` compiled and threw
+// "Column not found" in every WITH style (card 495). Expected rows checked against sqlite3 3.51
+// over `users(a INTEGER)` holding 1, 2 and 3.
+TEST_CASE("runtime: a CTE column read through a table alias returns SQLite's rows") {
+    constexpr std::string_view throughAlias =
+        "WITH c AS (SELECT u.a FROM users u) SELECT u.a FROM users u WHERE u.a IN (SELECT a FROM c);";
+    CodeGenPolicy cpp20;
+    cpp20.chosenAlternativeValueByCategory["with_cte_style"] = "cpp20_monikers";
+    CodeGenPolicy legacy;
+    legacy.chosenAlternativeValueByCategory["with_cte_style"] = "legacy_colalias";
+    const std::vector<std::string> statements{
+        generate(throughAlias),
+        generateWithPolicySuppressWithCteDp(throughAlias, cpp20).code,
+        generateWithPolicySuppressWithCteDp(throughAlias, legacy).code,
+        generate("WITH c AS (SELECT a FROM users u WHERE a > 1) SELECT a FROM c;"),
+        generate("WITH c AS (SELECT u.a FROM users u UNION SELECT 5) SELECT a FROM c;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>(&Users::a).as(select(alias_column<alias_a<Users>>(&Users::a))), "
+                "select(alias_column<alias_a<Users>>(&Users::a), from<alias_a<Users>>(), "
+                "where(in(alias_column<alias_a<Users>>(&Users::a), select(column<cte_0>(&Users::a))))));",
+                "using namespace sqlite_orm::literals;\n"
+                "constexpr orm_cte_moniker auto c_cte = \"c\"_cte;\n"
+                "constexpr orm_table_alias auto u = \"u\"_alias.for_<Users>();\n"
+                "auto rows = storage.with(c_cte(&Users::a).as(select(u->*&Users::a)), select(u->*&Users::a, "
+                "from<u>(), where(in(u->*&Users::a, select(c_cte->*&Users::a)))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>(&Users::a).as(select(alias_column<alias_a<Users>>(&Users::a))), "
+                "select(alias_column<alias_a<Users>>(&Users::a), from<alias_a<Users>>(), "
+                "where(in(alias_column<alias_a<Users>>(&Users::a), select(column<cte_0>(&Users::a))))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>(&Users::a).as(select(alias_column<alias_a<Users>>(&Users::a), "
+                "where(c(alias_column<alias_a<Users>>(&Users::a)) > 1))), select(column<cte_0>(&Users::a)));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>(&Users::a).as(union_(select(alias_column<alias_a<Users>>(&Users::"
+                "a)), select(5))), select(column<cte_0>(&Users::a)));",
+            });
+    REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"1,2,3", "1,2,3", "1,2,3", "2,3", "1,2,3,5"});
+}
+
 // `match_t` holds the field it compares, and sqlite_orm walks only the pattern argument of it, so
 // a table named inside a MATCH and nowhere else left the select with no FROM to infer: `SELECT 1
 // FROM docs WHERE body MATCH 'hello'` went out as `SELECT 1 WHERE ("docs"."body" MATCH 'hello')`

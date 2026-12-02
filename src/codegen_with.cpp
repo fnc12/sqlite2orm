@@ -4,6 +4,7 @@
 #include <sqlite2orm/codegen.h>
 #include <sqlite2orm/utils.h>
 
+#include <algorithm>
 #include <map>
 
 namespace sqlite2orm {
@@ -199,6 +200,10 @@ namespace sqlite2orm {
 
         std::vector<std::string> innerCodes;
         innerCodes.reserve(ctes.size());
+        // The explicit column references of each CTE with no column list whose driving SELECT
+        // reads a column through a table alias: the member pointer of that column, `std::ignore`
+        // for the rest, which keep the name and the reference sqlite_orm gives them anyway.
+        std::vector<std::vector<std::string>> aliasColumnMemberLists(ctes.size());
         for (size_t cteIndex = 0; cteIndex < ctes.size(); ++cteIndex) {
             const auto& cte = ctes[cteIndex];
             this->context.pendingAnchorCteBindings.clear();
@@ -208,8 +213,20 @@ namespace sqlite2orm {
             if (!cte.columnNames.empty() && withStyle != "cpp20_monikers") {
                 this->context.pendingAnchorCteBindings = columnVariables[cteIndex];
             }
+            this->context.anchorCteAliasColumnMembers.clear();
+            this->context.collectingAnchorCteAliasColumnMembers = cte.columnNames.empty();
             auto part = this->coordinator.tryCodegenSelectLikeSubquery(*cte.query, /*cteBodySelect=*/true);
             this->context.pendingAnchorCteBindings.clear();
+            this->context.collectingAnchorCteAliasColumnMembers = false;
+            const auto& members = this->context.anchorCteAliasColumnMembers;
+            if (std::any_of(members.begin(), members.end(), [](const std::string& m) {
+                    return !m.empty();
+                })) {
+                for (const auto& member: members) {
+                    aliasColumnMemberLists[cteIndex].push_back(member.empty() ? "std::ignore" : member);
+                }
+            }
+            this->context.anchorCteAliasColumnMembers.clear();
             allDecisionPoints.insert(allDecisionPoints.end(),
                                      std::make_move_iterator(part.decisionPoints.begin()),
                                      std::make_move_iterator(part.decisionPoints.end()));
@@ -305,6 +322,16 @@ namespace sqlite2orm {
             }
         }
 
+        auto joinedAliasColumnMembers = [&](size_t cteIndex) {
+            std::string joined;
+            for (const auto& member: aliasColumnMemberLists[cteIndex]) {
+                if (!joined.empty()) {
+                    joined += ", ";
+                }
+                joined += member;
+            }
+            return joined;
+        };
         auto buildCteExpression = [&](size_t cteIndex) -> std::string {
             std::string built;
             if (withStyle == "cpp20_monikers") {
@@ -316,6 +343,7 @@ namespace sqlite2orm {
                     }
                     built += columnVariables[cteIndex][cn];
                 }
+                built += joinedAliasColumnMembers(cteIndex);
                 built += ")";
             } else if (withStyle == "legacy_colalias") {
                 built = "cte<" + cteTypedefIds[cteIndex] + ">";
@@ -343,7 +371,7 @@ namespace sqlite2orm {
                     }
                     built += ")";
                 } else {
-                    built += "()";
+                    built += "(" + joinedAliasColumnMembers(cteIndex) + ")";
                 }
             }
             std::string asMethod = ".as(";

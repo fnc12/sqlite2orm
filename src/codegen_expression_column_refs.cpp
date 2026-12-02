@@ -148,11 +148,12 @@ namespace sqlite2orm {
             // second, unaliased source and infers a FROM naming both.
             const auto& info = *source.alias;
             this->context.recordEmittedTableType(info.ormAliasType);
-            const std::string aliasedMember = memberOf(info.baseStructName);
-            std::string aliasedCode =
-                this->context.useCpp20TableAliasStyle()
-                    ? info.ormAliasType + "->*&" + info.baseStructName + "::" + aliasedMember
-                    : "alias_column<" + info.ormAliasType + ">(&" + info.baseStructName + "::" + aliasedMember + ")";
+            const std::string memberPointer = "&" + info.baseStructName + "::" + memberOf(info.baseStructName);
+            std::string aliasedCode = this->context.useCpp20TableAliasStyle()
+                                          ? info.ormAliasType + "->*" + memberPointer
+                                          : "alias_column<" + info.ormAliasType + ">(" + memberPointer + ")";
+            this->context.emittedAliasColumnNode = &astNode;
+            this->context.emittedAliasColumnMember = memberPointer;
             return CodeGenResult{std::move(aliasedCode), {}, {}, {}, {}};
         }
         std::string memberPointer = "&" + source.structName + "::" + memberOf(source.structName);
@@ -272,12 +273,15 @@ namespace sqlite2orm {
             const std::string colCpp = this->context.structColumnMember(info.baseStructName, qualifiedRef->columnName);
             this->context.registerPrefixColumn(colCpp, this->context.syntheticColumnCppType(colCpp));
             this->context.recordEmittedTableType(info.ormAliasType);
+            const std::string memberPointer = "&" + info.baseStructName + "::" + colCpp;
             std::string code;
             if (this->context.useCpp20TableAliasStyle()) {
-                code = info.ormAliasType + "->*&" + info.baseStructName + "::" + colCpp;
+                code = info.ormAliasType + "->*" + memberPointer;
             } else {
-                code = "alias_column<" + info.ormAliasType + ">(&" + info.baseStructName + "::" + colCpp + ")";
+                code = "alias_column<" + info.ormAliasType + ">(" + memberPointer + ")";
             }
+            this->context.emittedAliasColumnNode = qualifiedRef;
+            this->context.emittedAliasColumnMember = memberPointer;
             return CodeGenResult{std::move(code), {}, std::move(qualWarnings), {}, {}};
         }
         auto aliasIt = this->context.fromTableAliasToStructName.find(tableKey);

@@ -1269,7 +1269,7 @@ TEST_CASE("parser: bind parameter ?") {
     REQUIRE(sel.columns.size() == 1);
     auto* bind = dynamic_cast<const BindParameterNode*>(sel.columns.at(0).expression.get());
     REQUIRE(bind != nullptr);
-    REQUIRE(*bind == BindParameterNode("?", {}));
+    REQUIRE(*bind == BindParameterNode("?", 1, {}));
 }
 
 TEST_CASE("parser: bind parameter :name") {
@@ -1279,7 +1279,48 @@ TEST_CASE("parser: bind parameter :name") {
     REQUIRE(sel.columns.size() == 1);
     auto* bind = dynamic_cast<const BindParameterNode*>(sel.columns.at(0).expression.get());
     REQUIRE(bind != nullptr);
-    REQUIRE(*bind == BindParameterNode(":id", {}));
+    REQUIRE(*bind == BindParameterNode(":id", 1, {}));
+}
+
+// SQLite numbers the parameters of a statement in the order they are written: a `?NNN` raises
+// the highest index given so far to NNN, a bare `?` is one past it, and a name is one past it the
+// first time it is met and the same index afterwards. Checked against sqlite3_bind_parameter_count
+// and sqlite3_bind_parameter_name.
+TEST_CASE("parser: bind parameters are numbered the way SQLite binds them") {
+    const auto indices = [](const std::string& sql) {
+        auto parseResult = parse(sql);
+        REQUIRE(parseResult);
+        const auto& sel = requireNode<SelectNode>(parseResult);
+        std::vector<int> result;
+        for (const auto& column: sel.columns) {
+            auto* bind = dynamic_cast<const BindParameterNode*>(column.expression.get());
+            REQUIRE(bind != nullptr);
+            result.push_back(bind->index);
+        }
+        return result;
+    };
+    REQUIRE(indices("SELECT ?, ?, ?") == std::vector<int>{1, 2, 3});
+    REQUIRE(indices("SELECT ?1, ?2, ?") == std::vector<int>{1, 2, 3});
+    REQUIRE(indices("SELECT ?5, ?") == std::vector<int>{5, 6});
+    REQUIRE(indices("SELECT ?, ?1") == std::vector<int>{1, 1});
+    REQUIRE(indices("SELECT ?, ?5, ?") == std::vector<int>{1, 5, 6});
+    REQUIRE(indices("SELECT ?2, ?1, ?") == std::vector<int>{2, 1, 3});
+    REQUIRE(indices("SELECT :a, ?") == std::vector<int>{1, 2});
+    REQUIRE(indices("SELECT :a, ?, :a, ?") == std::vector<int>{1, 2, 1, 3});
+    REQUIRE(indices("SELECT @a, $b, ?") == std::vector<int>{1, 2, 3});
+    REQUIRE(indices("SELECT :a, ?1") == std::vector<int>{1, 1});
+    REQUIRE(indices("SELECT ?2, :a, ?1, ?") == std::vector<int>{2, 3, 1, 4});
+}
+
+// The numbering is the statement's own: the next statement starts again from 1.
+TEST_CASE("parser: bind parameters are numbered per statement") {
+    Tokenizer tokenizer;
+    Parser parser;
+    auto results = parser.parseAll(tokenizer.tokenize("SELECT ?5, ?; SELECT ?"));
+    REQUIRE(results.size() == 2);
+    REQUIRE(results.at(1));
+    const auto& sel = dynamic_cast<const SelectNode&>(*results.at(1).astNodePointer);
+    REQUIRE(*sel.columns.at(0).expression == BindParameterNode("?", 1, {}));
 }
 
 // --- IN table-name ---

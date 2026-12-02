@@ -3078,6 +3078,31 @@ TEST_CASE("codegen: bind parameter anonymous") {
                            "for prepared statements use storage.prepare() + get<N>(stmt)"}});
 }
 
+// An anonymous `?` is the parameter one past the highest index given before it, numbered or
+// named, the way SQLite binds it: after `?1, ?2` it is the third value bound and not `?1` again.
+TEST_CASE("codegen: anonymous bind parameter after numbered and named ones") {
+    REQUIRE(generateFull("SELECT ?1, ?2, ? FROM users;").code ==
+            "auto rows = storage.select(columns(bindParam1, bindParam2, bindParam3), from<Users>());");
+    REQUIRE(generateFull("SELECT ?1, ?2, ? FROM users;").warnings ==
+            std::vector<CodegenWarning>{"bind parameter ?1 -> C++ variable 'bindParam1'; "
+                                        "for prepared statements use storage.prepare() + get<N>(stmt)",
+                                        "bind parameter ?2 -> C++ variable 'bindParam2'; "
+                                        "for prepared statements use storage.prepare() + get<N>(stmt)",
+                                        "bind parameter ? -> C++ variable 'bindParam3'; "
+                                        "for prepared statements use storage.prepare() + get<N>(stmt)"});
+    REQUIRE(generate("SELECT ?5, ? FROM users;") ==
+            "auto rows = storage.select(columns(bindParam5, bindParam6), from<Users>());");
+    REQUIRE(generate("SELECT ?, ?1 FROM users;") ==
+            "auto rows = storage.select(columns(bindParam1, bindParam1), from<Users>());");
+    REQUIRE(generate("SELECT ?, ?5, ? FROM users;") ==
+            "auto rows = storage.select(columns(bindParam1, bindParam5, bindParam6), from<Users>());");
+    REQUIRE(generate("SELECT :a, ?, :a, ? FROM users;") ==
+            "auto rows = storage.select(columns(a, bindParam2, a, bindParam3), from<Users>());");
+    REQUIRE(generate("SELECT ? FROM users WHERE id = ?3 AND name = ?;") ==
+            "auto rows = storage.select(bindParam1, where(c(&Users::id) == bindParam3 and c(&Users::name) == "
+            "bindParam4));");
+}
+
 TEST_CASE("codegen: bind parameter named") {
     REQUIRE(generateFull("SELECT :userId FROM users;") ==
             CodeGenResult{"auto rows = storage.select(userId, from<Users>());",

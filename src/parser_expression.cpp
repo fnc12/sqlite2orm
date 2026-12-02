@@ -510,8 +510,9 @@ namespace sqlite2orm {
 
         if (check(TokenType::bindParameter)) {
             const Token& token = current();
+            const int index = this->parser.bindParameterIndexAt(this->tokenStream.currentPosition());
             advanceToken();
-            return std::make_unique<BindParameterNode>(token.value, token.location);
+            return std::make_unique<BindParameterNode>(token.value, index, token.location);
         }
 
         return parseLiteral();

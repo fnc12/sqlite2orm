@@ -147,7 +147,6 @@ namespace sqlite2orm {
         const CodeGenPolicy* codeGenPolicy = nullptr;
 
         int nextDecisionPointId = 1;
-        int nextBindParamIndex = 0;
         std::vector<std::string> accumulatedErrors;
         /**
          *  Set while generating an expression the statement only stores the text of: a column

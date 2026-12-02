@@ -453,12 +453,15 @@ namespace sqlite2orm {
 
     struct BindParameterNode : AstNode {
         std::string value;
+        /** The index SQLite binds this parameter at in its statement, counted from 1. */
+        int index = 0;
 
-        BindParameterNode(std::string_view value, SourceLocation location) : AstNode(location), value(value) {}
+        BindParameterNode(std::string_view value, int index, SourceLocation location) :
+            AstNode(location), value(value), index(index) {}
 
         bool operator==(const AstNode& other) const override {
             auto* o = dynamic_cast<const BindParameterNode*>(&other);
-            return o && this->value == o->value;
+            return o && this->value == o->value && this->index == o->index;
         }
     };
 

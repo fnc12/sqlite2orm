@@ -5,6 +5,7 @@
 #include "parser_select.h"
 #include "parser_dml.h"
 #include "parser_ddl.h"
+#include "bind_parameter_numbering.h"
 
 namespace sqlite2orm {
 
@@ -12,7 +13,8 @@ namespace sqlite2orm {
         expressionParser(std::make_unique<ExpressionParser>(*this, this->tokenStream)),
         selectParser(std::make_unique<SelectParser>(*this, this->tokenStream)),
         dmlParser(std::make_unique<DmlParser>(*this, this->tokenStream)),
-        ddlParser(std::make_unique<DdlParser>(*this, this->tokenStream)) {}
+        ddlParser(std::make_unique<DdlParser>(*this, this->tokenStream)),
+        bindParameterNumbering(std::make_unique<BindParameterNumbering>()) {}
 
     Parser::~Parser() = default;
 
@@ -68,6 +70,10 @@ namespace sqlite2orm {
         return this->dmlParser->parseDmlQualifiedTable(schemaOut, tableOut);
     }
 
+    int Parser::bindParameterIndexAt(size_t tokenPosition) const {
+        return this->bindParameterNumbering->indexAt(tokenPosition);
+    }
+
     void Parser::reportError(ParseError error) {
         if (!this->pendingError) {
             this->pendingError = std::move(error);
@@ -77,6 +83,7 @@ namespace sqlite2orm {
     ParseResult Parser::parse(std::vector<Token> tokens) {
         this->tokenStream.reset(std::move(tokens));
         this->pendingError.reset();
+        this->bindParameterNumbering->reset(this->tokenStream.allTokens());
 
         // The statement's own span, recorded here because only this function sees where it began;
         // the terminating semicolon is left to the caller, so it stays out of the span.

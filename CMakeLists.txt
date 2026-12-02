@@ -41,6 +41,7 @@ add_library(sqlite2orm_lib
     src/utils.cpp
     src/tokenizer.cpp
     src/token_stream.cpp
+    src/bind_parameter_numbering.cpp
     src/parser.cpp
     src/parser_expression.cpp
     src/parser_select.cpp

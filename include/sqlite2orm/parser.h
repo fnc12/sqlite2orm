@@ -58,6 +58,7 @@ namespace sqlite2orm {
     class SelectParser;
     class DmlParser;
     class DdlParser;
+    class BindParameterNumbering;
 
     class Parser {
       public:
@@ -103,6 +104,12 @@ namespace sqlite2orm {
          */
         void reportError(ParseError error);
 
+        /**
+         *  The index SQLite binds the bind parameter at `tokenPosition` of the statement being
+         *  parsed at; 0 for a token that is not one.
+         */
+        int bindParameterIndexAt(size_t tokenPosition) const;
+
       private:
         TokenStream tokenStream;
         std::optional<ParseError> pendingError;
@@ -110,6 +117,7 @@ namespace sqlite2orm {
         std::unique_ptr<SelectParser> selectParser;
         std::unique_ptr<DmlParser> dmlParser;
         std::unique_ptr<DdlParser> ddlParser;
+        std::unique_ptr<BindParameterNumbering> bindParameterNumbering;
     };
 
 }  // namespace sqlite2orm

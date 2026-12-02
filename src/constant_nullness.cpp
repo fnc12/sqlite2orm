@@ -2,7 +2,60 @@
 
 #include <sqlite2orm/ast_expr.h>
 
+#include <cmath>
+#include <cstdlib>
+#include <optional>
+#include <string>
+
 namespace sqlite2orm {
+
+    namespace {
+
+        /**
+         *  A bound on the magnitude of what `expression` gives, for a number, a TRUE or FALSE and `+`, `-` and `*`
+         *  over them, or nothing where no bound is told or it nears the largest double. An infinity is how a
+         *  NaN comes about, as `1e999 * 0` and `1e308 * 10 - 1e308 * 10` are NULL in SQLite, and a finite
+         *  bound rules both out.
+         */
+        std::optional<double> magnitudeBound(const AstNode& expression) {
+            constexpr double largestBound = 1e300;
+            std::optional<double> bound;
+            const std::string* number = nullptr;
+            if (auto* integer = dynamic_cast<const IntegerLiteralNode*>(&expression)) {
+                number = &integer->value;
+            } else if (auto* real = dynamic_cast<const RealLiteralNode*>(&expression)) {
+                number = &real->value;
+            }
+            if (number) {
+                char* end = nullptr;
+                const double value = std::strtod(number->c_str(), &end);
+                if (!number->empty() && *end == '\0') {
+                    bound = std::fabs(value);
+                }
+            } else if (auto* boolean = dynamic_cast<const BoolLiteralNode*>(&expression)) {
+                bound = boolean->value ? 1.0 : 0.0;
+            } else if (auto* unaryOperator = dynamic_cast<const UnaryOperatorNode*>(&expression)) {
+                if (unaryOperator->unaryOperator == UnaryOperator::minus ||
+                    unaryOperator->unaryOperator == UnaryOperator::plus) {
+                    bound = magnitudeBound(*unaryOperator->operand);
+                }
+            } else if (auto* binaryOperator = dynamic_cast<const BinaryOperatorNode*>(&expression)) {
+                const BinaryOperator op = binaryOperator->binaryOperator;
+                if (op == BinaryOperator::add || op == BinaryOperator::subtract || op == BinaryOperator::multiply) {
+                    const std::optional<double> lhs = magnitudeBound(*binaryOperator->lhs);
+                    const std::optional<double> rhs = magnitudeBound(*binaryOperator->rhs);
+                    if (lhs && rhs) {
+                        bound = op == BinaryOperator::multiply ? *lhs * *rhs : *lhs + *rhs;
+                    }
+                }
+            }
+            if (bound && !(*bound <= largestBound)) {
+                bound.reset();
+            }
+            return bound;
+        }
+
+    }  // namespace
 
     ConstantNullness constantNullness(const AstNode& expression) {
         if (dynamic_cast<const NullLiteralNode*>(&expression)) {
@@ -54,6 +107,12 @@ namespace sqlite2orm {
         }
         if (binaryOperator->binaryOperator == BinaryOperator::divide ||
             binaryOperator->binaryOperator == BinaryOperator::modulo) {
+            return ConstantNullness::unknown;
+        }
+        if ((binaryOperator->binaryOperator == BinaryOperator::add ||
+             binaryOperator->binaryOperator == BinaryOperator::subtract ||
+             binaryOperator->binaryOperator == BinaryOperator::multiply) &&
+            !magnitudeBound(expression)) {
             return ConstantNullness::unknown;
         }
         return ConstantNullness::notNull;

@@ -1892,7 +1892,7 @@ TEST_CASE("codegen: CREATE TABLE - a key over one column with a DEFAULT expressi
 
 // A DEFAULT expression that never gives NULL is reported as a literal one is: its second row
 // repeats the key. A comparison, a concatenation and a CAST of values that are no NULL give no NULL,
-// and IS never does.
+// and IS never does; nor does arithmetic over finite numbers far from an infinity: `1.5 + 1` is 2.5.
 TEST_CASE("codegen: CREATE TABLE - a key over one column with a DEFAULT expression that gives no NULL reports the "
           "repeat") {
     for (const std::string_view sql: {
@@ -1901,6 +1901,8 @@ TEST_CASE("codegen: CREATE TABLE - a key over one column with a DEFAULT expressi
              "CREATE TABLE t (a TEXT PRIMARY KEY DEFAULT (NULL IS NULL), b INTEGER)",
              "CREATE TABLE t (a TEXT PRIMARY KEY DEFAULT (1 < 2 AND 'x' <> 'y'), b INTEGER)",
              "CREATE TABLE t (a TEXT PRIMARY KEY DEFAULT CURRENT_TIMESTAMP, b INTEGER)",
+             "CREATE TABLE t (a TEXT PRIMARY KEY DEFAULT (1.5 + 1), b INTEGER)",
+             "CREATE TABLE t (a TEXT PRIMARY KEY DEFAULT (-2 * TRUE - 9223372036854775807), b INTEGER)",
          }) {
         CAPTURE(sql);
         const auto warnings = generateFull(sql).warnings;
@@ -1910,8 +1912,9 @@ TEST_CASE("codegen: CREATE TABLE - a key over one column with a DEFAULT expressi
 }
 
 // A DEFAULT whose NULL is not told before it runs — a function, a division, which gives NULL for a
-// zero divisor, AND or OR over a NULL — names what the key does with a repeated value and with NULL
-// alike: `nullif(1, 1)` gives NULL and `lower('X')` gives 'x'. Checked against sqlite3 3.51.0 and
+// zero divisor, arithmetic that may reach an infinity, which gives NULL for a NaN, AND or OR over a
+// NULL — names what the key does with a repeated value and with NULL alike: `nullif(1, 1)`,
+// `1e999 * 0`, `'1e999' * 0` and `1e308 * 10 - 1e308 * 10` give NULL and `lower('X')` gives 'x'. Checked against sqlite3 3.51.0 and
 // the pinned sqlite_orm on a live database (tests/schema_pipeline_tests.cpp).
 TEST_CASE("codegen: CREATE TABLE - a key over one column with a DEFAULT that may give NULL reports both outcomes") {
     const std::string stored =
@@ -1928,6 +1931,9 @@ TEST_CASE("codegen: CREATE TABLE - a key over one column with a DEFAULT that may
     for (const std::string_view sql: {
              "CREATE TABLE t (a TEXT PRIMARY KEY DEFAULT (lower('X')), b INTEGER)",
              "CREATE TABLE t (a TEXT PRIMARY KEY DEFAULT (1 / 0), b INTEGER)",
+             "CREATE TABLE t (a TEXT PRIMARY KEY DEFAULT ('1e999' * 0), b INTEGER)",
+             "CREATE TABLE t (a TEXT PRIMARY KEY DEFAULT (1e308 * 10 - 1e308 * 10), b INTEGER)",
+             "CREATE TABLE t (a TEXT PRIMARY KEY DEFAULT (-('1e999' * 0)), b INTEGER)",
              "CREATE TABLE t (a TEXT PRIMARY KEY DEFAULT (NULL AND 0), b INTEGER)",
              "CREATE TABLE t (a TEXT PRIMARY KEY DEFAULT (CASE WHEN 1 THEN NULL END), b INTEGER)",
          }) {
@@ -1936,6 +1942,16 @@ TEST_CASE("codegen: CREATE TABLE - a key over one column with a DEFAULT that may
         REQUIRE(warnings.size() == 1);
         REQUIRE(warnings[0].message == kDefaultOrNullKeyMemberLeftOutWarning("a", "std::string", stored));
     }
+    REQUIRE(generateFull("CREATE TABLE t (a TEXT PRIMARY KEY DEFAULT (1e999 * 0), b INTEGER)").warnings ==
+            std::vector<CodegenWarning>{
+                {kDefaultOrNullKeyMemberLeftOutWarning("a", "std::string", stored), SourceLocation{1, 45}, 9},
+                {"the DEFAULT of column 'a' uses 1e999, an infinity: sqlite_orm writes an infinity into DDL as "
+                 "`inf`, which SQLite reads as a column name rather than as a number, so sync_schema() throws "
+                 "instead of creating table t (sqlite_orm writes a DEFAULT in parentheses, and SQLite answers "
+                 "DEFAULT (inf) with \"default value of column [a] is not constant\")",
+                 SourceLocation{1, 45},
+                 5},
+            });
     REQUIRE(generateFull("CREATE TABLE t (a TEXT NOT NULL PRIMARY KEY DEFAULT (nullif(1, 1)), b INTEGER)").warnings ==
             std::vector<CodegenWarning>{
                 {kDefaultOrNullKeyMemberLeftOutWarning("a", "std::string", refused), SourceLocation{1, 54}, 12},

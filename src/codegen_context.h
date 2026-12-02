@@ -27,6 +27,17 @@ namespace sqlite2orm {
     };
 
     /**
+     *  A source of a select's FROM as a column naming no table is written a member of it: the
+     *  struct the member is taken from, and the alias it is read through where the source carries
+     *  one. A CTE, a derived table and a table-valued function are no such source and stand here
+     *  with an empty struct name.
+     */
+    struct ColumnSource {
+        std::string structName;
+        std::optional<TableAliasInfo> alias;
+    };
+
+    /**
      *  What a column reference naming no table is resolved against in one query: the struct the
      *  emitter writes it a member of, the alias or the CTE that struct is read through, and the
      *  tables the query's FROM names. An expression subquery keeps one of these for every
@@ -45,6 +56,8 @@ namespace sqlite2orm {
          *  where the query is no SELECT: the statement reads the one table behind `structName`.
          */
         std::optional<std::vector<std::string>> sourceTables;
+        /** The same sources as `CodeGeneratorContext::selectColumnSources` holds them. */
+        std::optional<std::vector<ColumnSource>> columnSources;
     };
 
     /**
@@ -463,6 +476,11 @@ namespace sqlite2orm {
          */
         std::optional<std::vector<std::string>> selectSourceTables;
         /**
+         *  The sources of `selectSourceTables`, one for each, as a column naming no table is
+         *  written a member of them; nothing outside a select and until its FROM is read.
+         */
+        std::optional<std::vector<ColumnSource>> selectColumnSources;
+        /**
          *  What a name was resolved against in every statement enclosing the expression subquery at
          *  hand, the innermost last. `ExpressionSubqueryScope` pushes the one it is written in.
          */
@@ -725,6 +743,17 @@ namespace sqlite2orm {
 
         /** What a column naming no table is resolved against in the query being generated. */
         ColumnNameScope columnNameScope() const;
+
+        /**
+         *  The source a column naming no table is written a member of: the one source of the
+         *  select's FROM that declares the column, and the source `structName` was taken from where
+         *  no single one does. SQLite refuses a name two of the sources declare ("ambiguous column
+         *  name"), so over `FROM t JOIN u` a column of `u` alone is `u`'s, whichever comes first.
+         */
+        ColumnSource implicitColumnSource(std::string_view columnName) const;
+
+        /** `implicitColumnSource` over the FROM of `scope` — an enclosing query, say. */
+        ColumnSource implicitColumnSource(const ColumnNameScope& scope, std::string_view columnName) const;
 
         /**
          *  The enclosing query a column naming no table is a correlated reference to: the one

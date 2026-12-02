@@ -77,6 +77,20 @@ namespace sqlite2orm {
                 this->context.scopeDeclaresColumn(this->columnNameScope, columnRef->columnName) == false) {
                 return this->enclosingResolver(node);
             }
+            const SourceTableColumn* declared = nullptr;
+            for (const std::string& sourceName: this->sources) {
+                if (const SourceTableColumn* column =
+                        this->context.findSourceTableColumn(sourceName, columnRef->columnName)) {
+                    if (declared) {
+                        declared = nullptr;
+                        break;
+                    }
+                    declared = column;
+                }
+            }
+            if (declared) {
+                return declared;
+            }
             if (!this->implicitSource) {
                 return nullptr;
             }

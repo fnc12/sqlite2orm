@@ -53,7 +53,7 @@ namespace sqlite2orm {
         /**
          *  The schema column `columnName` names in the first source of this scope declaring one.
          *  This answers which column the SQL means; `resolve` answers which field the generated
-         *  code reads it back through, and over a join the two part company — see there.
+         *  code reads it back through — see there.
          */
         const SourceTableColumn* findUnqualified(std::string_view columnName) const;
 
@@ -61,10 +61,10 @@ namespace sqlite2orm {
          *  The schema column a reference node is read back through in this scope, and `nullptr`
          *  for a node that is no reference or names no column of a source table.
          *
-         *  A reference naming no table comes out a member of the struct of the FIRST source, the
-         *  one the emitter settles into `structName`: over `FROM u JOIN v` an unqualified `y` of
-         *  `v` is written `&U::y` all the same. Answering `v`'s column for it would type the
-         *  argument from a field the generated code does not read.
+         *  A reference naming no table comes out a member of the one source declaring it, as
+         *  `CodeGeneratorContext::implicitColumnSource` writes it: over `FROM u JOIN v` an
+         *  unqualified `y` of `v` alone is `&V::y`. A name no single source declares falls back to
+         *  the FIRST source, the one the emitter settles into `structName`.
          */
         const SourceTableColumn* resolve(const AstNode& node) const;
 

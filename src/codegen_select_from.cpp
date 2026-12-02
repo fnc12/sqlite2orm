@@ -466,4 +466,31 @@ namespace sqlite2orm {
         return sourceTables;
     }
 
+    /**
+     *  The sources of `selectNode`'s FROM as `ColumnSource`s, one for each of `fromSourceTables`.
+     *  Read once the aliases of the select are registered, since an aliased source is its alias.
+     */
+    std::vector<ColumnSource> fromColumnSources(const SelectNode& selectNode, CodeGeneratorContext& context) {
+        std::vector<ColumnSource> columnSources;
+        for (const auto& fromItem: selectNode.fromClause) {
+            const auto& fromTable = fromItem.table;
+            const bool opaque = fromTable.derivedSelect || !fromTable.tableFunctionArgs.empty() ||
+                                context.activeCteTypedefByTableKey.find(normalizeSqlIdentifier(fromTable.tableName)) !=
+                                    context.activeCteTypedefByTableKey.end();
+            if (opaque) {
+                columnSources.emplace_back();
+                continue;
+            }
+            if (fromTable.alias) {
+                if (const auto aliasIterator = context.activeTableAliases.find(*fromTable.alias);
+                    aliasIterator != context.activeTableAliases.end()) {
+                    columnSources.push_back(ColumnSource{aliasIterator->second.baseStructName, aliasIterator->second});
+                    continue;
+                }
+            }
+            columnSources.push_back(ColumnSource{context.structNameForTable(fromTable.tableName), std::nullopt});
+        }
+        return columnSources;
+    }
+
 }  // namespace sqlite2orm

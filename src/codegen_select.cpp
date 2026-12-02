@@ -57,12 +57,15 @@ namespace sqlite2orm {
         struct SelectSourceTablesScope {
             CodeGeneratorContext* ctx;
             std::optional<std::vector<std::string>> saved;
+            std::optional<std::vector<ColumnSource>> savedColumnSources;
             std::map<std::string, const AstNode*> savedResultColumnAliases;
             SelectSourceTablesScope(CodeGeneratorContext* context, std::vector<std::string> sourceTables) :
                 ctx(context), saved(std::exchange(context->selectSourceTables, std::move(sourceTables))),
+                savedColumnSources(std::exchange(context->selectColumnSources, std::nullopt)),
                 savedResultColumnAliases(std::exchange(context->selectResultColumnAliases, {})) {}
             ~SelectSourceTablesScope() {
                 ctx->selectSourceTables = std::move(saved);
+                ctx->selectColumnSources = std::move(savedColumnSources);
                 ctx->selectResultColumnAliases = std::move(savedResultColumnAliases);
             }
         } selectSourceTables{&this->context, fromSourceTables(selectNode, this->context)};
@@ -182,6 +185,7 @@ namespace sqlite2orm {
                     this->context.implicitSourceAlias = aliasIt->second;
                 }
             }
+            this->context.selectColumnSources = fromColumnSources(selectNode, this->context);
         }
 
         std::optional<std::string> implicitCte;

@@ -13,6 +13,7 @@
 namespace sqlite2orm {
 
     class CodeGeneratorContext;
+    struct ColumnSource;
 
     /** How a join loop writes a FROM item after the first out. */
     enum class FromItemEmission {
@@ -60,5 +61,6 @@ namespace sqlite2orm {
                                    size_t sourcesNamedByFromClause,
                                    std::string_view starRowType);
     std::vector<std::string> fromSourceTables(const SelectNode& selectNode, const CodeGeneratorContext& context);
+    std::vector<ColumnSource> fromColumnSources(const SelectNode& selectNode, CodeGeneratorContext& context);
 
 }  // namespace sqlite2orm

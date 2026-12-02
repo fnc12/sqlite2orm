@@ -305,7 +305,12 @@ namespace sqlite2orm {
 
     ColumnSource CodeGeneratorContext::implicitColumnSource(const ColumnNameScope& scope,
                                                             std::string_view columnName) const {
-        ColumnSource firstSource{scope.structName, scope.implicitSourceAlias};
+        // A FROM of CTEs alone falls back to its first CTE, the one a column no source declares
+        // is written of.
+        ColumnSource firstSource =
+            scope.implicitSingleSourceCteTypedef
+                ? ColumnSource{*scope.implicitSingleSourceCteTypedef, std::nullopt, scope.implicitCteFromTableKeyNorm}
+                : ColumnSource{scope.structName, scope.implicitSourceAlias};
         if (!scope.sourceTables || !scope.columnSources || scope.sourceTables->size() != scope.columnSources->size()) {
             return firstSource;
         }

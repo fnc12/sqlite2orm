@@ -60,17 +60,14 @@ namespace sqlite2orm {
             }
             return this->context.structColumnMember(structForReference, columnRef->columnName);
         };
-        if (this->context.implicitSingleSourceCteTypedef) {
-            this->context.registerPrefixColumn(cppName, this->context.syntheticColumnCppType(cppName));
-            return this->generateCteColumnRef(columnRef->columnName,
-                                              *this->context.implicitSingleSourceCteTypedef,
-                                              this->context.implicitCteFromTableKeyNorm,
-                                              memberOf);
-        }
         // The column belongs to the source of the FROM declaring it, which over a join need not
         // be the first one: `SELECT uid FROM t JOIN u` reads `u`'s `uid`, and `&T::uid` names a
-        // member `T` does not have.
+        // member `T` does not have. Over a FROM of CTEs alone that is a CTE too — `uid` of
+        // `FROM a JOIN b` is `b`'s when `b` carries it.
         const ColumnSource source = this->context.implicitColumnSource(columnRef->columnName);
+        if (this->context.implicitSingleSourceCteTypedef) {
+            return this->generateCteColumnRef(columnRef->columnName, source.structName, source.cteTableKey, memberOf);
+        }
         if (source.cteTableKey) {
             // A CTE of a FROM with other sources declaring the column: `k` of `FROM c JOIN u` is
             // `c`'s, and `&U::k` names a member `U` does not have. It is no member of the prefix

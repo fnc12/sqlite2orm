@@ -65,13 +65,10 @@ namespace sqlite2orm {
         // member `T` does not have. Over a FROM of CTEs alone that is a CTE too — `uid` of
         // `FROM a JOIN b` is `b`'s when `b` carries it.
         const ColumnSource source = this->context.implicitColumnSource(columnRef->columnName);
-        if (this->context.implicitSingleSourceCteTypedef) {
-            return this->generateCteColumnRef(columnRef->columnName, source.structName, source.cteTableKey, memberOf);
-        }
         if (source.cteTableKey) {
-            // A CTE of a FROM with other sources declaring the column: `k` of `FROM c JOIN u` is
-            // `c`'s, and `&U::k` names a member `U` does not have. It is no member of the prefix
-            // structs either.
+            // A CTE of the FROM declaring the column, or the first of a FROM of CTEs alone: `k` of
+            // `FROM c JOIN u` is `c`'s, and `&U::k` names a member `U` does not have. It is no
+            // member of the prefix structs either.
             return this->generateCteColumnRef(columnRef->columnName, source.structName, source.cteTableKey, memberOf);
         }
         this->context.registerPrefixColumn(cppName, this->context.syntheticColumnCppType(cppName));

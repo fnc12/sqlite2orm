@@ -242,11 +242,15 @@ namespace sqlite2orm {
         };
 
         bool isStar = selectNode.columns.size() == 1 && !selectNode.columns.at(0).expression;
+        const TableAliasInfo* starAlias =
+            isStar ? starLeadingSourceAlias(this->context, selectNode.fromClause) : nullptr;
+        const bool starReadsPlainStruct = isStar && !starAlias;
         // The sources of this select, settled before a single clause is generated: the `count(*)`
         // branch asks whether the FROM is going to be written out before it may name an alias, and
         // the join loop below asks how many of the FROM items that clause stands for.
-        const SelectFromSources fromSources = selectFromSources(this->context, selectNode.fromClause);
-        if (isStar) {
+        const SelectFromSources fromSources =
+            selectFromSources(this->context, selectNode.fromClause, starReadsPlainStruct);
+        if (starReadsPlainStruct) {
             // Every reference a select generates has to name the same recordset its row is read
             // from, and a bare `*` reads the plain struct: `asterisk<T>()` and `get_all<T>()` name
             // no alias (card 1868205961584313865). An `alias_column<alias_a<T>>` beside one of them
@@ -254,7 +258,7 @@ namespace sqlite2orm {
             this->context.implicitSourceAlias.reset();
         }
         this->context.canNameInferredFromSources =
-            fromSources.leadingAnyAliased && !fromSources.hasCteSource && !isStar;
+            fromSources.leadingAnyAliased && !fromSources.hasCteSource && !starReadsPlainStruct;
         // How many of the FROM items the `from<...>()` will stand for, which the join loop has to
         // know while the clause itself is only written once every clause that can name a source has
         // been generated. A comma or CROSS JOIN run of more than one aliased source is always written
@@ -264,11 +268,15 @@ namespace sqlite2orm {
                 ? fromSources.leadingTypes.size()
                 : 0u;
         const auto fromEmissions = fromItemEmissions(this->context, selectNode.fromClause, sourcesNamedByFromClause);
-        this->context.sourcesWrittenWithoutAlias =
-            sourcesWrittenWithoutAlias(this->context, selectNode.fromClause, fromSources, fromEmissions, isStar);
+        this->context.sourcesWrittenWithoutAlias = sourcesWrittenWithoutAlias(this->context,
+                                                                              selectNode.fromClause,
+                                                                              fromSources,
+                                                                              fromEmissions,
+                                                                              starReadsPlainStruct);
         int apiLevelDecisionId = -1;
         // No api_level choice for a WITH outer: it is fixed to the `select(asterisk<T>())` form.
-        if (isStar && !selectNode.fromClause.empty() && !forceOuterAsterisk) {
+        // Nor for a star reading an alias: `asterisk<alias_a<T>>()` is the one form that takes it.
+        if (starReadsPlainStruct && !selectNode.fromClause.empty() && !forceOuterAsterisk) {
             apiLevelDecisionId = this->context.nextDecisionPointId++;
         }
         SpannedCode code;
@@ -573,7 +581,8 @@ namespace sqlite2orm {
                                                    selectNode,
                                                    std::move(carried));
         }
-        const std::string& starRowType = this->context.implicitSingleSourceCteTypedef
+        const std::string& starRowType = starAlias ? starAlias->ormAliasType
+                                         : this->context.implicitSingleSourceCteTypedef
                                              ? *this->context.implicitSingleSourceCteTypedef
                                              : this->context.structName;
         const std::string explicitFrom =
@@ -625,7 +634,8 @@ namespace sqlite2orm {
                 code = codeSelectAsterisk;
             }
             // A WITH outer cannot use storage.get_all<T>() (not a with() argument); use asterisk instead.
-            if (forceOuterAsterisk && chosenApi == "get_all") {
+            // Neither `get_all<T>()` nor `object<T>()` takes an alias for its `T`.
+            if ((forceOuterAsterisk && chosenApi == "get_all") || (starAlias && chosenApi != "select_asterisk")) {
                 chosenApi = "select_asterisk";
                 code = codeSelectAsterisk;
             }

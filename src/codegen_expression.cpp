@@ -298,7 +298,7 @@ namespace sqlite2orm {
             if (paramStr.size() > 1 && (paramStr[0] == ':' || paramStr[0] == '@' || paramStr[0] == '$')) {
                 cppVar = toCppIdentifier(paramStr.substr(1));
             } else if (paramStr == "?") {
-                cppVar = "bindParam" + std::to_string(++this->context.nextBindParamIndex);
+                cppVar = "bindParam" + std::to_string(bindParam->index);
             } else if (paramStr.size() > 1 && paramStr[0] == '?') {
                 cppVar = "bindParam" + paramStr.substr(1);
             } else {

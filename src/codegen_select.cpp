@@ -254,14 +254,14 @@ namespace sqlite2orm {
         // How many of the FROM items the `from<...>()` will stand for, which the join loop has to
         // know while the clause itself is only written once every clause that can name a source has
         // been generated. A comma or CROSS JOIN run of more than one aliased source is always written
-        // out: it reaches sqlite_orm through `cross_join<alias_b<T>>()`, which drops the alias.
+        // out: `cross_join<alias_b<T>>()` drops the alias, and the list is the FROM the SQL wrote.
         const size_t sourcesNamedByFromClause =
             this->context.canNameInferredFromSources && fromSources.leadingTypes.size() > 1u
                 ? fromSources.leadingTypes.size()
                 : 0u;
         const auto fromEmissions = fromItemEmissions(this->context, selectNode.fromClause, sourcesNamedByFromClause);
         this->context.sourcesWrittenWithoutAlias =
-            sourcesWrittenWithoutAlias(selectNode.fromClause, fromSources, fromEmissions, isStar);
+            sourcesWrittenWithoutAlias(this->context, selectNode.fromClause, fromSources, fromEmissions, isStar);
         int apiLevelDecisionId = -1;
         // No api_level choice for a WITH outer: it is fixed to the `select(asterisk<T>())` form.
         if (isStar && !selectNode.fromClause.empty() && !forceOuterAsterisk) {
@@ -406,7 +406,7 @@ namespace sqlite2orm {
         };
         for (size_t joinIndex = 1; joinIndex < selectNode.fromClause.size(); ++joinIndex) {
             const auto& joinItem = selectNode.fromClause.at(joinIndex);
-            const JoinKind joinKind = generatedJoinKind(joinItem);
+            const JoinKind joinKind = emittedJoinKind(this->context, joinItem);
             if (fromEmissions.at(joinIndex) != FromItemEmission::joinClause) {
                 // The `from<...>()` written below stands for this item, or sqlite_orm infers it.
                 continue;
@@ -436,6 +436,9 @@ namespace sqlite2orm {
                     std::string api(joinSqliteOrmApiName(joinKind));
                     if (generatedJoinLosesCrossJoinBarrier(joinItem)) {
                         selectWarnings.push_back(constrainedCrossJoinWarning(joinItem, rightType));
+                    }
+                    if (aliasedCrossJoinLosesBarrier(this->context, joinItem)) {
+                        selectWarnings.push_back(aliasedCrossJoinWarning(rightType));
                     }
                     if (!joinItem.usingColumnNames.empty()) {
                         bool rightIsCte = isCteSource(joinItem.table.tableName);

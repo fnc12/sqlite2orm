@@ -216,6 +216,33 @@ TEST_CASE("codegen: comma join ON generates the constraint") {
     REQUIRE(result.warnings == std::vector<CodegenWarning>{});
 }
 
+// `cross_join<alias_b<T>>()` writes a plain `CROSS JOIN "t"`, so an aliased source after a comma
+// is joined by the form that writes its alias, `join<alias_b<T>>(on(true))` — the same rows and,
+// like the comma, no reordering barrier, so nothing to warn about (card 490).
+TEST_CASE("codegen: an aliased comma source after a JOIN is joined with its alias") {
+    auto result = generateFull("SELECT d.body FROM t JOIN u ON t.n = u.m, docs d");
+    REQUIRE(result.code == "auto rows = storage.select(alias_column<alias_a<Docs>>(&Docs::body), "
+                           "join<U>(on(c(&T::n) == &U::m)), join<alias_a<Docs>>(on(true)));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{});
+}
+
+// A written CROSS JOIN asked for the barrier, which no form that keeps the alias has.
+TEST_CASE("codegen: an aliased CROSS JOIN source after a JOIN is joined with its alias and warns") {
+    auto result = generateFull("SELECT d.body FROM t JOIN u ON t.n = u.m CROSS JOIN docs d");
+    REQUIRE(result.code == "auto rows = storage.select(alias_column<alias_a<Docs>>(&Docs::body), "
+                           "join<U>(on(c(&T::n) == &U::m)), join<alias_a<Docs>>(on(true)));");
+    REQUIRE(result.warnings ==
+            std::vector<CodegenWarning>{CodegenWarning{
+                "CROSS JOIN of an aliased source has no sqlite_orm form that writes the alias; generated "
+                "join<alias_a<Docs>>(on(true)) answers the same rows, but leaves SQLite free to reorder the join"}});
+}
+
+TEST_CASE("codegen: an aliased comma source in a subquery is joined with its alias") {
+    REQUIRE(generate("SELECT id FROM t WHERE n IN (SELECT x.m FROM t JOIN docs ON t.n = docs.body, u x)") ==
+            "auto rows = storage.select(&T::id, from<T>(), where(in(&T::n, select(alias_column<alias_a<U>>(&U::m), "
+            "join<Docs>(on(c(&T::n) == &Docs::body)), join<alias_a<U>>(on(true))))));");
+}
+
 // The same for a USING after a comma, which sqlite3 takes as well: `SELECT * FROM t1, t2 USING
 // (a)` over rows (1,2),(3,4) and (1,9),(5,6) answers the one row 1|2|9.
 TEST_CASE("codegen: comma join USING generates the constraint") {
@@ -872,10 +899,10 @@ TEST_CASE("codegen: MATCH against the table name of an aliased FTS5 source under
                                         "requires an FTS5 virtual table mapped as Docs"});
 }
 
-// A bare `*` writes no alias for its leading source: `get_all<T>()` writes `FROM "t"`, and
-// `cross_join<alias_a<Docs>>()` a plain `CROSS JOIN "docs"`, so a comma source keeps the plain
-// hidden column. A constrained join writes its alias out — `join<alias_a<Docs>>(on(…))` and
-// `left_join<…>(on(…))` — so the hidden column of such a source names the alias.
+// A bare `*` writes no alias for its leading source: `get_all<T>()` writes `FROM "t"`. A join
+// writes its alias out — `join<alias_a<Docs>>(on(…))`, `left_join<…>(on(…))` and the
+// `join<alias_a<Docs>>(on(true))` a comma source is written as — so the hidden column of such a
+// source names the alias.
 TEST_CASE("codegen: MATCH against the table name of a joined aliased FTS5 source under a bare star") {
     REQUIRE(generateFull("SELECT * FROM t JOIN docs d ON t.n = d.body WHERE docs MATCH 'hello'").code ==
             "auto rows = storage.get_all<T>(join<alias_a<Docs>>(on(c(&T::n) == "
@@ -886,23 +913,24 @@ TEST_CASE("codegen: MATCH against the table name of a joined aliased FTS5 source
             "alias_column<alias_a<Docs>>(&Docs::body))), "
             "where(match(alias_column<alias_a<Docs>>(c<Docs>()->*&fts5::hidden::any), \"hello\")));");
     REQUIRE(generateFull("SELECT * FROM t, docs d WHERE docs MATCH 'hello'").code ==
-            "auto rows = storage.get_all<T>(cross_join<alias_a<Docs>>(), "
-            "where(match(c<Docs>()->*&fts5::hidden::any, \"hello\")));");
+            "auto rows = storage.get_all<T>(join<alias_a<Docs>>(on(true)), "
+            "where(match(alias_column<alias_a<Docs>>(c<Docs>()->*&fts5::hidden::any), \"hello\")));");
 }
 
-// `cross_join<alias_b<T>>()` and `natural_join<alias_b<T>>()` write no alias wherever they stand,
-// so a comma after a constrained join keeps the plain hidden column with a `*` and without one:
-// naming the alias there (`"a"."docs"`) beside the plain `CROSS JOIN "docs"` threw `SQL logic error`.
+// `natural_join<alias_b<T>>()` writes no alias wherever it stands, so its source keeps the plain
+// hidden column. A comma after a constrained join is written as `join<alias_b<T>>(on(true))`,
+// which writes the alias, so the hidden column names it with a `*` and without one (card 490).
 TEST_CASE("codegen: MATCH against the table name of an aliased FTS5 source written without its alias") {
     REQUIRE(generateFull("SELECT * FROM t JOIN u ON t.n = u.m, docs d WHERE docs MATCH 'hello'").code ==
-            "auto rows = storage.get_all<T>(join<U>(on(c(&T::n) == &U::m)), cross_join<alias_a<Docs>>(), "
-            "where(match(c<Docs>()->*&fts5::hidden::any, \"hello\")));");
+            "auto rows = storage.get_all<T>(join<U>(on(c(&T::n) == &U::m)), join<alias_a<Docs>>(on(true)), "
+            "where(match(alias_column<alias_a<Docs>>(c<Docs>()->*&fts5::hidden::any), \"hello\")));");
     REQUIRE(generateFull("SELECT t.id FROM t JOIN u ON t.n = u.m, docs d WHERE docs MATCH 'hello'").code ==
-            "auto rows = storage.select(&T::id, join<U>(on(c(&T::n) == &U::m)), cross_join<alias_a<Docs>>(), "
-            "where(match(c<Docs>()->*&fts5::hidden::any, \"hello\")));");
+            "auto rows = storage.select(&T::id, join<U>(on(c(&T::n) == &U::m)), join<alias_a<Docs>>(on(true)), "
+            "where(match(alias_column<alias_a<Docs>>(c<Docs>()->*&fts5::hidden::any), \"hello\")));");
     REQUIRE(generateFull("SELECT t.id FROM t JOIN u x ON t.n = x.m, docs d WHERE docs MATCH 'hello'").code ==
             "auto rows = storage.select(&T::id, join<alias_a<U>>(on(c(&T::n) == alias_column<alias_a<U>>(&U::m))), "
-            "cross_join<alias_b<Docs>>(), where(match(c<Docs>()->*&fts5::hidden::any, \"hello\")));");
+            "join<alias_b<Docs>>(on(true)), "
+            "where(match(alias_column<alias_b<Docs>>(c<Docs>()->*&fts5::hidden::any), \"hello\")));");
     REQUIRE(generateFull("SELECT t.id FROM t NATURAL JOIN docs d WHERE docs MATCH 'hello'").code ==
             "auto rows = storage.select(&T::id, natural_join<alias_a<Docs>>(), "
             "where(match(c<Docs>()->*&fts5::hidden::any, \"hello\")));");
@@ -2870,11 +2898,13 @@ TEST_CASE("codegen: a named comma run keeps a constrained join of its own") {
 
 // `SELECT *` reads its row from the plain struct — `asterisk<T>()` names no alias — so naming the
 // sources would leave the star reading a table the select no longer selects from, which SQLite
-// refuses outright. The star keeps the form it had until that slot is fixed too.
+// refuses outright. The star keeps the plain leading source; the comma source after it is joined
+// with its alias: beside `get_all<Users>()`, `cross_join<alias_b<Users>>()` threw `SQL logic
+// error` on prepare (card 490).
 TEST_CASE("codegen: a star over aliased sources is left as it was") {
     REQUIRE(generate("SELECT * FROM users u;") == "auto rows = storage.get_all<Users>();");
     REQUIRE(generate("SELECT * FROM users a, users b") ==
-            "auto rows = storage.get_all<Users>(cross_join<alias_b<Users>>());");
+            "auto rows = storage.get_all<Users>(join<alias_b<Users>>(on(true)));");
 }
 
 // A subquery answers for its own sources, and the enclosing select answers for the widening its

@@ -2688,7 +2688,7 @@ TEST_CASE("runtime: MATCH against the table name of an aliased FTS5 source under
 // A bare `*` writes no alias for its leading source only. A source a constrained join
 // brings in is written under its alias by `join<alias_a<Docs>>(on(…))`, so its hidden column names
 // the alias too: a `"docs"."docs"` beside `JOIN "docs" "a"` threw `SQL logic error`. A comma source
-// reaches sqlite_orm as a plain `CROSS JOIN "docs"` and keeps the plain column. Expected rows checked
+// reaches sqlite_orm as `join<alias_a<Docs>>(on(true))`, which writes the alias as well. Expected rows checked
 // against sqlite3 3.51 with `t` holding (1, 'hello world') and (2, 'bye'): the JOIN answers id 1,
 // the comma join and the LEFT JOIN holding the MATCH in its ON answer ids 1 and 2.
 TEST_CASE("runtime: MATCH against the table name of a joined aliased FTS5 source under a bare star returns the rows "
@@ -2702,8 +2702,8 @@ TEST_CASE("runtime: MATCH against the table name of a joined aliased FTS5 source
                               "auto rows = storage.get_all<T>(join<alias_a<Docs>>(on(c(&T::n) == "
                               "alias_column<alias_a<Docs>>(&Docs::body))), "
                               "where(match(alias_column<alias_a<Docs>>(c<Docs>()->*&fts5::hidden::any), \"hello\")));",
-                              "auto rows = storage.get_all<T>(cross_join<alias_a<Docs>>(), "
-                              "where(match(c<Docs>()->*&fts5::hidden::any, \"bye\")));",
+                              "auto rows = storage.get_all<T>(join<alias_a<Docs>>(on(true)), "
+                              "where(match(alias_column<alias_a<Docs>>(c<Docs>()->*&fts5::hidden::any), \"bye\")));",
                               "auto rows = storage.get_all<T>(left_join<alias_a<Docs>>(on(c(&T::n) == "
                               "alias_column<alias_a<Docs>>(&Docs::body) and "
                               "match(alias_column<alias_a<Docs>>(c<Docs>()->*&fts5::hidden::any), \"hello\"))));",
@@ -2711,10 +2711,11 @@ TEST_CASE("runtime: MATCH against the table name of a joined aliased FTS5 source
     REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"1", "1,2", "1,2"});
 }
 
-// `cross_join<alias_a<Docs>>()` and `natural_join<alias_a<Docs>>()` write a plain `CROSS JOIN
-// "docs"` / `NATURAL JOIN "docs"` wherever they stand in the FROM, not only in its leading run, so
-// the hidden column of such a source names the plain table with a `*` and without one alike. A
-// comma after a JOIN named the alias (`"a"."docs"`, `"b"."docs"`) and threw `SQL logic error`.
+// `natural_join<alias_a<Docs>>()` writes a plain `NATURAL JOIN "docs"` wherever it stands in the
+// FROM, so the hidden column of such a source names the plain table. A comma after a JOIN is
+// written as `join<alias_a<Docs>>(on(true))`, which keeps the alias, and its hidden column names
+// the alias with a `*` and without one alike (card 490; before it a plain `CROSS JOIN "docs"`
+// stood beside the plain column).
 // Expected rows checked against sqlite3 3.51 with `t` and `u` holding 'hello world' and 'bye':
 // each statement answers both rows of `t`.
 TEST_CASE("runtime: MATCH against the table name of an aliased FTS5 source written without its alias returns the "
@@ -2727,17 +2728,52 @@ TEST_CASE("runtime: MATCH against the table name of an aliased FTS5 source writt
     };
     REQUIRE(statements ==
             std::vector<std::string>{
-                "auto rows = storage.get_all<T>(join<U>(on(c(&T::n) == &U::m)), cross_join<alias_a<Docs>>(), "
-                "where(match(c<Docs>()->*&fts5::hidden::any, \"hello\")));",
-                "auto rows = storage.select(&T::id, join<U>(on(c(&T::n) == &U::m)), cross_join<alias_a<Docs>>(), "
-                "where(match(c<Docs>()->*&fts5::hidden::any, \"hello\")));",
+                "auto rows = storage.get_all<T>(join<U>(on(c(&T::n) == &U::m)), join<alias_a<Docs>>(on(true)), "
+                "where(match(alias_column<alias_a<Docs>>(c<Docs>()->*&fts5::hidden::any), \"hello\")));",
+                "auto rows = storage.select(&T::id, join<U>(on(c(&T::n) == &U::m)), join<alias_a<Docs>>(on(true)), "
+                "where(match(alias_column<alias_a<Docs>>(c<Docs>()->*&fts5::hidden::any), \"hello\")));",
                 "auto rows = storage.select(&T::id, join<alias_a<U>>(on(c(&T::n) == "
-                "alias_column<alias_a<U>>(&U::m))), cross_join<alias_b<Docs>>(), "
-                "where(match(c<Docs>()->*&fts5::hidden::any, \"hello\")));",
+                "alias_column<alias_a<U>>(&U::m))), join<alias_b<Docs>>(on(true)), "
+                "where(match(alias_column<alias_b<Docs>>(c<Docs>()->*&fts5::hidden::any), \"hello\")));",
                 "auto rows = storage.select(&T::id, natural_join<alias_a<Docs>>(), "
                 "where(match(c<Docs>()->*&fts5::hidden::any, \"hello\")));",
             });
     REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"1,2", "1,2", "1,2", "1,2"});
+}
+
+// The card 490 repro: a comma after a JOIN bringing in an aliased source. It used to come out as
+// `cross_join<alias_a<Docs>>()`, which sqlite_orm writes as a plain `CROSS JOIN "docs"`, while the
+// column named `"a"."body"` — a source the statement does not have, `SQL logic error`. Written as
+// `join<alias_a<Docs>>(on(true))` the alias is there. The same holds for a plain table, under a
+// bare `*` (where `cross_join<alias_a<T>>()` beside `get_all<T>()` threw `SQL logic error` too) and in a
+// subquery. Expected rows checked against sqlite3 3.51 over the fixture: `t JOIN u` and
+// `t JOIN docs` keep two rows each, each paired with both rows of the aliased source.
+TEST_CASE("runtime: an aliased source after a comma following a JOIN returns the rows SQLite returns") {
+    const std::vector<std::string> statements{
+        generate("SELECT d.body FROM t JOIN u ON t.n = u.m, docs d ORDER BY d.body;"),
+        generate("SELECT x.m FROM t JOIN docs ON t.n = docs.body, u x ORDER BY x.m;"),
+        generate("SELECT * FROM t, t x;"),
+        generate("SELECT id FROM t WHERE n IN (SELECT x.m FROM t JOIN docs ON t.n = docs.body, u x);"),
+        generate("SELECT t.id FROM t JOIN u ON t.n = u.m, docs d WHERE docs MATCH 'hello' ORDER BY t.id;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(alias_column<alias_a<Docs>>(&Docs::body), join<U>(on(c(&T::n) == "
+                "&U::m)), join<alias_a<Docs>>(on(true)), order_by(alias_column<alias_a<Docs>>(&Docs::body)));",
+                "auto rows = storage.select(alias_column<alias_a<U>>(&U::m), join<Docs>(on(c(&T::n) == "
+                "&Docs::body)), join<alias_a<U>>(on(true)), order_by(alias_column<alias_a<U>>(&U::m)));",
+                "auto rows = storage.get_all<T>(join<alias_a<T>>(on(true)));",
+                "auto rows = storage.select(&T::id, from<T>(), where(in(&T::n, select(alias_column<alias_a<U>>(&U::m), "
+                "join<Docs>(on(c(&T::n) == &Docs::body)), join<alias_a<U>>(on(true))))));",
+                "auto rows = storage.select(&T::id, join<U>(on(c(&T::n) == &U::m)), join<alias_a<Docs>>(on(true)), "
+                "where(match(alias_column<alias_a<Docs>>(c<Docs>()->*&fts5::hidden::any), \"hello\")), "
+                "order_by(&T::id));",
+            });
+    REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"bye,bye,hello world,hello world",
+                                                                         "bye,bye,hello world,hello world",
+                                                                         "1,1,2,2",
+                                                                         "1,2",
+                                                                         "1,2"});
 }
 
 // The same table named under the MATCH and by a subquery: the mention under the MATCH is the

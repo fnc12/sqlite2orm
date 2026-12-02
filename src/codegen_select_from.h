@@ -36,15 +36,19 @@ namespace sqlite2orm {
      */
 
     JoinKind generatedJoinKind(const FromClauseItem& item);
+    JoinKind emittedJoinKind(const CodeGeneratorContext& context, const FromClauseItem& item);
     bool fromClauseHasUnaliasedSource(const std::vector<FromClauseItem>& fromClause, std::string_view tableName);
     bool generatedJoinLosesCrossJoinBarrier(const FromClauseItem& item);
+    bool aliasedCrossJoinLosesBarrier(const CodeGeneratorContext& context, const FromClauseItem& item);
     CodegenWarning constrainedCrossJoinWarning(const FromClauseItem& item, std::string_view generatedType);
+    CodegenWarning aliasedCrossJoinWarning(std::string_view generatedType);
     CodegenWarning naturalCrossJoinWarning(std::string_view generatedType);
     std::vector<FromItemEmission> fromItemEmissions(const CodeGeneratorContext& context,
                                                     const std::vector<FromClauseItem>& fromClause,
                                                     size_t sourcesNamedByFromClause);
     SelectFromSources selectFromSources(CodeGeneratorContext& context, const std::vector<FromClauseItem>& fromClause);
-    std::vector<std::string> sourcesWrittenWithoutAlias(const std::vector<FromClauseItem>& fromClause,
+    std::vector<std::string> sourcesWrittenWithoutAlias(const CodeGeneratorContext& context,
+                                                        const std::vector<FromClauseItem>& fromClause,
                                                         const SelectFromSources& sources,
                                                         const std::vector<FromItemEmission>& emissions,
                                                         bool isStar);

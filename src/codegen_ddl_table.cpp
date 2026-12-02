@@ -46,6 +46,11 @@ namespace sqlite2orm {
         // table SQLite refuses.
         size_t generatedPrimaryKeyCount = 0;
         const ColumnDef* soleGeneratedKeyColumn = nullptr;
+        // Whether that key is written on the column rather than on the table, and the columns the
+        // generated code keeps a default_value() on: insert() leaves a key column with a DEFAULT
+        // out as well, by where the key is written.
+        bool soleGeneratedKeyOnColumn = false;
+        std::vector<const ColumnDef*> columnsWithGeneratedDefault;
         // A DEFAULT / CHECK / generated-column expression is the one place an expression clause
         // reaches codegen without going through the validator, so its warnings are the only word a
         // user gets about it — `-0x8000000000000000` is refused by SQLite wherever it is used, and a
@@ -252,6 +257,7 @@ namespace sqlite2orm {
                 primaryKeyGenerated = true;
                 ++generatedPrimaryKeyCount;
                 soleGeneratedKeyColumn = &column;
+                soleGeneratedKeyOnColumn = true;
             }
             if (column.defaultValue) {
                 // Only a parenthesized DEFAULT reaches here as an expression — an identifier written
@@ -278,6 +284,7 @@ namespace sqlite2orm {
                 } else if (this->context.storedHexLiteralsTooBig.empty()) {
                     const std::string& defaultCode = *defaultClause.code;
                     makeExpression += ", default_value(" + defaultCode + ")";
+                    columnsWithGeneratedDefault.push_back(&column);
                     // SQLite keeps `DEFAULT 9e999` in the schema it reads this table from, and C++
                     // spells the value, so the default is generated; it is the DDL sqlite_orm
                     // writes it back as that SQLite refuses. Checked against sqlite3 3.51.0 and the
@@ -776,7 +783,7 @@ namespace sqlite2orm {
                             "generated key a rowid alias, which the key written here is not: SQLite aliases "
                             "the rowid onto a column when the key is over a single term of declared type "
                             "INTEGER, and this key is written with more terms than one. " +
-                            keyMemberLeftOutByInsertText(columnName, true));
+                            keyMemberLeftOutByInsertText(columnName, KeyMemberLeftOutReason::integralMember, true));
                     }
                     break;
                 }
@@ -788,6 +795,7 @@ namespace sqlite2orm {
                 for (const ColumnDef& column: createTable.columns) {
                     if (normalizeSqlIdentifier(column.name) == spelledNormalizedNames.front()) {
                         soleGeneratedKeyColumn = &column;
+                        soleGeneratedKeyOnColumn = false;
                         break;
                     }
                 }
@@ -911,6 +919,13 @@ namespace sqlite2orm {
         if (generatedPrimaryKeyCount == 1 && soleGeneratedKeyColumn) {
             if (auto keyWarning = integralKeyMemberWarning(createTable, *soleGeneratedKeyColumn)) {
                 warnings.push_back(std::move(*keyWarning));
+            } else if (std::find(columnsWithGeneratedDefault.begin(),
+                                 columnsWithGeneratedDefault.end(),
+                                 soleGeneratedKeyColumn) != columnsWithGeneratedDefault.end()) {
+                if (auto defaultWarning =
+                        defaultKeyMemberWarning(createTable, *soleGeneratedKeyColumn, soleGeneratedKeyOnColumn)) {
+                    warnings.push_back(std::move(*defaultWarning));
+                }
             }
         }
         warnings.insert(warnings.end(),

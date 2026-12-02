@@ -119,6 +119,28 @@ namespace sqlite2orm {
                                              KeyMemberLeftOutReason reason,
                                              bool aliasInCreatedDatabase) {
         const std::string column(columnName);
+        if (reason == KeyMemberLeftOutReason::tableKeyNullStored ||
+            reason == KeyMemberLeftOutReason::tableKeyNullRefused) {
+            std::string text = "sqlite_orm takes the column of a table-level primary_key() over one column of a rowid "
+                               "table for one SQLite fills in itself whatever the type of its member, so `insert()` "
+                               "leaves the member of '" +
+                               column +
+                               "' out of the row it writes, and compiles, where a column-level primary_key() over the "
+                               "same member does not: ";
+            if (reason == KeyMemberLeftOutReason::tableKeyNullStored) {
+                text += "in the database the header was generated from and in one created from the generated code "
+                        "alike, that INSERT stores NULL rather than the member's value, and SQLite takes every such "
+                        "row, as a key that is no rowid alias holds NULL as often as it is given. ";
+            } else {
+                text += "in the database the header was generated from and in one created from the generated code "
+                        "alike, that INSERT is refused from the first row on (\"NOT NULL constraint failed\"): "
+                        "SQLite enforces NOT NULL on the key where it is declared or implied by STRICT, and "
+                        "sqlite_orm declares it NOT NULL for the member, which is no optional, in the table it "
+                        "creates. ";
+            }
+            text += "`replace()` and `insert(into<T>(), columns(...), values(...))` write the member's value as given";
+            return text;
+        }
         std::string text = "sqlite_orm takes the column of a key over one column with ";
         if (reason == KeyMemberLeftOutReason::integralMember) {
             text += "an integral member for the rowid alias, so `insert()` leaves the member of '" + column +
@@ -226,6 +248,24 @@ namespace sqlite2orm {
                               "member is " +
                               cppType + ". " + keyMemberLeftOutByInsertText(columnName, reason, false);
         return sourceSpanWarning(std::move(message), *column.defaultValue);
+    }
+
+    std::optional<CodegenWarning> tableKeyMemberWarning(const CreateTableNode& createTable, const ColumnDef& column) {
+        if (createTable.withoutRowid || column.defaultValue) {
+            return std::nullopt;
+        }
+        const std::string cppType = sqliteColumnTypeToCpp(createTable, column);
+        if (cppType == "int64_t" || cppType == "bool") {
+            return std::nullopt;
+        }
+        const KeyMemberLeftOutReason reason = columnMemberIsNullable(createTable, column)
+                                                  ? KeyMemberLeftOutReason::tableKeyNullStored
+                                                  : KeyMemberLeftOutReason::tableKeyNullRefused;
+        const std::string columnName = stripIdentifierQuotes(column.name);
+        std::string message = "column '" + columnName +
+                              "' is the only column of the generated table-level key. The generated member is " +
+                              cppType + ". " + keyMemberLeftOutByInsertText(columnName, reason, false);
+        return sourceSpanWarning(std::move(message), column.nameSpan);
     }
 
     std::string sqliteColumnTypeToCpp(const CreateTableNode& createTable, const ColumnDef& column) {

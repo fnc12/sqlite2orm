@@ -926,6 +926,10 @@ namespace sqlite2orm {
                         defaultKeyMemberWarning(createTable, *soleGeneratedKeyColumn, soleGeneratedKeyOnColumn)) {
                     warnings.push_back(std::move(*defaultWarning));
                 }
+            } else if (!soleGeneratedKeyOnColumn) {
+                if (auto tableKeyWarning = tableKeyMemberWarning(createTable, *soleGeneratedKeyColumn)) {
+                    warnings.push_back(std::move(*tableKeyWarning));
+                }
             }
         }
         warnings.insert(warnings.end(),

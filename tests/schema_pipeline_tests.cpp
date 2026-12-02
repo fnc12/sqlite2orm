@@ -3936,6 +3936,94 @@ TEST_CASE("generateSqliteSchemaHeader: a single-column key with a DEFAULT gets t
             "wr_tbl_default: insert taken refused, keys 'x' 'r' 'v'\n");
 }
 
+// A DEFAULT NULL is left out by `insert()` the same way, and what SQLite makes of the NULL it fills
+// in is up to whether it enforces NOT NULL on the key. A rowid table takes NULL in a key that is no
+// alias, as often as it is given; a WITHOUT ROWID table, a declared NOT NULL and STRICT refuse the
+// first row already. The generated code drops STRICT but keeps that key's member no optional, which
+// sqlite_orm declares NOT NULL, so a database built from it refuses the same rows. The report is
+// pinned in tests/codegen_tests_create_table.cpp. Measured against sqlite3 3.51.0 and the pinned
+// sqlite_orm.
+TEST_CASE("generateSqliteSchemaHeader: a single-column key with a DEFAULT NULL gets NULL or a NOT NULL refusal "
+          "from insert()") {
+    const std::vector<std::pair<std::string, std::string>> structs = {{"null_default", "NullDefault"},
+                                                                      {"wr_null_default", "WrNullDefault"},
+                                                                      {"not_null_default", "NotNullDefault"},
+                                                                      {"strict_null_default", "StrictNullDefault"}};
+    TempDbFile source{makeTempDbPath()};
+    execSql(source.path,
+            "CREATE TABLE null_default (a TEXT PRIMARY KEY DEFAULT NULL, b INTEGER);"
+            "CREATE TABLE wr_null_default (a TEXT DEFAULT NULL, b INTEGER, PRIMARY KEY(a)) WITHOUT ROWID;"
+            "CREATE TABLE not_null_default (a TEXT NOT NULL PRIMARY KEY DEFAULT NULL, b INTEGER);"
+            "CREATE TABLE strict_null_default (a TEXT PRIMARY KEY DEFAULT NULL, b INTEGER) STRICT;");
+
+    SqliteSchemaReader reader(source.path.string());
+    const ProcessSqliteSchemaResult schema = processSqliteSchema(reader);
+    const CodeGenResult header = generateSqliteSchemaHeader(schema);
+    REQUIRE(header.errors.empty());
+
+    std::string probe = R"probe(    {
+        const auto keys = [&argv](const std::string& table) {
+            sqlite3* db = nullptr;
+            sqlite3_open(argv[1], &db);
+            sqlite3_stmt* statement = nullptr;
+            sqlite3_prepare_v2(db, ("SELECT quote(a) FROM " + table + " ORDER BY b").c_str(), -1, &statement, nullptr);
+            std::string text;
+            while (sqlite3_step(statement) == SQLITE_ROW) {
+                text += std::string(" ") + reinterpret_cast<const char*>(sqlite3_column_text(statement, 0));
+            }
+            sqlite3_finalize(statement);
+            sqlite3_close(db);
+            return text;
+        };
+        const auto writeRows = [&storage, &keys](auto row, const std::string& table) {
+            using Row = decltype(row);
+            std::string inserts;
+            for (const auto& [key, b]: {std::pair<std::string, int64_t>{"k", 70}, {"m", 71}}) {
+                row.a = key;
+                row.b = b;
+                try {
+                    storage.insert(row);
+                    inserts += " taken";
+                } catch (const std::exception&) {
+                    inserts += " refused";
+                }
+            }
+            row.a = "r";
+            row.b = 80;
+            storage.replace(row);
+            storage.insert(sqlite_orm::into<Row>(),
+                           sqlite_orm::columns(&Row::a, &Row::b),
+                           sqlite_orm::values(std::make_tuple("v", 90)));
+            std::cout << table << ": insert" << inserts << ", keys" << keys(table) << "\n";
+        };
+)probe";
+    for (const auto& [table, structName]: structs) {
+        probe += "        writeRows(" + structName + "{}, \"" + table + "\");\n";
+    }
+    probe += "    }\n";
+
+    REQUIRE(syncSchemaProbeOutput(header.code, source.path, probe) ==
+            "not_null_default=already_in_sync\n"
+            "null_default=already_in_sync\n"
+            "strict_null_default=already_in_sync\n"
+            "wr_null_default=already_in_sync\n"
+            "null_default: insert taken taken, keys NULL NULL 'r' 'v'\n"
+            "wr_null_default: insert refused refused, keys 'r' 'v'\n"
+            "not_null_default: insert refused refused, keys 'r' 'v'\n"
+            "strict_null_default: insert refused refused, keys 'r' 'v'\n");
+
+    TempDbFile built{makeTempDbPath()};
+    REQUIRE(syncSchemaProbeOutput(header.code, built.path, probe) ==
+            "not_null_default=new_table_created\n"
+            "null_default=new_table_created\n"
+            "strict_null_default=new_table_created\n"
+            "wr_null_default=new_table_created\n"
+            "null_default: insert taken taken, keys NULL NULL 'r' 'v'\n"
+            "wr_null_default: insert refused refused, keys 'r' 'v'\n"
+            "not_null_default: insert refused refused, keys 'r' 'v'\n"
+            "strict_null_default: insert refused refused, keys 'r' 'v'\n");
+}
+
 // The shape naming a repeated column once cannot carry over, and what it costs on a live database
 // with rows in it. SQLite ranks a key column of a rowid table by the term its name is first spelled
 // at and leaves the rank a repeat sits at unused, so a repeat standing before a column the key has

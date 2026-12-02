@@ -294,6 +294,14 @@ namespace sqlite2orm {
             if (ownVisibleMentions.empty()) {
                 return true;
             }
+            // The same goes for one source the code does not name while it names others: over
+            // `SELECT uid FROM t, u` the code names `U` alone, the cross join takes `U` back out
+            // of the tables sqlite_orm collected, and `t` is left with no FROM — `SQL logic error`.
+            for (const auto& type: sources.implicitTypes) {
+                if (ownVisibleMentions.find(type) == ownVisibleMentions.end()) {
+                    return true;
+                }
+            }
             for (const auto& type: mentioned) {
                 if (sources.covered.find(type) == sources.covered.end()) {
                     return true;

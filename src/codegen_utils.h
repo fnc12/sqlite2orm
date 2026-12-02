@@ -236,16 +236,32 @@ namespace sqlite2orm {
      */
     bool columnAloneInTableKeyIsRowidAlias(const CreateTableNode& createTable, const ColumnDef& column);
 
+    /** Why sqlite_orm's `insert()` leaves the member of a key column out: see `keyMemberLeftOutByInsertText`. */
+    enum class KeyMemberLeftOutReason {
+        integralMember,
+        defaultValue,
+        /** A DEFAULT NULL both databases store, as a key of a rowid table that is no alias takes NULL. */
+        nullDefaultStored,
+        /** A DEFAULT NULL both databases refuse: the key is NOT NULL there, and its member no optional. */
+        nullDefaultRefused,
+    };
+
     /**
      *  What `insert()` does to the member of the column a generated key is over alone, for a
-     *  warning that names it. sqlite_orm takes the column of a key over one column with an integral
-     *  member for the rowid alias, by the C++ type alone, and leaves the member out of the INSERT:
-     *  where the column is no alias the row gets NULL, the DEFAULT or a NOT NULL refusal instead of
-     *  the value, and where `aliasInCreatedDatabase` the database built from the generated code
-     *  gets the next rowid. Checked against sqlite3 3.51.0 and the pinned sqlite_orm on a live
-     *  database, on both the database the header was generated from and one created from it.
+     *  warning that names it. sqlite_orm takes such a column for one SQLite fills in itself when
+     *  its member is integral (the rowid alias, by the C++ type alone) or when it has a DEFAULT,
+     *  and leaves the member out of the INSERT. For an integral member, where the column is no
+     *  alias the row gets NULL, the DEFAULT or a NOT NULL refusal instead of the value, and where
+     *  `aliasInCreatedDatabase` the database built from the generated code gets the next rowid.
+     *  For a DEFAULT both databases get the DEFAULT, and the second such row repeats the key; for a
+     *  DEFAULT NULL the row gets NULL, without a refusal, or is refused by NOT NULL, as the reason
+     *  tells. `aliasInCreatedDatabase` is read for an integral member only. Checked against sqlite3 3.51.0 and the pinned
+     *  sqlite_orm on a live database, on both the database the header was generated from and one
+     *  created from it.
      */
-    std::string keyMemberLeftOutByInsertText(std::string_view columnName, bool aliasInCreatedDatabase);
+    std::string keyMemberLeftOutByInsertText(std::string_view columnName,
+                                             KeyMemberLeftOutReason reason,
+                                             bool aliasInCreatedDatabase);
 
     /**
      *  The report for a PRIMARY KEY the generated table writes over `column` alone, when the
@@ -260,6 +276,19 @@ namespace sqlite2orm {
      *  sqlite_orm on a live database.
      */
     std::optional<CodegenWarning> integralKeyMemberWarning(const CreateTableNode& createTable, const ColumnDef& column);
+
+    /**
+     *  The report for a PRIMARY KEY the generated table writes over `column` alone, when the
+     *  generated column keeps the DEFAULT the source declares and its member is not integral —
+     *  an integral one is reported by `integralKeyMemberWarning`. sqlite_orm's `insert()` leaves
+     *  the member of such a column out (see `keyMemberLeftOutByInsertText`) in a rowid table
+     *  whichever way the key is written, and in a WITHOUT ROWID table only for a table-level key:
+     *  `keyGeneratedOnColumn` tells which the generated code writes. A DEFAULT NULL gets a reason of
+     *  its own, by whether SQLite enforces NOT NULL on the key in each database. The span covers
+     *  the DEFAULT. Checked against sqlite3 3.51.0 and the pinned sqlite_orm on a live database.
+     */
+    std::optional<CodegenWarning>
+    defaultKeyMemberWarning(const CreateTableNode& createTable, const ColumnDef& column, bool keyGeneratedOnColumn);
 
     struct SourceTableColumn;
     std::vector<SourceTableColumn> sourceTableColumnsFromCreateTable(const CreateTableNode& createTable);

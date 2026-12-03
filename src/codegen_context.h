@@ -99,7 +99,7 @@ namespace sqlite2orm {
 
     /** A user-defined / extension function referenced in a statement, turned into a func<>() call. */
     struct CustomFunctionUse {
-        std::string sqlName;  // original SQL name, e.g. "morton_encode"
+        std::string sqlName;  // SQL name, unquoted, e.g. "morton_encode"
         std::string structName;  // C++ struct name, e.g. "MortonEncode"
         std::vector<std::string> argTypes;  // best-effort C++ type per argument
         std::vector<std::string> argNames;  // parameter names (column name when known, else argN)

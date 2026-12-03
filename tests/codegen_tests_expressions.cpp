@@ -3189,6 +3189,61 @@ TEST_CASE("codegen: an argument under a dropped COLLATE keeps its name and type"
                                                         "auto rows = storage.select(func<Myfunc>(&Users::a));");
 }
 
+// SQLite looks a function up by the name a call stands for, not by how the call spells it: one
+// registered as `"my agg"` answers `SELECT "my agg"(id)` with `no such function: my agg`. So the
+// name a user-defined function is registered under comes without the quotes, whichever of the three
+// the call is written with, and with a quote doubled inside the name collapsed. It used to be the
+// name as written, quotes and all.
+TEST_CASE("codegen: a user-defined function written quoted is registered under its unquoted name") {
+    REQUIRE(generate("SELECT \"my agg\"(id) FROM users;") ==
+            "struct MyAgg {\n"
+            "    // TODO: implement this user-defined scalar function\n"
+            "    int operator()(int id) const { return {}; }\n"
+            "    static const char *name() { return \"my agg\"; }\n"
+            "};\n"
+            "\n"
+            "storage.create_scalar_function<MyAgg>();\n"
+            "\n"
+            "auto rows = storage.select(func<MyAgg>(&Users::id));");
+    REQUIRE(generate("SELECT [my agg](id) FROM users;") == "struct MyAgg {\n"
+                                                           "    // TODO: implement this user-defined scalar function\n"
+                                                           "    int operator()(int id) const { return {}; }\n"
+                                                           "    static const char *name() { return \"my agg\"; }\n"
+                                                           "};\n"
+                                                           "\n"
+                                                           "storage.create_scalar_function<MyAgg>();\n"
+                                                           "\n"
+                                                           "auto rows = storage.select(func<MyAgg>(&Users::id));");
+    REQUIRE(generate("SELECT `my agg`(id) FROM users;") == "struct MyAgg {\n"
+                                                           "    // TODO: implement this user-defined scalar function\n"
+                                                           "    int operator()(int id) const { return {}; }\n"
+                                                           "    static const char *name() { return \"my agg\"; }\n"
+                                                           "};\n"
+                                                           "\n"
+                                                           "storage.create_scalar_function<MyAgg>();\n"
+                                                           "\n"
+                                                           "auto rows = storage.select(func<MyAgg>(&Users::id));");
+    REQUIRE(generate("SELECT \"my\"\"agg\"(id) FROM users;") ==
+            "struct MyAgg {\n"
+            "    // TODO: implement this user-defined scalar function\n"
+            "    int operator()(int id) const { return {}; }\n"
+            "    static const char *name() { return \"my\\\"agg\"; }\n"
+            "};\n"
+            "\n"
+            "storage.create_scalar_function<MyAgg>();\n"
+            "\n"
+            "auto rows = storage.select(func<MyAgg>(&Users::id));");
+    REQUIRE(generate("SELECT `my``agg`(id) FROM users;") == "struct MyAgg {\n"
+                                                            "    // TODO: implement this user-defined scalar function\n"
+                                                            "    int operator()(int id) const { return {}; }\n"
+                                                            "    static const char *name() { return \"my`agg\"; }\n"
+                                                            "};\n"
+                                                            "\n"
+                                                            "storage.create_scalar_function<MyAgg>();\n"
+                                                            "\n"
+                                                            "auto rows = storage.select(func<MyAgg>(&Users::id));");
+}
+
 // SQLite's parser folds a minus into the literal it stands over through parentheses but not through
 // a COLLATE: it refuses `-(0x8000000000000000)` with `hex literal too big` and answers
 // `-(0x8000000000000000 COLLATE BINARY)` with 9.22337203685478e+18, which is what `0 - x` is.

@@ -97,11 +97,7 @@ TEST_CASE("parser: error on an index hint where SQLite reads none") {
     requireRefusedAt("SELECT a FROM t NOT INDEXED x", "unexpected token after statement: x", {1, 29});
     requireRefusedAt("SELECT a FROM t INDEXED BY i NOT INDEXED", "unexpected token after statement: NOT", {1, 30});
     requireRefusedAt("SELECT a FROM t NOT INDEXED INDEXED BY i", "unexpected token after statement: INDEXED", {1, 29});
-    // A subquery in FROM takes any keyword after it for its alias, NOT included, so the statement
-    // is refused one token later than sqlite3 refuses it; it is refused all the same.
-    requireRefusedAt("SELECT a FROM (SELECT a FROM t) NOT INDEXED",
-                     "unexpected token after statement: INDEXED",
-                     {1, 37});
+    requireRefusedAt("SELECT a FROM (SELECT a FROM t) NOT INDEXED", "unexpected token after statement: NOT", {1, 33});
     requireRefusedAt("SELECT * FROM json_each('[1]') NOT INDEXED", "unexpected token after statement: NOT", {1, 32});
     requireRefusedAt("INSERT INTO t NOT INDEXED VALUES (1)", "unexpected token: NOT", {1, 15});
 }

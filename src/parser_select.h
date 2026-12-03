@@ -79,6 +79,9 @@ namespace sqlite2orm {
         bool isColumnNameTokenAt(size_t offset) const {
             return this->tokenStream.isColumnNameTokenAt(offset);
         }
+        bool isImplicitAliasToken() const {
+            return this->tokenStream.isImplicitAliasToken();
+        }
     };
 
 }  // namespace sqlite2orm

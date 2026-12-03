@@ -378,7 +378,7 @@ namespace sqlite2orm {
                 aliasSpan = SourceSpan{current().location, alias};
                 advanceToken();
             }
-        } else if (!atEnd() && check(TokenType::identifier)) {
+        } else if (isImplicitAliasToken()) {
             alias = std::string(current().value);
             aliasSpan = SourceSpan{current().location, alias};
             advanceToken();
@@ -403,7 +403,7 @@ namespace sqlite2orm {
                     item.alias = std::string(current().value);
                     advanceToken();
                 }
-            } else if (isColumnNameToken()) {
+            } else if (isImplicitAliasToken()) {
                 item.alias = std::string(current().value);
                 advanceToken();
             }
@@ -441,7 +441,7 @@ namespace sqlite2orm {
                 item.alias = std::string(current().value);
                 advanceToken();
             }
-        } else if (check(TokenType::identifier)) {
+        } else if (isImplicitAliasToken()) {
             item.alias = std::string(current().value);
             advanceToken();
         }

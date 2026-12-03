@@ -3481,15 +3481,70 @@ TEST_CASE("codegen: a compound SELECT widens a call every arm spells alike") {
     REQUIRE(
         generate("SELECT abs(a) UNION SELECT abs(a);") ==
         "auto rows = storage.select(union_(select(sqlite_orm::abs(&User::a)), select(sqlite_orm::abs(&User::a))));");
-    // Arms that differ — in an argument, in the expression around the call, in the FROM clause the
-    // arguments are read over — may come out as types with no common optional, and are left alone.
+    // `length` is declared `int` whatever it reads, so arms differing in its argument or in the FROM
+    // clause the argument is read over come out `int` alike and are widened together.
     REQUIRE(generate("SELECT length(a) UNION SELECT length(b);") ==
-            "auto rows = storage.select(union_(select(length(&User::a)), select(length(&User::b))));");
+            "auto rows = storage.select(union_(select(as_optional(length(&User::a))), "
+            "select(as_optional(length(&User::b)))));");
+    REQUIRE(generate("SELECT length(a) FROM users UNION SELECT length(a) FROM users u;") ==
+            "auto rows = storage.select(union_(select(as_optional(length(&Users::a))), "
+            "select(as_optional(length(alias_column<alias_a<Users>>(&Users::a))))));");
+    // Arms of different types — `int` beside the `double` of an operator — may have no common
+    // optional, and are left alone.
     REQUIRE(generate("SELECT length(a) UNION SELECT length(a) + 0;") ==
             "auto rows = storage.select(union_(select(length(&User::a)), select(length(&User::a) + 0)));");
-    REQUIRE(generate("SELECT length(a) FROM users UNION SELECT length(a) FROM users u;") ==
-            "auto rows = storage.select(union_(select(length(&Users::a)), "
-            "select(length(alias_column<alias_a<Users>>(&Users::a)))));");
+}
+
+// A built-in function is declared with the one type it is read back as — `upper` and `date` as
+// `std::string`, `round` as `double` — so the arms of a compound agree on the type whatever column
+// or table each reads, and on master a compound over different columns was left as written:
+// `SELECT upper(b) FROM t UNION ALL SELECT upper(c) FROM t` read a NULL `c` back as "" where
+// sqlite3 3.51 answers NULL (card 459). Each arm is typed over its own FROM, and the column is
+// widened in every arm, the ones that never answer NULL included, to keep their common type.
+TEST_CASE("codegen: a compound SELECT widens a call typed alike over different columns") {
+    REQUIRE(generateLastOfBatch("CREATE TABLE t(b TEXT, c TEXT); SELECT upper(b) FROM t "
+                                "UNION ALL SELECT upper(c) FROM t;")
+                .code == "auto rows = storage.select(union_all(select(as_optional(upper(&T::b))), "
+                         "select(as_optional(upper(&T::c)))));");
+    REQUIRE(generateLastOfBatch("CREATE TABLE t(b TEXT); CREATE TABLE u(b TEXT); SELECT upper(b) FROM t "
+                                "UNION ALL SELECT upper(b) FROM u;")
+                .code == "auto rows = storage.select(union_all(select(as_optional(upper(&T::b))), "
+                         "select(as_optional(upper(&U::b)))));");
+    REQUIRE(generateLastOfBatch("CREATE TABLE t(b TEXT, c TEXT); SELECT upper(b) FROM t "
+                                "UNION SELECT lower(c) FROM t;")
+                .code == "auto rows = storage.select(union_(select(as_optional(upper(&T::b))), "
+                         "select(as_optional(lower(&T::c)))));");
+    REQUIRE(generateLastOfBatch("CREATE TABLE t(b TEXT NOT NULL, c TEXT); SELECT upper(b) FROM t "
+                                "UNION ALL SELECT 'x' || c FROM t;")
+                .code == "auto rows = storage.select(union_all(select(as_optional(upper(&T::b))), "
+                         "select(as_optional(c(\"x\") || &T::c))));");
+    REQUIRE(generateLastOfBatch("CREATE TABLE t(a REAL, d REAL); SELECT round(a) FROM t "
+                                "UNION ALL SELECT round(d, 2) FROM t;")
+                .code == "auto rows = storage.select(union_all(select(as_optional(sqlite_orm::round(&T::a))), "
+                         "select(as_optional(sqlite_orm::round(&T::d, 2)))));");
+    // A call spelled with its result type is typed that type, whatever FROM it reads.
+    REQUIRE(generateLastOfBatch("CREATE TABLE t(b TEXT); CREATE TABLE u(b TEXT); SELECT nullif(b, 1) FROM t "
+                                "UNION ALL SELECT nullif(b, 1) FROM u;")
+                .code == "auto rows = storage.select(union_all(select(as_optional(nullif<std::string>(&T::b, 1))), "
+                         "select(as_optional(nullif<std::string>(&U::b, 1)))));");
+    // No arm answers a NULL, so there is nothing to widen.
+    REQUIRE(generate("SELECT upper('a') UNION ALL SELECT lower('b');") ==
+            "auto rows = storage.select(union_all(select(upper(\"a\")), select(lower(\"b\"))));");
+    // Arms of different types are left alone: widening them could only take away a common type
+    // they may have — `std::string` beside `int` has none either way, `std::string` beside the
+    // `std::optional<std::string>` of a column has one, and it holds the NULL already.
+    REQUIRE(generateLastOfBatch("CREATE TABLE t(b TEXT, c TEXT); SELECT upper(b) FROM t "
+                                "UNION ALL SELECT length(c) FROM t;")
+                .code == "auto rows = storage.select(union_all(select(upper(&T::b)), select(length(&T::c))));");
+    REQUIRE(generateLastOfBatch("CREATE TABLE t(b TEXT, c TEXT); SELECT upper(b) FROM t "
+                                "UNION ALL SELECT c FROM t;")
+                .code == "auto rows = storage.select(union_all(select(upper(&T::b)), select(&T::c)));");
+    // A call sqlite_orm types as an argument has no type of its own here: `coalesce(b, c)` over
+    // two TEXT columns carries the optional of their field, so it is left as a plain SELECT leaves it.
+    REQUIRE(generateLastOfBatch("CREATE TABLE t(b TEXT, c TEXT); CREATE TABLE u(b TEXT, c TEXT); "
+                                "SELECT coalesce(b, c) FROM t UNION ALL SELECT coalesce(b, c) FROM u;")
+                .code == "auto rows = storage.select(union_all(select(coalesce(&T::b, &T::c)), "
+                         "select(coalesce(&U::b, &U::c))));");
 }
 
 // Whether a call needs the widening turns on the type sqlite_orm reads its argument columns back

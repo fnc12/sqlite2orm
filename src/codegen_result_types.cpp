@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
+#include <memory>
 #include <string_view>
 #include <utility>
 
@@ -811,7 +812,8 @@ namespace sqlite2orm {
                 const SourceTableColumn* column = resolveColumn(generatedNode);
                 return column != nullptr && !column->nullable;
             }
-            if (generatedResultColumnCppType(generatedNode) || dynamic_cast<const CaseNode*>(&generatedNode)) {
+            if (generatedResultColumnCppType(generatedNode, resolveColumn) ||
+                dynamic_cast<const CaseNode*>(&generatedNode)) {
                 return true;
             }
             if (auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedNode)) {
@@ -1090,7 +1092,79 @@ namespace sqlite2orm {
         });
     }
 
-    std::optional<std::string> generatedResultColumnCppType(const AstNode& astNode) {
+    namespace {
+
+        /**
+         *  The type sqlite_orm declares a call of a built-in function with, for the functions whose
+         *  declaration names one type whatever the call is written with: `upper`, `substr` and
+         *  `date` are a `builtin_function_t<std::string, …>`, `length` and `instr` one of `int`,
+         *  `round`, `avg` and `total` one of `double`, the math functions one of the `double` their
+         *  result parameter defaults to. A call spelling its result type — `coalesce<std::string>`,
+         *  `json_extract<std::string>` — is typed exactly that. Nothing for a call sqlite_orm types
+         *  nullably already, as the type of an argument or a `std::unique_ptr`, and nothing for a
+         *  FILTER or an OVER, which wrap the call in a node of their own.
+         */
+        std::optional<std::string> generatedFunctionCallCppType(const FunctionCallNode& functionCall,
+                                                                const ReferencedColumnResolver& resolveColumn) {
+            if (functionCall.over || functionCall.filterWhere || functionCall.star) {
+                return std::nullopt;
+            }
+            if (std::string spelledType = functionCallSpelledResultType(functionCall, resolveColumn);
+                !spelledType.empty()) {
+                return spelledType;
+            }
+            if (generatedFunctionResultIsAlreadyNullable(functionCall, resolveColumn)) {
+                return std::nullopt;
+            }
+            const std::optional<SqliteOrmFunctionForm> form = resolveFunctionCallForm(functionCall, false);
+            if (!form ||
+                (form->kind != SqliteOrmFormKind::builtinScalar && form->kind != SqliteOrmFormKind::builtinAggregate)) {
+                return std::nullopt;
+            }
+            const std::string functionLower = toLowerAscii(functionCall.name);
+            if (isOneOfFunctions(functionLower,
+                                 {"char",           "concat",      "concat_ws",        "date",
+                                  "datetime",       "format",      "group_concat",     "hex",
+                                  "json",           "json_pretty", "json_group_array", "json_group_object",
+                                  "lower",          "ltrim",       "printf",           "quote",
+                                  "replace",        "rtrim",       "soundex",          "sqlite_source_id",
+                                  "sqlite_version", "strftime",    "string_agg",       "substr",
+                                  "substring",      "time",        "timediff",         "trim",
+                                  "typeof",         "unistr",      "unistr_quote",     "upper"})) {
+                return "std::string";
+            }
+            if (isOneOfFunctions(functionLower,
+                                 {"changes",
+                                  "count",
+                                  "instr",
+                                  "json_error_position",
+                                  "length",
+                                  "octet_length",
+                                  "random",
+                                  "total_changes",
+                                  "unicode"})) {
+                return "int";
+            }
+            if (isOneOfFunctions(functionLower, {"last_insert_rowid", "unixepoch"})) {
+                return "int64";
+            }
+            if (isOneOfFunctions(functionLower,
+                                 {"acos",    "acosh", "asin", "asinh",   "atan",  "atan2", "atanh",     "avg",   "ceil",
+                                  "ceiling", "cos",   "cosh", "degrees", "exp",   "floor", "julianday", "ln",    "log",
+                                  "log10",   "log2",  "mod",  "pi",      "pow",   "power", "radians",   "round", "sin",
+                                  "sinh",    "sqrt",  "tan",  "tanh",    "total", "trunc"})) {
+                return "double";
+            }
+            if (isOneOfFunctions(functionLower, {"randomblob", "unhex", "zeroblob"})) {
+                return "std::vector<char>";
+            }
+            return std::nullopt;
+        }
+
+    }  // namespace
+
+    std::optional<std::string> generatedResultColumnCppType(const AstNode& astNode,
+                                                            const ReferencedColumnResolver& resolveColumn) {
         // A COLLATE and a unary plus emit their operand and nothing else, so the type the row is
         // read back into is the one the operand under them comes out as.
         const AstNode& generatedNode = generatedOperandNode(astNode);
@@ -1168,6 +1242,9 @@ namespace sqlite2orm {
             // `cast_t<T, E>` is typed T, and T is what codegen writes into the CAST.
             return castTypeToCpp(castNode->typeName);
         }
+        if (auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedNode)) {
+            return generatedFunctionCallCppType(*functionCall, resolveColumn);
+        }
         return std::nullopt;
     }
 
@@ -1198,29 +1275,50 @@ namespace sqlite2orm {
                 }
             }
         }
+        // A column of an arm is read back over the FROM of that arm, and this stands in none of
+        // them: each arm answers for its own columns through a scope of its own. An arm with no
+        // FROM names no scope, and its references are read over the one this stands in.
+        std::vector<std::unique_ptr<SelectScopeColumns>> armScopes;
+        std::vector<ReferencedColumnResolver> armResolvers;
+        armScopes.reserve(arms.size());
+        armResolvers.reserve(arms.size());
+        for (const auto* arm: arms) {
+            if (arm->fromClause.empty()) {
+                armScopes.push_back(nullptr);
+                armResolvers.emplace_back([&context](const AstNode& argument) {
+                    return context.findReferencedColumn(argument);
+                });
+            } else {
+                armScopes.push_back(std::make_unique<SelectScopeColumns>(*arm, context));
+                armResolvers.push_back(armScopes.back()->resolver());
+            }
+        }
         std::vector<ResultColumnWidening> widenedColumns(columnCount);
         const SelectNode& leadingArm = *arms.front();
         for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
             const AstNode& leadingExpression = *leadingArm.columns.at(columnIndex).expression;
-            const std::optional<std::string> cppType = generatedResultColumnCppType(leadingExpression);
+            const std::optional<std::string> cppType =
+                generatedResultColumnCppType(leadingExpression, armResolvers.front());
             bool sameTypeEverywhere = true;
             bool everyArmNeedsIntegerCast = true;
             bool someArmNeedsWidening = false;
-            for (const auto* arm: arms) {
-                const AstNode& columnExpression = *arm->columns.at(columnIndex).expression;
-                // Where no type can be named here — a call, whose type the function and its
-                // arguments decide — an arm spelling the same expression over the same sources is
+            for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
+                const SelectNode& arm = *arms[armIndex];
+                const ReferencedColumnResolver& resolveColumn = armResolvers[armIndex];
+                const AstNode& columnExpression = *arm.columns.at(columnIndex).expression;
+                // Where no type can be named here — a call sqlite_orm types as one of its arguments,
+                // a column reference — an arm spelling the same expression over the same sources is
                 // generated as the same code, and so comes out as the same type whatever it is.
                 const bool sameType =
-                    cppType ? generatedResultColumnCppType(columnExpression) == cppType
-                            : arm->fromClause == leadingArm.fromClause && columnExpression == leadingExpression;
+                    cppType ? generatedResultColumnCppType(columnExpression, resolveColumn) == cppType
+                            : arm.fromClause == leadingArm.fromClause && columnExpression == leadingExpression;
                 if (!sameType) {
                     sameTypeEverywhere = false;
                     break;
                 }
                 everyArmNeedsIntegerCast = everyArmNeedsIntegerCast && selectResultNeedsIntegerCast(columnExpression);
-                someArmNeedsWidening =
-                    someArmNeedsWidening || (cppType && selectResultNeedsAsOptional(columnExpression, context));
+                someArmNeedsWidening = someArmNeedsWidening ||
+                                       (cppType && resultNeedsAsOptional(columnExpression, context, resolveColumn));
             }
             if (!sameTypeEverywhere) {
                 continue;
@@ -1229,13 +1327,16 @@ namespace sqlite2orm {
             // cast: the arms move to `int64_t` together and keep their common type.
             widenedColumns[columnIndex].integerCast = everyArmNeedsIntegerCast;
             if (cppType) {
+                // `upper(b) UNION ALL upper(c)` comes out `std::string` in both arms, and either
+                // arm reads a NULL back as the empty string, so both arms move to
+                // `std::optional<std::string>` together, whichever of them answers the NULL.
                 widenedColumns[columnIndex].asOptional = someArmNeedsWidening;
             } else {
-                // Whether a call needs the widening turns on the type sqlite_orm reads its argument
-                // columns back as — `coalesce(b, 1)` is spelled `coalesce<std::string>` over a TEXT
-                // `b` and needs it, where over an INTEGER `b` it carries the optional of the field
-                // and does not — and only the arm resolves the columns of its FROM. Every arm here
-                // is the same expression over the same FROM, so every arm answers alike.
+                // Whether a call sqlite_orm types as an argument needs the widening turns on the
+                // type its argument columns are read back as — `coalesce(b, c)` over INTEGER
+                // columns carries the optional of the field and does not — which the arm answers
+                // over its own FROM as a plain SELECT would. Every arm here is the same expression
+                // over the same FROM, so every arm answers alike.
                 widenedColumns[columnIndex].asOptionalAsPlainSelect = true;
             }
         }

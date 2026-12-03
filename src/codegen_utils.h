@@ -1052,11 +1052,14 @@ namespace sqlite2orm {
     bool selectResultNeedsAsOptional(const AstNode& astNode, const CodeGeneratorContext& context);
     /**
      *  The C++ type sqlite_orm reads a result column back through, spelled the way the generated
-     *  code spells it, for the expressions whose type the operator or the CAST alone settles;
+     *  code spells it, for the expressions whose type the operator, the CAST or the declaration of
+     *  a built-in function alone settles — `upper(b)` is `std::string`, `length(b)` `int` — and for
+     *  a call spelling its result type, which `resolveColumn` answers the argument columns of;
      *  nullopt for every other one, whose type the schema, the storage or the compiler decides.
      *  A column reference is one of those: it carries the type of the struct field it names.
      */
-    std::optional<std::string> generatedResultColumnCppType(const AstNode& astNode);
+    std::optional<std::string> generatedResultColumnCppType(const AstNode& astNode,
+                                                            const ReferencedColumnResolver& resolveColumn);
     /**
      *  How the result columns of a compound SELECT are widened — `cast<int64_t>(...)`,
      *  `as_optional(...)` — the single home of that rule. One entry per result column position,
@@ -1072,11 +1075,15 @@ namespace sqlite2orm {
      *
      *  A column is widened when some arm's expression needs it by the rule every result column
      *  follows (`selectResultNeedsAsOptional`) and every arm generates that column as the same C++
-     *  type, which is what keeps that common type defined. Where nothing here can name the type — a
-     *  column reference, a call, a literal — every arm spelling the same expression over the same
-     *  FROM clause is the same type by construction, whatever that type is, so
-     *  `length(a) UNION length(a)` is widened like a plain `length(a)` — by each arm, in the scope
-     *  of its own FROM (`ResultColumnWidening::asOptionalAsPlainSelect`). Any other arm leaves the
+     *  type, which is what keeps that common type defined. Both are answered for each arm over its
+     *  own FROM clause (`SelectScopeColumns`), since a call such as `coalesce(b, 1)` spells its
+     *  result type from the columns it reads: `upper(b) FROM t UNION ALL upper(c) FROM u` is
+     *  `std::string` in both arms and is widened in both. Where nothing here can name the type — a
+     *  column reference, a call sqlite_orm types as one of its arguments, a literal — every arm
+     *  spelling the same expression over the same FROM clause is the same type by construction,
+     *  whatever that type is, so `coalesce(a, b) UNION coalesce(a, b)` is widened like a plain
+     *  `coalesce(a, b)` — by each arm, in the scope of its own FROM
+     *  (`ResultColumnWidening::asOptionalAsPlainSelect`). Any other arm leaves the
      *  column as written, since widening one arm beside it is exactly what may have no common type.
      *  The `cast<int64_t>` a bitwise result column needs (`selectResultNeedsIntegerCast`) follows the
      *  same rule: it changes the C++ type of the arm, so it is placed only when every arm of the

@@ -584,15 +584,23 @@ namespace sqlite2orm {
             return Token{TokenType::identifier, text, location};
         }
         advance();  // opening '
-        while (!atEnd() && peek() != '\'') {
-            char c = peek();
-            if (!std::isxdigit(static_cast<unsigned char>(c))) {
-                throw TokenizeError("invalid hex digit in blob literal", location);
-            }
+        size_t digits = 0;
+        while (!atEnd() && std::isxdigit(static_cast<unsigned char>(peek()))) {
             advance();
+            ++digits;
         }
-        if (atEnd()) {
-            throw TokenizeError("unterminated blob literal", location);
+        // Like SQLite's CC_X case in tokenize.c, a blob literal is only an even run of hex digits
+        // closed by a quote. Anything else (`x'012'`, `x'0g'`, `x'01` with no closing quote) is
+        // one unrecognized token running up to and including the next quote, or to the end of
+        // the input, which is the text sqlite3 3.51.0 names in its own error.
+        if (atEnd() || peek() != '\'' || digits % 2 != 0) {
+            while (!atEnd() && peek() != '\'') {
+                advance();
+            }
+            if (!atEnd()) {
+                advance();  // closing '
+            }
+            throw unrecognizedToken(this->sql.substr(start, this->position - start), location);
         }
         advance();  // closing '
         return Token{TokenType::blobLiteral, this->sql.substr(start, this->position - start), location};

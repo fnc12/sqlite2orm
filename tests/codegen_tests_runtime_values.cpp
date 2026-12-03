@@ -430,6 +430,74 @@ namespace {
     }
 
     /**
+     *  Builds a program around generated select statements over `t(i INTEGER NOT NULL, bo
+     *  BOOLEAN)` holding the one row (7, NULL), compiles and links it against sqlite_orm, runs it
+     *  and returns the value each statement came back with, a NULL as `NULL`.
+     */
+    std::vector<std::string> integerBesideBooleanValues(const std::vector<std::string>& statements) {
+        std::ostringstream program;
+        program << "#include <sqlite_orm/sqlite_orm.h>\n"
+                   "#include <iostream>\n"
+                   "#include <optional>\n"
+                   "\n"
+                   "struct T {\n"
+                   "    int64_t i = 0;\n"
+                   "    std::optional<bool> bo;\n"
+                   "};\n"
+                   "\n"
+                   "template<class V>\n"
+                   "void printValue(const V& value) {\n"
+                   "    std::cout << value;\n"
+                   "}\n"
+                   "\n"
+                   "template<class V>\n"
+                   "void printValue(const std::optional<V>& value) {\n"
+                   "    value ? printValue(*value) : void(std::cout << \"NULL\");\n"
+                   "}\n"
+                   "\n"
+                   "int main() {\n"
+                   "    using namespace sqlite_orm;\n"
+                   "    auto storage = make_storage(\"\", make_table(\"t\", make_column(\"i\", &T::i), "
+                   "make_column(\"bo\", &T::bo)));\n"
+                   "    storage.sync_schema();\n"
+                   "    storage.insert(T{7, std::nullopt});\n";
+        for (const auto& statement: statements) {
+            program << "    {\n        " << statement
+                    << "\n        printValue(rows.at(0));\n        std::cout << '\\n';\n    }\n";
+        }
+        program << "    return 0;\n"
+                   "}\n";
+
+        const TempBuildDir dir;
+        const std::filesystem::path cpppath = dir.write("integer_bool.cpp", program.str());
+        const std::filesystem::path binpath = dir.file("integer_bool");
+        const std::filesystem::path outpath = dir.file("integer_bool.out");
+
+        std::ostringstream cmd;
+        cmd << TempBuildDir::compilerCommand();
+        cmd << ' ' << cpppath.string();
+        cmd << ' ' << TempBuildDir::sqlite3LinkFlags() << " -o " << binpath.string();
+        cmd << " && " << binpath.string() << " > " << outpath.string();
+        cmd << " 2>&1";
+
+        const int exitCode = TempBuildDir::run(cmd.str());
+        std::vector<std::string> values;
+        {
+            std::ifstream out(outpath);
+            for (std::string line; std::getline(out, line);) {
+                values.push_back(line);
+            }
+        }
+        if (exitCode != 0) {
+            WARN("building the generated selects failed (exit " << exitCode
+                                                                << "); ensure c++, sqlite_orm headers and "
+                                                                   "libsqlite3 are usable");
+        }
+        REQUIRE(exitCode == 0);
+        return values;
+    }
+
+    /**
      *  Builds the generated `make_storage` of a single CREATE TABLE, compiles and links it against
      *  sqlite_orm, runs `sync_schema()` and returns one line per probe value saying whether an
      *  insert of it was accepted, followed by the CHECK clause SQLite stored. The generated storage
@@ -2172,6 +2240,34 @@ TEST_CASE("runtime: a call whose arguments all carry a number reads that number 
             std::vector<std::string>{"1", "2.5", "1", "3", "NULL", "2", "NULL", "NULL", "NULL"});
     REQUIRE(selectedValues(statements, "std::optional<int64_t>", "7") ==
             std::vector<std::string>{"1", "2.5", "1", "3", "NULL", "2", "NULL", "7", "NULL"});
+}
+
+// An `std::optional<bool>` next to a plain number — a NOT NULL column or a constant — has a common
+// type with it, and that type is the `std::optional<bool>`: the number converts into it and
+// nothing converts back. Read through it, the 7 the row holds came back as 1. The call spells the
+// number instead. Over the row (7, NULL) sqlite3 3.51 answers 7 for every statement below.
+TEST_CASE("runtime: a number beside an optional bool is read back as that number") {
+    const std::string schema = "CREATE TABLE t(i INTEGER NOT NULL, bo BOOLEAN); ";
+    const std::vector<std::string> statements{
+        generateLastOfBatch(schema + "SELECT coalesce(i, bo) FROM t;").code,
+        generateLastOfBatch(schema + "SELECT coalesce(bo, i) FROM t;").code,
+        generateLastOfBatch(schema + "SELECT ifnull(bo, i) FROM t;").code,
+        generateLastOfBatch(schema + "SELECT nullif(i, bo) FROM t;").code,
+        generateLastOfBatch(schema + "SELECT coalesce(bo, 7) FROM t;").code,
+    };
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select(as_optional(coalesce<int64_t>(&T::i, &T::bo)));",
+                              "auto rows = storage.select(as_optional(coalesce<int64_t>(&T::bo, &T::i)));",
+                              "auto rows = storage.select(as_optional(ifnull<int64_t>(&T::bo, &T::i)));",
+                              "auto rows = storage.select(as_optional(nullif<int64_t>(&T::i, &T::bo)));",
+                              "auto rows = storage.select(as_optional(coalesce<int>(&T::bo, 7)));",
+                          });
+    REQUIRE(integerBesideBooleanValues(statements) == std::vector<std::string>{"7", "7", "7", "7", "7"});
+
+    // What the same calls read back without the spelling: the value is 1 and nothing says so.
+    REQUIRE(integerBesideBooleanValues({"auto rows = storage.select(coalesce(&T::i, &T::bo));",
+                                        "auto rows = storage.select(coalesce(&T::bo, 7));"}) ==
+            std::vector<std::string>{"1", "1"});
 }
 
 // `int64_t` and `double` carry nothing of each other, so a call holding both is read back as

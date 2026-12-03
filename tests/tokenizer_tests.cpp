@@ -341,6 +341,24 @@ TEST_CASE("tokenizer: blob literals") {
                                                    {TokenType::blobLiteral, "x'AB'"},
                                                    {TokenType::eof},
                                                });
+    SECTION("empty blob") {
+        REQUIRE(tokenize("x''") == std::vector<Token>{{TokenType::blobLiteral, "x''"}, {TokenType::eof}});
+    }
+    SECTION("upper-case prefix") {
+        REQUIRE(tokenize("X'0A'") == std::vector<Token>{{TokenType::blobLiteral, "X'0A'"}, {TokenType::eof}});
+    }
+    // Each of these is `unrecognized token: "…"` in the sqlite3 3.51.0 CLI, spanning the same text.
+    SECTION("odd number of hex digits is rejected") {
+        REQUIRE(tokenizeError("x'012'") == "unrecognized token 'x'012''");
+        REQUIRE(tokenizeError("SELECT X'A';") == "unrecognized token 'X'A''");
+    }
+    SECTION("non-hex character is rejected") {
+        REQUIRE(tokenizeError("x'0g'") == "unrecognized token 'x'0g''");
+        REQUIRE(tokenizeError("x'0g;") == "unrecognized token 'x'0g;'");
+    }
+    SECTION("unterminated blob is rejected") {
+        REQUIRE(tokenizeError("x'01;") == "unrecognized token 'x'01;'");
+    }
 }
 
 TEST_CASE("tokenizer: identifiers") {

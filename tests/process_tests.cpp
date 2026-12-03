@@ -803,9 +803,43 @@ TEST_CASE("processSql: VACUUM") {
     REQUIRE(processSql("VACUUM;") == expected);
 }
 
-TEST_CASE("processSql: DROP TABLE IF EXISTS") {
-    const ProcessSqlResult expected = expectedFromPipeline("DROP TABLE IF EXISTS t;");
-    REQUIRE(processSql("DROP TABLE IF EXISTS t;") == expected);
+TEST_CASE("processSql: DROP ... IF EXISTS") {
+    auto requireCode = [](std::string_view sql, std::string_view code) {
+        INFO(sql);
+        const ProcessSqlResult result = processSql(sql);
+        REQUIRE(result.parseResult.errors.empty());
+        REQUIRE(result.validationErrors.empty());
+        REQUIRE(result.codegen == CodeGenResult{std::string(code), {}, {}});
+    };
+    requireCode("DROP TABLE IF EXISTS t;", "storage.drop_table_if_exists(\"t\");");
+    requireCode("DROP INDEX IF EXISTS i;", "storage.drop_index_if_exists(\"i\");");
+    requireCode("DROP TRIGGER IF EXISTS g;", "storage.drop_trigger_if_exists(\"g\");");
+    const ProcessSqlResult view = processSql("DROP VIEW IF EXISTS v;");
+    REQUIRE(view.parseResult.errors.empty());
+    REQUIRE(view.validationErrors.empty());
+    REQUIRE(view.codegen ==
+            CodeGenResult{"/* DROP VIEW: not supported as storage.drop_* in sqlite_orm */",
+                          {},
+                          {CodegenWarning{"DROP VIEW is not supported as a sqlite_orm storage method; sqlite_orm "
+                                          "sync_schema() applies to mapped tables/indexes/triggers, not views",
+                                          SourceLocation{1, 1},
+                                          21}}});
+}
+
+// sqlite3 3.51.0: `near "NOT": syntax error` for every kind of DROP.
+TEST_CASE("processSql: DROP ... IF NOT EXISTS is a parse error") {
+    auto requireRefusedAt = [](std::string_view sql, SourceLocation location) {
+        INFO(sql);
+        const ProcessSqlResult result = processSql(sql);
+        REQUIRE(result.parseResult.errors == std::vector<ParseError>{ParseError{"unexpected token: NOT", location}});
+        REQUIRE(result.validationErrors.empty());
+        REQUIRE(result.codegen == CodeGenResult{});
+        REQUIRE(result.ok() == false);
+    };
+    requireRefusedAt("DROP TABLE IF NOT EXISTS t;", {1, 15});
+    requireRefusedAt("DROP INDEX IF NOT EXISTS i;", {1, 15});
+    requireRefusedAt("DROP TRIGGER IF NOT EXISTS g;", {1, 17});
+    requireRefusedAt("DROP VIEW IF NOT EXISTS v;", {1, 14});
 }
 
 TEST_CASE("process: STRICT table converts with a warning instead of failing validation") {

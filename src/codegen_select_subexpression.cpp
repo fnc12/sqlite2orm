@@ -248,14 +248,15 @@ namespace sqlite2orm {
             if (colIndex >= widenedResultColumns.size()) {
                 return expr;
             }
+            const AstNode& columnExpression = *selectNode.columns.at(colIndex).expression;
             const ResultColumnWidening& widening = widenedResultColumns[colIndex];
             std::string widened = expr;
             if (widening.integerCast) {
                 widened = "cast<int64_t>(" + widened + ")";
-                this->context.recordComment(
-                    sourceSpanComment(kCommentBitwiseResultCast, *selectNode.columns.at(colIndex).expression));
+                this->context.recordComment(sourceSpanComment(kCommentBitwiseResultCast, columnExpression));
             }
-            if (widening.asOptional) {
+            if (widening.asOptional ||
+                (widening.asOptionalAsPlainSelect && selectResultNeedsAsOptional(columnExpression, this->context))) {
                 widened = "as_optional(" + widened + ")";
             }
             return widened;

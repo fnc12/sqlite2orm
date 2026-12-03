@@ -1220,7 +1220,8 @@ namespace sqlite2orm {
                     break;
                 }
                 everyArmNeedsIntegerCast = everyArmNeedsIntegerCast && selectResultNeedsIntegerCast(columnExpression);
-                someArmNeedsWidening = someArmNeedsWidening || selectResultNeedsAsOptional(columnExpression, context);
+                someArmNeedsWidening =
+                    someArmNeedsWidening || (cppType && selectResultNeedsAsOptional(columnExpression, context));
             }
             if (!sameTypeEverywhere) {
                 continue;
@@ -1228,7 +1229,16 @@ namespace sqlite2orm {
             // Every arm is a bitwise operator here, so every arm comes out `int` and every arm is
             // cast: the arms move to `int64_t` together and keep their common type.
             widenedColumns[columnIndex].integerCast = everyArmNeedsIntegerCast;
-            widenedColumns[columnIndex].asOptional = someArmNeedsWidening;
+            if (cppType) {
+                widenedColumns[columnIndex].asOptional = someArmNeedsWidening;
+            } else {
+                // Whether a call needs the widening turns on the type sqlite_orm reads its argument
+                // columns back as — `coalesce(b, 1)` is spelled `coalesce<std::string>` over a TEXT
+                // `b` and needs it, where over an INTEGER `b` it carries the optional of the field
+                // and does not — and only the arm resolves the columns of its FROM. Every arm here
+                // is the same expression over the same FROM, so every arm answers alike.
+                widenedColumns[columnIndex].asOptionalAsPlainSelect = true;
+            }
             widensAnyColumn = widensAnyColumn || widenedColumns[columnIndex] != ResultColumnWidening{};
         }
         if (!widensAnyColumn) {

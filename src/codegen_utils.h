@@ -1073,7 +1073,8 @@ namespace sqlite2orm {
      *  type, which is what keeps that common type defined. Where nothing here can name the type — a
      *  column reference, a call, a literal — every arm spelling the same expression over the same
      *  FROM clause is the same type by construction, whatever that type is, so
-     *  `length(a) UNION length(a)` is widened like a plain `length(a)`. Any other arm leaves the
+     *  `length(a) UNION length(a)` is widened like a plain `length(a)` — by each arm, in the scope
+     *  of its own FROM (`ResultColumnWidening::asOptionalAsPlainSelect`). Any other arm leaves the
      *  column as written, since widening one arm beside it is exactly what may have no common type.
      *  The `cast<int64_t>` a bitwise result column needs (`selectResultNeedsIntegerCast`) follows the
      *  same rule: it changes the C++ type of the arm, so it is placed only when every arm of the

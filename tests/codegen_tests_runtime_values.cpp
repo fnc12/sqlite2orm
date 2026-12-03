@@ -3181,6 +3181,30 @@ TEST_CASE("runtime: a compound SELECT of calls spelled alike reads a NULL result
     REQUIRE(selectedValues(statements, "std::optional<int>", "7") == std::vector<std::string>{"1", "7", "1", "1"});
 }
 
+// A call spelled with its result type is typed that type, which holds no NULL, and on master a
+// compound of such calls was left without `as_optional`: `nullif(a, 1)` read a NULL row back as ""
+// (card 459). Expected first rows checked against sqlite3 3.51 over `user(a TEXT)` holding one
+// row, NULL first and 'hi' second.
+TEST_CASE("runtime: a compound SELECT of calls spelled with their result type reads a NULL back") {
+    const std::vector<std::string> statements{
+        generateLastOfBatch("CREATE TABLE user(a TEXT); SELECT nullif(a, 1) FROM user "
+                            "UNION ALL SELECT nullif(a, 1) FROM user;")
+            .code,
+        generateLastOfBatch("CREATE TABLE user(a TEXT); SELECT coalesce(a, 1) FROM user "
+                            "UNION ALL SELECT coalesce(a, 1) FROM user;")
+            .code,
+    };
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select(union_all(select(as_optional(nullif<std::string>("
+                              "&User::a, 1))), select(as_optional(nullif<std::string>(&User::a, 1)))));",
+                              "auto rows = storage.select(union_all(select(as_optional(coalesce<std::string>("
+                              "&User::a, 1))), select(as_optional(coalesce<std::string>(&User::a, 1)))));",
+                          });
+    REQUIRE(selectedValues(statements, "std::optional<std::string>", "std::nullopt") ==
+            std::vector<std::string>{"NULL", "1"});
+    REQUIRE(selectedValues(statements, "std::optional<std::string>", "\"hi\"") == std::vector<std::string>{"hi", "hi"});
+}
+
 // sqlite_orm takes every arm of a compound as an argument of the one call and has no nested form:
 // `union_(union_(a, b), c)` fails to compile over `highest_level`, a member only `select_t` has.
 // Three arms and more of one operator came out nested on master and did not build (card

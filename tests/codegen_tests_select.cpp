@@ -3492,6 +3492,28 @@ TEST_CASE("codegen: a compound SELECT widens a call every arm spells alike") {
             "select(length(alias_column<alias_a<Users>>(&Users::a)))));");
 }
 
+// Whether a call needs the widening turns on the type sqlite_orm reads its argument columns back
+// as, which only the arm resolves against its own FROM: on master the compound decided it outside
+// every arm, resolved no column, took `coalesce<std::string>(&T::b, 1)` for a call sqlite_orm
+// types nullably, and a `nullif(b, 1)` compound read a NULL row back as "" where sqlite3 3.51
+// answers NULL. Arms spelling the same call over the same FROM now each widen it the way a plain
+// SELECT of it is widened.
+TEST_CASE("codegen: a compound SELECT widens a call spelled with its result type") {
+    REQUIRE(generateLastOfBatch("CREATE TABLE t(b TEXT); SELECT coalesce(b, 1) FROM t "
+                                "UNION ALL SELECT coalesce(b, 1) FROM t;")
+                .code == "auto rows = storage.select(union_all(select(as_optional(coalesce<std::string>(&T::b, 1))), "
+                         "select(as_optional(coalesce<std::string>(&T::b, 1)))));");
+    REQUIRE(generateLastOfBatch("CREATE TABLE t(b TEXT); SELECT nullif(b, 1) FROM t "
+                                "UNION SELECT nullif(b, 1) FROM t;")
+                .code == "auto rows = storage.select(union_(select(as_optional(nullif<std::string>(&T::b, 1))), "
+                         "select(as_optional(nullif<std::string>(&T::b, 1)))));");
+    // A call over two columns of one type carries the optional of their field, as in a plain SELECT.
+    REQUIRE(generateLastOfBatch("CREATE TABLE t(b TEXT, c TEXT); SELECT coalesce(b, c) FROM t "
+                                "UNION ALL SELECT coalesce(b, c) FROM t;")
+                .code == "auto rows = storage.select(union_all(select(coalesce(&T::b, &T::c)), "
+                         "select(coalesce(&T::b, &T::c))));");
+}
+
 // sqlite_orm types the bitwise operators `int`, and a compound is read back through the
 // `std::common_type` of its arms, so a compound of bitwise arms read the int64 SQLite computes
 // through a 32-bit truncation: `SELECT a | 0 FROM users UNION SELECT a & -1 FROM users` over

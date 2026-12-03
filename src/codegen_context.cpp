@@ -160,6 +160,28 @@ namespace sqlite2orm {
         return sqlStringLiteralText(columnName);
     }
 
+    std::optional<std::string> CodeGeneratorContext::columnAsStringLiteral(std::string_view columnName) const {
+        if (this->constraintColumnsTableIsBeingGenerated()) {
+            return this->clauseColumnAsStringLiteral(columnName);
+        }
+        if (columnName.size() < 2 || columnName.front() != '"' || columnName.back() != '"') {
+            return std::nullopt;
+        }
+        const std::string aliasKey = toLowerAscii(stripColumnAliasQuotes(columnName));
+        if (this->activeSelectColumnAliases.count(aliasKey) || this->selectResultColumnAliases.count(aliasKey)) {
+            return std::nullopt;
+        }
+        if (this->scopeDeclaresColumn(this->columnNameScope(), columnName) != false) {
+            return std::nullopt;
+        }
+        for (const ColumnNameScope& enclosing: this->enclosingColumnNameScopes) {
+            if (this->scopeDeclaresColumn(enclosing, columnName) != false) {
+                return std::nullopt;
+            }
+        }
+        return sqlStringLiteralText(columnName);
+    }
+
     std::vector<std::string> CodeGeneratorContext::takeRefusedClauseColumns() {
         return std::exchange(this->refusedClauseColumns, {});
     }

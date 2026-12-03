@@ -1056,12 +1056,10 @@ namespace sqlite2orm {
         } else {
             return nullptr;
         }
+        // SQLite's grammar reads `IF EXISTS` here; `IF NOT EXISTS` is a syntax error near NOT.
         bool ifExists = false;
         if (check(TokenType::kwIf)) {
             advanceToken();
-            if (!match(TokenType::kwNot)) {
-                return nullptr;
-            }
             if (!match(TokenType::kwExists)) {
                 return nullptr;
             }

@@ -3782,3 +3782,50 @@ TEST_CASE("codegen: an index hint on a trigger body SELECT keeps its WHERE") {
                                    SourceLocation{1, 68},
                                    11}});
 }
+
+// SQLite reads a double-quoted name as a column, and as a string literal where nothing it resolves
+// names against declares one — its "double-quoted string" misfeature: sqlite3 3.51.0 answers 'abc'
+// for every statement below. The name used to be written a member no struct declares, `&T::abc`,
+// at exit 0 and with no warning. A FROM naming no table at all declares nothing, and neither does
+// a subquery's FROM, where the query around it does not declare the name either.
+TEST_CASE("codegen: SELECT - a double-quoted name no source declares is a string") {
+    REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); SELECT \"abc\" FROM t;").code ==
+            "auto rows = storage.select(\"abc\", from<T>());");
+    REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); SELECT v FROM t WHERE v = \"abc\";").code ==
+            "auto rows = storage.select(&T::v, where(c(&T::v) == \"abc\"));");
+    REQUIRE(generateLastOfBatch("SELECT \"abc\";").code == "auto rows = storage.select(\"abc\");");
+    REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); CREATE TABLE u (w TEXT); "
+                                "SELECT (SELECT \"zz\" FROM u) FROM t;")
+                .code == "auto rows = storage.select(select(\"zz\", from<U>()), from<T>());");
+}
+
+// What SQLite does resolve stays a column: a name the FROM declares, the one the query around a
+// subquery declares, the row id every table has, a result-column alias. A source whose columns the
+// batch does not say may declare the name, so a table it never declared leaves the name a column.
+TEST_CASE("codegen: SELECT - a double-quoted name SQLite resolves stays a column") {
+    REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); SELECT \"v\" FROM t;").code ==
+            "auto rows = storage.select(&T::v);");
+    REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); CREATE TABLE u (w TEXT); "
+                                "SELECT (SELECT \"v\" FROM u) FROM t;")
+                .code == "auto rows = storage.select(select(&T::v, from<U>()), from<T>());");
+    REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); SELECT \"rowid\" FROM t;").code ==
+            "auto rows = storage.select(&T::rowid);");
+    REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); SELECT v AS \"q\" FROM t ORDER BY \"q\";").code ==
+            "struct QAlias : sqlite_orm::alias_tag {\n"
+            "    static const std::string& get() {\n"
+            "        static const std::string res = \"q\";\n"
+            "        return res;\n"
+            "    }\n"
+            "};\n"
+            "auto rows = storage.select(as<QAlias>(&T::v), order_by(get<QAlias>()));");
+    REQUIRE(generateLastOfBatch("SELECT \"abc\" FROM nowhere;").code == "auto rows = storage.select(&Nowhere::abc);");
+}
+
+// Only the double quote carries the misfeature: sqlite3 3.51.0 refuses the same name in backticks
+// or in brackets ("no such column: abc"), so the spelling decides and not the lookup alone.
+TEST_CASE("codegen: SELECT - a backquoted or bracketed name no source declares stays a column") {
+    REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); SELECT `abc` FROM t;").code ==
+            "auto rows = storage.select(&T::abc);");
+    REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); SELECT [abc] FROM t;").code ==
+            "auto rows = storage.select(&T::abc);");
+}

@@ -20,11 +20,13 @@ namespace sqlite2orm {
                 return CodeGenResult{"get<" + aliasIt->second + ">()", {}};
             }
         }
-        // A double-quoted name a CHECK or a generated column of the table being generated
-        // writes, and that table declares no column of, is no column reference at all: SQLite
-        // reads it as a string literal and takes the statement. A qualified one it does not
-        // ("no such column: t.zz"), which is why this stands under the bare form alone.
-        if (const auto text = this->context.clauseColumnAsStringLiteral(columnRef->columnName)) {
+        // A double-quoted name nothing SQLite resolves it against declares — a CHECK or a
+        // generated column of the table being generated, the FROM of a query and of the queries
+        // around it, the table an UPDATE or a DELETE writes, the nothing a VALUES row sees — is
+        // no column reference at all: SQLite reads it as a string literal and takes the
+        // statement. A qualified one it does not ("no such column: t.zz"), which is why this
+        // stands under the bare form alone.
+        if (const auto text = this->context.columnAsStringLiteral(columnRef->columnName)) {
             return CodeGenResult{cppStringLiteral(*text), {}};
         }
         // A name the subquery's own FROM declares no column of and one of its result columns

@@ -729,6 +729,17 @@ namespace sqlite2orm {
          */
         std::optional<std::string> clauseColumnAsStringLiteral(std::string_view columnName) const;
 
+        /**
+         *  The same answer for a column naming no table anywhere a statement is generated: inside a
+         *  CREATE TABLE it is `clauseColumnAsStringLiteral`, and elsewhere a double-quoted name is
+         *  a string where nothing SQLite resolves it against declares it — no source of the FROM
+         *  of the query at hand nor of any query enclosing it, and no result-column alias. A
+         *  backquoted or bracketed name is a column in every case ("no such column: zz"), so the
+         *  spelling decides and not the lookup alone. A source whose columns the batch does not
+         *  say may declare the name, and leaves it a column.
+         */
+        std::optional<std::string> columnAsStringLiteral(std::string_view columnName) const;
+
         /** The names `clauseColumnMember` could write no member from, taken out and cleared. */
         std::vector<std::string> takeRefusedClauseColumns();
 

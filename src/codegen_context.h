@@ -698,6 +698,9 @@ namespace sqlite2orm {
 
         const SourceTableColumn* findSourceTableColumn(std::string_view tableName, std::string_view columnName) const;
 
+        /** Whether the batch declared a table or a view of this name, so that its columns are known. */
+        bool isSourceTableKnown(std::string_view tableName) const;
+
         /**
          *  The terms of the PRIMARY KEY of a known source table, a column once per term naming it —
          *  the parent key a foreign key stands for when it names no column of its parent. Empty for

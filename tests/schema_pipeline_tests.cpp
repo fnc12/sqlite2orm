@@ -1930,6 +1930,19 @@ TEST_CASE("processMultiSql: the snippet of a batch with an unmappable table comp
                     joinGeneratedCode(results));
 }
 
+// A key into a column its parent does not declare is left out of the snippet rather than written as
+// a member pointer the parent's struct has no member for (checked against sqlite3 3.51.0, which takes
+// the schema and reports `foreign key mismatch` only once the key is enforced).
+TEST_CASE("processMultiSql: the snippet of a key into a column the parent does not declare compiles") {
+    const auto results = processMultiSql("CREATE TABLE o (k INT PRIMARY KEY);\n"
+                                         "CREATE TABLE t (a INT, FOREIGN KEY(a) REFERENCES o(nope));\n"
+                                         "CREATE TABLE c (a INT REFERENCES o(nope), p INT REFERENCES c(nope));");
+    REQUIRE(results.size() == 3);
+    REQUIRE(results[1].codegen.warnings.size() == 1);
+    REQUIRE(results[2].codegen.warnings.size() == 2);
+    requireCompiles(compiledPrologue + joinGeneratedCode(results));
+}
+
 // A table constraint names its columns in whatever case and quoting the SQL was written with, while
 // the member each of them has to be written as is named after the column's declaration. SQLite reads
 // `ID`, `"Id"` and `[id]` as one and the same column and takes every statement below (checked against

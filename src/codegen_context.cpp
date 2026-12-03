@@ -99,6 +99,10 @@ namespace sqlite2orm {
         return nullptr;
     }
 
+    bool CodeGeneratorContext::isSourceTableKnown(std::string_view tableName) const {
+        return this->sourceTableColumnsByNormalizedName.contains(normalizeSqlIdentifier(tableName));
+    }
+
     std::optional<std::vector<const SourceTableColumn*>>
     CodeGeneratorContext::sourceTablePrimaryKey(std::string_view tableName) const {
         const auto tableIterator = this->sourceTableColumnsByNormalizedName.find(normalizeSqlIdentifier(tableName));

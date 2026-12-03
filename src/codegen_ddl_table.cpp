@@ -708,6 +708,19 @@ namespace sqlite2orm {
                     tellOnce("DESC" + where);
                 }
             };
+        // Nor is there a place for the conflict clause of a table-level key. `unique(...)` has no
+        // `on_conflict_*()` at all, and the one `primary_key(...)` has is the column-level spelling:
+        // it writes the clause before the column list (`PRIMARY KEY ON CONFLICT REPLACE("a")`),
+        // which SQLite refuses as `near "ON": syntax error`. The key is generated without it.
+        const auto warnAboutKeyConflict =
+            [](std::vector<std::string>& keyWarnings, ConflictClause conflict, std::string_view keyKind) {
+                if (conflict == ConflictClause::none) {
+                    return;
+                }
+                keyWarnings.push_back("ON CONFLICT " + std::string(conflictClauseSqlKeyword(conflict)) +
+                                      " of a table-level " + std::string(keyKind) +
+                                      " is not supported in sqlite_orm — ignored in codegen");
+            };
         for (const auto& tablePrimaryKey: createTable.primaryKeys) {
             std::vector<std::string> unresolvedColumns;
             std::vector<std::string> keySpellingWarnings;
@@ -750,6 +763,7 @@ namespace sqlite2orm {
                 // `PRIMARY KEY(a, a DESC)` does carry a DESC the generated key leaves behind.
                 warnAboutKeySpelling(keySpellingWarnings, keyColumn, "PRIMARY KEY");
             }
+            warnAboutKeyConflict(keySpellingWarnings, tablePrimaryKey.conflict, "PRIMARY KEY");
             std::string constraint = "primary_key(";
             for (size_t memberIndex = 0; memberIndex < keyMembers.size(); ++memberIndex) {
                 if (memberIndex > 0) {
@@ -865,6 +879,7 @@ namespace sqlite2orm {
                 }
                 warnAboutKeySpelling(keySpellingWarnings, keyColumn, "UNIQUE");
             }
+            warnAboutKeyConflict(keySpellingWarnings, tableUnique.conflict, "UNIQUE");
             constraint += ")";
             if (!unresolvedColumns.empty()) {
                 warnUnresolvedConstraintColumns(unresolvedColumns,

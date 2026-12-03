@@ -138,6 +138,23 @@ namespace sqlite2orm {
             valueColumnNames = this->columnListForcedByFieldTypes(insertNode, warnings);
         }
 
+        // A VALUES row sees no column at all: SQLite refuses a bare name there ("no such column:
+        // v"), and reads a double-quoted one as a string even where the table declares it —
+        // `VALUES ("v")` writes 'v'. A row is generated as an expression of a query whose FROM
+        // names nothing, which is what it is to SQLite.
+        struct ValuesRowScope {
+            CodeGeneratorContext& ctx;
+            std::optional<std::vector<std::string>> savedSourceTables;
+            std::optional<std::vector<ColumnSource>> savedColumnSources;
+            explicit ValuesRowScope(CodeGeneratorContext& context) :
+                ctx(context), savedSourceTables(std::exchange(context.selectSourceTables, std::vector<std::string>{})),
+                savedColumnSources(std::exchange(context.selectColumnSources, std::vector<ColumnSource>{})) {}
+            ~ValuesRowScope() {
+                ctx.selectSourceTables = std::move(savedSourceTables);
+                ctx.selectColumnSources = std::move(savedColumnSources);
+            }
+        };
+
         std::vector<DecisionPoint> dps;
         SpannedCode middle;
         if (insertNode.dataKind == InsertDataKind::defaultValues) {
@@ -161,6 +178,7 @@ namespace sqlite2orm {
                         this->context.markExpression(emptyField, *row[columnIndex]);
                         code += emptyField;
                     } else {
+                        const ValuesRowScope valuesRow{this->context};
                         auto cell = this->coordinator.generateNode(*row[columnIndex]);
                         dps.insert(dps.end(),
                                    std::make_move_iterator(cell.decisionPoints.begin()),
@@ -196,6 +214,7 @@ namespace sqlite2orm {
                     if (columnIndex > 0) {
                         vals += ", ";
                     }
+                    const ValuesRowScope valuesRow{this->context};
                     auto cell = this->coordinator.generateNode(*row[columnIndex]);
                     dps.insert(dps.end(),
                                std::make_move_iterator(cell.decisionPoints.begin()),

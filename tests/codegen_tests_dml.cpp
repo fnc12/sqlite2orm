@@ -1408,3 +1408,31 @@ TEST_CASE("codegen: UPDATE a table INDEXED BY an index keeps the SET and WHERE a
                                SourceLocation{1, 14},
                                19}});
 }
+
+// The table an UPDATE or a DELETE writes is what a name there resolves against, and a double-quoted
+// one it declares no column of is a string to SQLite: sqlite3 3.51.0 writes and compares 'abc'. A
+// VALUES row resolves against nothing at all, so there even the name of a column the table declares
+// is a string — `VALUES ("v")` stores 'v'. Each used to be written `&T::abc`, a member T lacks.
+TEST_CASE("codegen: UPDATE, DELETE and INSERT - a double-quoted name nothing declares is a string") {
+    REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); UPDATE t SET v = \"abc\";").code ==
+            "storage.update_all(set(c(&T::v) = \"abc\"));");
+    REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); UPDATE t SET v = \"abc\" WHERE \"v\" <> \"abc\";").code ==
+            "storage.update_all(set(c(&T::v) = \"abc\"), where(c(&T::v) != \"abc\"));");
+    REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); DELETE FROM t WHERE v = \"abc\";").code ==
+            "storage.remove_all<T>(where(c(&T::v) == \"abc\"));");
+    REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); INSERT INTO t (v) VALUES (\"abc\");").code ==
+            "storage.insert(into<T>(), columns(&T::v), values(std::make_tuple(\"abc\")));");
+    REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); INSERT INTO t VALUES (\"v\");").code ==
+            "storage.insert(into<T>(), columns(&T::v), values(std::make_tuple(\"v\")));");
+    REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); INSERT INTO t (v) SELECT \"abc\" FROM t;").code ==
+            "storage.insert(into<T>(), columns(&T::v), select(\"abc\", from<T>()));");
+}
+
+// sqlite3 3.51.0 refuses the backquoted and the bracketed spelling ("no such column: abc"): only the
+// double quote turns into a string.
+TEST_CASE("codegen: UPDATE - a backquoted or bracketed name the table does not declare stays a column") {
+    REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); UPDATE t SET v = `abc`;").code ==
+            "storage.update_all(set(c(&T::v) = &T::abc));");
+    REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); UPDATE t SET v = [abc];").code ==
+            "storage.update_all(set(c(&T::v) = &T::abc));");
+}

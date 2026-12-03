@@ -2272,6 +2272,26 @@ TEST_CASE("processMultiSql: a batch resting on a table with a double-quoted stri
                     joinGeneratedCode(results));
 }
 
+// Outside a table declaration a double-quoted name nothing declares is a string to SQLite too —
+// sqlite3 3.51.0 takes every statement below and reads or writes 'abc' (and 'v' for the VALUES row,
+// which sees no column at all). A literal alone would fix whatever text came out, so each one is
+// compiled as well: `&T::abc` was text no compiler took.
+TEST_CASE("processMultiSql: a double-quoted string outside a table declaration compiles") {
+    constexpr std::string_view table = "CREATE TABLE t (v TEXT);";
+    REQUIRE(requireStatementCompiles(table, "SELECT \"abc\" FROM t;") ==
+            "auto rows = storage.select(\"abc\", from<T>());");
+    REQUIRE(requireStatementCompiles(table, "SELECT v FROM t WHERE v = \"abc\";") ==
+            "auto rows = storage.select(&T::v, where(c(&T::v) == \"abc\"));");
+    REQUIRE(requireStatementCompiles(table, "UPDATE t SET v = \"abc\";") ==
+            "storage.update_all(set(c(&T::v) = \"abc\"));");
+    REQUIRE(requireStatementCompiles(table, "DELETE FROM t WHERE v = \"abc\";") ==
+            "storage.remove_all<T>(where(c(&T::v) == \"abc\"));");
+    REQUIRE(requireStatementCompiles(table, "INSERT INTO t VALUES (\"v\");") ==
+            "storage.insert(into<T>(), columns(&T::v), values(std::make_tuple(\"v\")));");
+    REQUIRE(requireStatementCompiles(table, "INSERT INTO t (v) SELECT \"abc\" FROM t;") ==
+            "storage.insert(into<T>(), columns(&T::v), select(\"abc\", from<T>()));");
+}
+
 // The same two spellings a column constraint can be written with: a CHECK that qualifies the column
 // with the table it is declared on, and a generated column over one. SQLite takes both.
 TEST_CASE("processMultiSql: a column constraint spelling its column otherwise compiles") {

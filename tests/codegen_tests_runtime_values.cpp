@@ -430,6 +430,88 @@ namespace {
     }
 
     /**
+     *  Builds a program around generated select statements over `t(b TEXT, c TEXT)` holding the
+     *  one row ('x', NULL) and `u(b TEXT)` holding the one row (NULL), compiles and links it
+     *  against sqlite_orm, runs it and returns the rows each statement came back with, comma
+     *  separated, a NULL as `NULL`.
+     */
+    std::vector<std::string> twoTableRowValues(const std::vector<std::string>& statements) {
+        std::ostringstream program;
+        program << "#include <sqlite_orm/sqlite_orm.h>\n"
+                   "#include <iostream>\n"
+                   "#include <optional>\n"
+                   "#include <string>\n"
+                   "\n"
+                   "struct T {\n"
+                   "    std::optional<std::string> b;\n"
+                   "    std::optional<std::string> c;\n"
+                   "};\n"
+                   "\n"
+                   "struct U {\n"
+                   "    std::optional<std::string> b;\n"
+                   "};\n"
+                   "\n"
+                   "template<class V>\n"
+                   "void printValue(const V& value) {\n"
+                   "    std::cout << value;\n"
+                   "}\n"
+                   "\n"
+                   "template<class V>\n"
+                   "void printValue(const std::optional<V>& value) {\n"
+                   "    value ? printValue(*value) : void(std::cout << \"NULL\");\n"
+                   "}\n"
+                   "\n"
+                   "int main() {\n"
+                   "    using namespace sqlite_orm;\n"
+                   "    auto storage = make_storage(\"\",\n"
+                   "        make_table(\"t\", make_column(\"b\", &T::b), make_column(\"c\", &T::c)),\n"
+                   "        make_table(\"u\", make_column(\"b\", &U::b)));\n"
+                   "    storage.sync_schema();\n"
+                   "    storage.insert(T{\"x\", std::nullopt});\n"
+                   "    storage.insert(U{std::nullopt});\n";
+        for (const auto& statement: statements) {
+            program << "    {\n        " << statement
+                    << "\n        const char* separator = \"\";\n"
+                       "        for(const auto& row: rows) {\n"
+                       "            std::cout << separator;\n"
+                       "            printValue(row);\n"
+                       "            separator = \",\";\n"
+                       "        }\n"
+                       "        std::cout << '\\n';\n    }\n";
+        }
+        program << "    return 0;\n"
+                   "}\n";
+
+        const TempBuildDir dir;
+        const std::filesystem::path cpppath = dir.write("two_tables.cpp", program.str());
+        const std::filesystem::path binpath = dir.file("two_tables");
+        const std::filesystem::path outpath = dir.file("two_tables.out");
+
+        std::ostringstream cmd;
+        cmd << TempBuildDir::compilerCommand();
+        cmd << ' ' << cpppath.string();
+        cmd << ' ' << TempBuildDir::sqlite3LinkFlags() << " -o " << binpath.string();
+        cmd << " && " << binpath.string() << " > " << outpath.string();
+        cmd << " 2>&1";
+
+        const int exitCode = TempBuildDir::run(cmd.str());
+        std::vector<std::string> rows;
+        {
+            std::ifstream out(outpath);
+            for (std::string line; std::getline(out, line);) {
+                rows.push_back(line);
+            }
+        }
+        if (exitCode != 0) {
+            WARN("building the generated selects failed (exit " << exitCode
+                                                                << "); ensure c++, sqlite_orm headers and "
+                                                                   "libsqlite3 are usable");
+        }
+        REQUIRE(exitCode == 0);
+        return rows;
+    }
+
+    /**
      *  Builds a program around generated select statements over `t(i INTEGER NOT NULL, bo
      *  BOOLEAN)` holding the one row (7, NULL), compiles and links it against sqlite_orm, runs it
      *  and returns the value each statement came back with, a NULL as `NULL`.
@@ -3179,6 +3261,56 @@ TEST_CASE("runtime: a compound SELECT of calls spelled alike reads a NULL result
     REQUIRE(selectedValues(statements, "std::optional<int>", "std::nullopt") ==
             std::vector<std::string>{"NULL", "NULL", "NULL", "NULL"});
     REQUIRE(selectedValues(statements, "std::optional<int>", "7") == std::vector<std::string>{"1", "7", "1", "1"});
+}
+
+// A call spelled with its result type is typed that type, which holds no NULL, and on master a
+// compound of such calls was left without `as_optional`: `nullif(a, 1)` read a NULL row back as ""
+// (card 459). Expected first rows checked against sqlite3 3.51 over `user(a TEXT)` holding one
+// row, NULL first and 'hi' second.
+TEST_CASE("runtime: a compound SELECT of calls spelled with their result type reads a NULL back") {
+    const std::vector<std::string> statements{
+        generateLastOfBatch("CREATE TABLE user(a TEXT); SELECT nullif(a, 1) FROM user "
+                            "UNION ALL SELECT nullif(a, 1) FROM user;")
+            .code,
+        generateLastOfBatch("CREATE TABLE user(a TEXT); SELECT coalesce(a, 1) FROM user "
+                            "UNION ALL SELECT coalesce(a, 1) FROM user;")
+            .code,
+    };
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select(union_all(select(as_optional(nullif<std::string>("
+                              "&User::a, 1))), select(as_optional(nullif<std::string>(&User::a, 1)))));",
+                              "auto rows = storage.select(union_all(select(as_optional(coalesce<std::string>("
+                              "&User::a, 1))), select(as_optional(coalesce<std::string>(&User::a, 1)))));",
+                          });
+    REQUIRE(selectedValues(statements, "std::optional<std::string>", "std::nullopt") ==
+            std::vector<std::string>{"NULL", "1"});
+    REQUIRE(selectedValues(statements, "std::optional<std::string>", "\"hi\"") == std::vector<std::string>{"hi", "hi"});
+}
+
+// A built-in function is read back as the one type it is declared with, so arms reading different
+// columns or tables agree on it, and on master such a compound was left without `as_optional`:
+// `upper(b) UNION ALL upper(c)` read the NULL `c` back as "" (card 459). Expected rows checked
+// against sqlite3 3.51 over `t(b TEXT, c TEXT)` holding ('x', NULL) and `u(b TEXT)` holding NULL.
+TEST_CASE("runtime: a compound SELECT of calls over different columns reads a NULL back") {
+    constexpr std::string_view schema = "CREATE TABLE t(b TEXT, c TEXT); CREATE TABLE u(b TEXT); ";
+    const std::vector<std::string> statements{
+        generateLastOfBatch(std::string(schema) + "SELECT upper(b) FROM t UNION ALL SELECT upper(c) FROM t;").code,
+        generateLastOfBatch(std::string(schema) + "SELECT upper(b) FROM t UNION ALL SELECT upper(b) FROM u;").code,
+        generateLastOfBatch(std::string(schema) + "SELECT upper(b) FROM t UNION ALL SELECT lower(c) FROM t;").code,
+        generateLastOfBatch(std::string(schema) + "SELECT nullif(b, 1) FROM t UNION ALL SELECT nullif(b, 1) FROM u;")
+            .code,
+    };
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select(union_all(select(as_optional(upper(&T::b))), "
+                              "select(as_optional(upper(&T::c)))));",
+                              "auto rows = storage.select(union_all(select(as_optional(upper(&T::b))), "
+                              "select(as_optional(upper(&U::b)))));",
+                              "auto rows = storage.select(union_all(select(as_optional(upper(&T::b))), "
+                              "select(as_optional(lower(&T::c)))));",
+                              "auto rows = storage.select(union_all(select(as_optional(nullif<std::string>("
+                              "&T::b, 1))), select(as_optional(nullif<std::string>(&U::b, 1)))));",
+                          });
+    REQUIRE(twoTableRowValues(statements) == std::vector<std::string>{"X,NULL", "X,NULL", "X,NULL", "x,NULL"});
 }
 
 // sqlite_orm takes every arm of a compound as an argument of the one call and has no nested form:

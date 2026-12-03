@@ -838,9 +838,9 @@ namespace sqlite2orm {
             accumulated.decisionPoints.insert(accumulated.decisionPoints.end(),
                                               std::make_move_iterator(nextArm.decisionPoints.begin()),
                                               std::make_move_iterator(nextArm.decisionPoints.end()));
-            accumulated.warnings.insert(accumulated.warnings.end(),
-                                        std::make_move_iterator(nextArm.warnings.begin()),
-                                        std::make_move_iterator(nextArm.warnings.end()));
+            // A result column warning says the same of every arm spelling the same expression, and
+            // is given once, at the first of them, as the ordinary SELECT gives it once per message.
+            appendUniqueWarnings(accumulated.warnings, nextArm.warnings);
             if (nextArm.code.empty()) {
                 return CodeGenResult{{}, std::move(accumulated.decisionPoints), std::move(accumulated.warnings)};
             }

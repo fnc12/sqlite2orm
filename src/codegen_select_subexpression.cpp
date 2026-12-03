@@ -244,18 +244,30 @@ namespace sqlite2orm {
         // A result column the caller reads back is widened here, the way the ordinary SELECT
         // widens its own: the compound this select is an arm of decided the widening for every arm
         // at once, so that the arms keep the one common type sqlite_orm reads them back through.
+        // The warnings the ordinary SELECT gives such a column are the arm's own to give, since
+        // they depend on nothing but the column and the sources this arm resolves it against.
         auto colExprAsResultColumn = [&](size_t colIndex, const std::string& expr) -> std::string {
             if (colIndex >= widenedResultColumns.size()) {
                 return expr;
+            }
+            const AstNode& columnExpression = *selectNode.columns.at(colIndex).expression;
+            if (auto warning = selectResultDoublePrecisionWarning(columnExpression)) {
+                appendUniqueWarnings(subWarnings, {std::move(*warning)});
+            }
+            if (auto warning = selectResultJsonExtractTypeWarning(columnExpression)) {
+                appendUniqueWarnings(subWarnings, {std::move(*warning)});
+            }
+            if (auto warning = selectResultCommonArgumentTypeWarning(columnExpression, this->context)) {
+                appendUniqueWarnings(subWarnings, {std::move(*warning)});
             }
             const ResultColumnWidening& widening = widenedResultColumns[colIndex];
             std::string widened = expr;
             if (widening.integerCast) {
                 widened = "cast<int64_t>(" + widened + ")";
-                this->context.recordComment(
-                    sourceSpanComment(kCommentBitwiseResultCast, *selectNode.columns.at(colIndex).expression));
+                this->context.recordComment(sourceSpanComment(kCommentBitwiseResultCast, columnExpression));
             }
-            if (widening.asOptional) {
+            if (widening.asOptional ||
+                (widening.asOptionalAsPlainSelect && selectResultNeedsAsOptional(columnExpression, this->context))) {
                 widened = "as_optional(" + widened + ")";
             }
             return widened;

@@ -2435,6 +2435,54 @@ TEST_CASE("codegen: CREATE TABLE - a table FOREIGN KEY naming both columns in an
     REQUIRE(result.warnings.empty());
 }
 
+// A key naming a column its parent does not declare is taken by sqlite3 3.51.0 — the CREATE TABLE
+// and, with PRAGMA foreign_keys=OFF, the INSERT too — and reported as `foreign key mismatch` once the
+// key is enforced. It used to come out as `references(&O::nope)`, a member `O` does not have, at exit
+// 0 and without a warning.
+TEST_CASE("codegen: CREATE TABLE - a FOREIGN KEY naming a column its parent does not declare") {
+    const std::string expected = "struct T {\n"
+                                 "    std::optional<int64_t> a;\n"
+                                 "};\n"
+                                 "\n"
+                                 "auto storage = make_storage(\"\",\n"
+                                 "    make_table(\"t\",\n"
+                                 "        make_column(\"a\", &T::a)));";
+
+    auto tableLevel = generateLastOfBatch("CREATE TABLE o (k INT PRIMARY KEY);"
+                                          "CREATE TABLE t (a INT, FOREIGN KEY(a) REFERENCES o(nope));");
+    REQUIRE(tableLevel.code == expected);
+    REQUIRE(tableLevel.warnings ==
+            std::vector<CodegenWarning>{{"table-level foreign key on column 'a' references o(nope), a column o does "
+                                         "not declare (SQLite reports a foreign key mismatch once the key is "
+                                         "enforced), so the generated table has no foreign_key()"}});
+
+    auto columnLevel = generateLastOfBatch("CREATE TABLE o (k INT PRIMARY KEY);"
+                                           "CREATE TABLE t (a INT REFERENCES o(\"nope\"));");
+    REQUIRE(columnLevel.code == expected);
+    REQUIRE(columnLevel.warnings ==
+            std::vector<CodegenWarning>{{"foreign key on column 'a' references o(nope), a column o does not declare "
+                                         "(SQLite reports a foreign key mismatch once the key is enforced), so the "
+                                         "generated table has no foreign_key()"}});
+}
+
+// The table being declared is a parent whose columns are known as well.
+TEST_CASE("codegen: CREATE TABLE - a FOREIGN KEY back into the table naming a column it does not declare") {
+    auto result = generateFull("CREATE TABLE t (a INTEGER PRIMARY KEY, p INTEGER REFERENCES t(nope))");
+    REQUIRE(result.code == "struct T {\n"
+                           "    std::optional<int64_t> a;\n"
+                           "    std::optional<int64_t> p;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_table(\"t\",\n"
+                           "        make_column(\"a\", &T::a, primary_key()),\n"
+                           "        make_column(\"p\", &T::p)));");
+    REQUIRE(result.warnings ==
+            std::vector<CodegenWarning>{{"foreign key on column 'p' references t(nope), a column t does not declare "
+                                         "(SQLite reports a foreign key mismatch once the key is enforced), so the "
+                                         "generated table has no foreign_key()"}});
+}
+
 TEST_CASE("codegen: CREATE TABLE - a table CHECK naming its column in another case") {
     auto result = generateFull("CREATE TABLE t (\"Id\" INTEGER, v TEXT, CHECK(ID > 0))");
     REQUIRE(result.code == "struct T {\n"

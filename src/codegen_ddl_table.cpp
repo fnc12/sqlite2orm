@@ -499,6 +499,25 @@ namespace sqlite2orm {
             }
             return toCppIdentifier(keyColumns->front()->sqlName);
         };
+        // A key naming a column its parent does not declare is stored by SQLite all the same — the
+        // parent key is resolved only once the key is enforced, and then every write to the child
+        // fails with `foreign key mismatch` (checked against sqlite3 3.51.0). The parent's struct
+        // has no member of that name for `references()` to take, so the key is left out. A parent
+        // whose columns the batch does not know may declare the column, and keeps the name written.
+        auto parentColumnMember = [this, &warnings](std::string_view keyDescription,
+                                                    std::string_view parentTable,
+                                                    std::string_view parentColumn) -> std::optional<std::string> {
+            if (this->context.isSourceTableKnown(parentTable) &&
+                !this->context.findSourceTableColumn(parentTable, parentColumn)) {
+                const std::string parentName = stripIdentifierQuotes(parentTable);
+                warnings.push_back(std::string(keyDescription) + " references " + parentName + "(" +
+                                   stripIdentifierQuotes(parentColumn) + "), a column " + parentName +
+                                   " does not declare (SQLite reports a foreign key mismatch once the key is "
+                                   "enforced), so the generated table has no foreign_key()");
+                return std::nullopt;
+            }
+            return this->context.sourceColumnMember(parentTable, parentColumn);
+        };
         for (const auto& column: createTable.columns) {
             const auto cppName = toCppIdentifier(column.name);
             for (const auto& foreignKey: column.foreignKeys) {
@@ -525,7 +544,14 @@ namespace sqlite2orm {
                 const auto referencedStructName = toStructName(foreignKey.table);
                 std::string referencedColumnName;
                 if (!foreignKey.column.empty()) {
-                    referencedColumnName = this->context.sourceColumnMember(foreignKey.table, foreignKey.column);
+                    const auto parentMember =
+                        parentColumnMember("foreign key on column '" + stripIdentifierQuotes(column.name) + "'",
+                                           foreignKey.table,
+                                           foreignKey.column);
+                    if (!parentMember) {
+                        continue;
+                    }
+                    referencedColumnName = *parentMember;
                 } else if (const auto keyMember = implicitParentKeyMember("foreign key on column '" +
                                                                               stripIdentifierQuotes(column.name) + "'",
                                                                           foreignKey.table)) {
@@ -599,8 +625,14 @@ namespace sqlite2orm {
             const auto referencedStructName = toStructName(tableForeignKey.references.table);
             std::string referencedColumnName;
             if (!tableForeignKey.references.column.empty()) {
-                referencedColumnName = this->context.sourceColumnMember(tableForeignKey.references.table,
-                                                                        tableForeignKey.references.column);
+                const auto parentMember = parentColumnMember("table-level foreign key on column '" +
+                                                                 stripIdentifierQuotes(tableForeignKey.column) + "'",
+                                                             tableForeignKey.references.table,
+                                                             tableForeignKey.references.column);
+                if (!parentMember) {
+                    continue;
+                }
+                referencedColumnName = *parentMember;
             } else if (const auto keyMember = implicitParentKeyMember(
                            "table-level foreign key on column '" + stripIdentifierQuotes(tableForeignKey.column) + "'",
                            tableForeignKey.references.table)) {

@@ -66,6 +66,24 @@ TEST_CASE("parser: FROM table implicit alias") {
     REQUIRE(requireNode<SelectNode>(parseResult) == expected);
 }
 
+// SQLite 3.51.0 takes a keyword it falls back to an identifier for as an alias without AS, and
+// a string too; a join keyword or INDEXED there goes on to the join or the index hint.
+TEST_CASE("parser: FROM table implicit alias that is a keyword or a string") {
+    auto expectedAliased = [](std::string alias) {
+        SelectNode expected({});
+        expected.columns = {SelectColumn{makeSharedNode<ColumnRefNode>("id"), ""}};
+        expected.fromClause = {FromClauseItem{JoinKind::none,
+                                              FromTableClause{std::nullopt, std::string("users"), std::move(alias)},
+                                              nullptr,
+                                              {}}};
+        return expected;
+    };
+    REQUIRE(requireNode<SelectNode>(parse("SELECT id FROM users key")) == expectedAliased("key"));
+    REQUIRE(requireNode<SelectNode>(parse("SELECT id FROM users replace")) == expectedAliased("replace"));
+    REQUIRE(requireNode<SelectNode>(parse("SELECT id FROM users 'u'")) == expectedAliased("'u'"));
+    REQUIRE(requireNode<SelectNode>(parse("SELECT id FROM users left JOIN orders")).fromClause.size() == 2);
+}
+
 TEST_CASE("parser: FROM schema.table") {
     auto parseResult = parse("SELECT * FROM main.users");
     REQUIRE(parseResult);
@@ -303,6 +321,18 @@ TEST_CASE("parser: SELECT with implicit column alias") {
     expected.columns = {SelectColumn{makeSharedNode<ColumnRefNode>("name"), "user_name"}};
     expected.fromClause = fromOne("users");
     REQUIRE(requireNode<SelectNode>(parseResult) == expected);
+}
+
+TEST_CASE("parser: SELECT implicit column alias that is a keyword or a string") {
+    auto expectedAliased = [](std::string alias) {
+        SelectNode expected({});
+        expected.columns = {SelectColumn{makeSharedNode<ColumnRefNode>("name"), std::move(alias)}};
+        expected.fromClause = fromOne("users");
+        return expected;
+    };
+    REQUIRE(requireNode<SelectNode>(parse("SELECT name key FROM users")) == expectedAliased("key"));
+    REQUIRE(requireNode<SelectNode>(parse("SELECT name desc FROM users")) == expectedAliased("desc"));
+    REQUIRE(requireNode<SelectNode>(parse("SELECT name 'n' FROM users")) == expectedAliased("'n'"));
 }
 
 TEST_CASE("parser: SELECT function with implicit alias") {

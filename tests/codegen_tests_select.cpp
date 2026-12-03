@@ -849,6 +849,21 @@ TEST_CASE("codegen: MATCH against a column") {
     REQUIRE(result == "auto rows = storage.get_all<Docs>(where(match(&Docs::body, \"sqlite\")));");
 }
 
+// The function spelling names its field under the same `match_t`, where sqlite_orm's
+// `ast_iterator` does not look, so the FROM is written out as for the operator (card 488).
+TEST_CASE("codegen: function-spelled MATCH against a column writes out its FROM") {
+    auto result = generate("SELECT 1 FROM docs WHERE match(body, 'hello')");
+    REQUIRE(result == "auto rows = storage.select(1, from<Docs>(), where(match(&Docs::body, \"hello\")));");
+    REQUIRE(generate("SELECT iif(match(a, 'x'), 1, 2) FROM users;") ==
+            "auto rows = storage.select(iif(match(&Users::a, \"x\"), 1, 2), from<Users>());");
+    REQUIRE(generate("SELECT iif(match(u.a, 'x'), 1, 2) FROM users u;") ==
+            "auto rows = storage.select(iif(match(alias_column<alias_a<Users>>(&Users::a), \"x\"), 1, 2), "
+            "from<alias_a<Users>>());");
+    REQUIRE(generate("SELECT id FROM users WHERE EXISTS (SELECT iif(match(uid, 'x'), 1, 2) FROM orders);") ==
+            "auto rows = storage.select(&Users::id, from<Users>(), where(exists(select(iif(match(&Orders::uid, "
+            "\"x\"), 1, 2), from<Orders>()))));");
+}
+
 TEST_CASE("codegen: MATCH against the FTS5 table name uses the hidden any column") {
     auto result = generateFull("SELECT * FROM docs_search WHERE docs_search MATCH 'sqlite'");
     REQUIRE(result.code == "auto rows = storage.get_all<DocsSearch>(where(match(c<DocsSearch>()->*&fts5::hidden::any, "

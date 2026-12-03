@@ -2871,6 +2871,32 @@ TEST_CASE("runtime: a select naming its table inside a MATCH alone returns the r
     REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"1", "hello world", "1"});
 }
 
+// The function spelling of MATCH is generated as the same `match_t`, and its field went past the
+// mark the operator spelling puts on it: `SELECT 1 FROM docs WHERE match(body, 'hello') OR 1` went
+// out with no FROM and threw `SQL logic error` where sqlite3 answers both rows (card 488). The
+// last statement is the counter-check — the result column names the table where sqlite_orm can
+// see it. Each MATCH stands under an OR with a constant because sqlite3 itself refuses a bare
+// `match(body, 'hello')`: the function is `'hello' MATCH body`, which FTS5 cannot use. Expected
+// rows checked against sqlite3 3.51 over `docs(body)` as an FTS5 table holding 'hello world' and
+// 'bye'; on master the first two read back as `throws`.
+TEST_CASE("runtime: a select naming its table inside a function-spelled MATCH alone returns the rows SQLite returns") {
+    const std::vector<std::string> statements{
+        generate("SELECT 1 FROM docs WHERE match(body, 'hello') OR 1;"),
+        generate("SELECT 1 FROM docs WHERE 1 OR match(body, 'hello');"),
+        generate("SELECT body FROM docs WHERE match(body, 'hello') OR 1;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(1, from<Docs>(), where(or_(c(match(&Docs::body, \"hello\")), "
+                "c(internal::literal_holder<int>{1}))));",
+                "auto rows = storage.select(1, from<Docs>(), where(or_(c(internal::literal_holder<int>{1}), "
+                "c(match(&Docs::body, \"hello\")))));",
+                "auto rows = storage.select(&Docs::body, where(or_(c(match(&Docs::body, \"hello\")), "
+                "c(internal::literal_holder<int>{1}))));",
+            });
+    REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"1,1", "1,1", "hello world,bye"});
+}
+
 // The hidden column of an FTS5 table is named after the table, and over an aliased source SQLite
 // resolves `docs` to the column of that source: `SELECT 1 FROM docs d WHERE docs MATCH 'hello'`
 // answers a row. The column went out as `c<Docs>()->*&fts5::hidden::any`, serialized as

@@ -2,7 +2,9 @@
 #include "codegen_context.h"
 #include "codegen_forms.h"
 #include "codegen_utils.h"
+#include "match_field_scope.h"
 #include <sqlite2orm/codegen.h>
+#include <optional>
 #include <sqlite2orm/utils.h>
 #include <sqlite2orm/validator.h>
 
@@ -10,8 +12,9 @@ namespace sqlite2orm {
 
     CodeGenResult ExpressionCodeGenerator::generateFunctionCall(const FunctionCallNode* funcCall) {
         std::string funcName = toLowerAscii(funcCall->name);
-        if (const SqliteOrmFunctionForm* form = sqliteOrmFunctionForm(funcName);
-            form != nullptr && form->kind == SqliteOrmFormKind::matchFunction) {
+        const SqliteOrmFunctionForm* functionForm = sqliteOrmFunctionForm(funcName);
+        const bool matchFunction = functionForm != nullptr && functionForm->kind == SqliteOrmFormKind::matchFunction;
+        if (matchFunction) {
             ++this->context.generatedMatchCount;
         }
         std::vector<DecisionPoint> decisionPoints;
@@ -57,7 +60,14 @@ namespace sqlite2orm {
             SpannedCode argList;
             for (size_t argIndex = 0; argIndex < funcCall->arguments.size(); ++argIndex) {
                 const AstNode& argNode = *funcCall->arguments.at(argIndex);
+                // `match(body, 'x')` is the same `match_t` as `body MATCH 'x'`: its field is
+                // hidden from the FROM sqlite_orm infers just the same.
+                std::optional<MatchFieldScope> matchField;
+                if (matchFunction && argIndex == 0) {
+                    matchField.emplace(&this->context);
+                }
                 auto argResult = this->coordinator.generateNode(argNode);
+                matchField.reset();
                 decisionPoints.insert(decisionPoints.end(),
                                       std::make_move_iterator(argResult.decisionPoints.begin()),
                                       std::make_move_iterator(argResult.decisionPoints.end()));

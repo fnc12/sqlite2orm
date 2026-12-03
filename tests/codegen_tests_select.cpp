@@ -1438,6 +1438,32 @@ TEST_CASE("codegen: a result column over schema columns of two C++ types spells 
     REQUIRE(result.code == "auto rows = storage.select(coalesce(&T::i, &T::f));");
     REQUIRE(result.warnings.empty());
 
+    // An `std::optional<bool>` next to a plain number has a common type too, but it is the
+    // `std::optional<bool>`, which reads the number back as a `bool`. The call spells the number.
+    result = generateLastOfBatch("CREATE TABLE t(i INTEGER NOT NULL, f BOOLEAN); SELECT coalesce(i, f) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<int64_t>(&T::i, &T::f)));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch("CREATE TABLE t(f BOOLEAN); SELECT coalesce(f, 2.5) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<double>(&T::f, 2.5)));");
+    REQUIRE(result.warnings.empty());
+
+    // A plain `bool` next to it keeps the `std::optional<bool>`, which loses nothing, and so does
+    // a plain `bool` next to a nullable number, whose common type is the nullable number.
+    result = generateLastOfBatch("CREATE TABLE t(b BOOLEAN NOT NULL, f BOOLEAN); SELECT coalesce(b, f) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce(&T::b, &T::f));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch("CREATE TABLE t(b BOOLEAN NOT NULL, i INTEGER); SELECT coalesce(b, i) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce(&T::b, &T::i));");
+    REQUIRE(result.warnings.empty());
+
+    // The two plain types reduce to the `int64_t`.
+    result =
+        generateLastOfBatch("CREATE TABLE t(i INTEGER NOT NULL, b BOOLEAN NOT NULL); SELECT coalesce(i, b) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce(&T::i, &T::b));");
+    REQUIRE(result.warnings.empty());
+
     result = generateLastOfBatch("CREATE TABLE t(bl BLOB, i INTEGER); SELECT coalesce(bl, i) FROM t;");
     REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::vector<char>>(&T::bl, &T::i)));");
     REQUIRE(result.warnings.size() == 1);

@@ -79,6 +79,30 @@ namespace sqlite2orm {
         return type >= TokenType::kwAbort && type <= TokenType::kwWithout;
     }
 
+    bool TokenStream::isImplicitAliasToken() const {
+        switch (current().type) {
+            case TokenType::identifier:
+            case TokenType::stringLiteral:
+                return true;
+            // Names after AS, but SQLite's `ids` has no room for them: each goes on to the join,
+            // the index hint or the clause it opens.
+            case TokenType::kwCross:
+            case TokenType::kwFull:
+            case TokenType::kwInner:
+            case TokenType::kwLeft:
+            case TokenType::kwNatural:
+            case TokenType::kwOuter:
+            case TokenType::kwRight:
+            case TokenType::kwIndexed:
+            case TokenType::kwWindow:
+            case TokenType::kwOver:
+            case TokenType::kwFilter:
+                return false;
+            default:
+                return isKeywordUsableAsName(current().type);
+        }
+    }
+
     void TokenStream::skipToSemicolon() {
         int parenDepth = 0;
         while (!atEnd()) {

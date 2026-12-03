@@ -21,6 +21,14 @@ namespace sqlite2orm {
 
         bool isColumnNameToken() const;
         bool isColumnNameTokenAt(size_t offsetFromCurrent) const;
+        /**
+         *  Whether the current token may be an alias written without AS, after a result column or
+         *  a FROM source: what SQLite's `ids` reads there — an identifier, a string, or a keyword
+         *  SQLite falls back to an identifier. The join keywords and INDEXED are names only after
+         *  AS, and UNION, EXCEPT, INTERSECT or a WINDOW the tokenizer left a keyword open the
+         *  next clause instead.
+         */
+        bool isImplicitAliasToken() const;
 
         const std::vector<Token>& allTokens() const {
             return this->tokens;

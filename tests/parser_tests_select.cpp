@@ -81,7 +81,16 @@ TEST_CASE("parser: FROM table implicit alias that is a keyword or a string") {
     REQUIRE(requireNode<SelectNode>(parse("SELECT id FROM users key")) == expectedAliased("key"));
     REQUIRE(requireNode<SelectNode>(parse("SELECT id FROM users replace")) == expectedAliased("replace"));
     REQUIRE(requireNode<SelectNode>(parse("SELECT id FROM users 'u'")) == expectedAliased("'u'"));
-    REQUIRE(requireNode<SelectNode>(parse("SELECT id FROM users left JOIN orders")).fromClause.size() == 2);
+    SelectNode expectedLeftJoin({});
+    expectedLeftJoin.columns = {SelectColumn{makeSharedNode<ColumnRefNode>("id"), ""}};
+    expectedLeftJoin.fromClause = {
+        FromClauseItem{JoinKind::none, FromTableClause{std::nullopt, std::string("users"), std::nullopt}, nullptr, {}},
+        FromClauseItem{JoinKind::leftJoin,
+                       FromTableClause{std::nullopt, std::string("orders"), std::nullopt},
+                       nullptr,
+                       {}},
+    };
+    REQUIRE(requireNode<SelectNode>(parse("SELECT id FROM users left JOIN orders")) == expectedLeftJoin);
 }
 
 TEST_CASE("parser: FROM schema.table") {

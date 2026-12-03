@@ -11,6 +11,13 @@ namespace sqlite2orm {
     std::string normalizeSqlName(std::string_view identifier);
 
     /**
+     *  The name an identifier stands for, which is what SQLite looks the object up by: the quotes
+     *  come off and a quote doubled inside a quoted identifier collapses. `abc`, `"abc"`,
+     *  `` `abc` `` and `[abc]` all give `abc`, and `"a""b"` gives `a"b`.
+     */
+    std::string unquotedIdentifier(std::string_view identifier);
+
+    /**
      *  The SQL string literal for what an identifier stands for where SQLite reads no name: the
      *  quotes come off, a quote doubled inside a quoted identifier collapses, and the text is
      *  written back between single quotes. `abc`, `"abc"`, `` `abc` `` and `[abc]` all give

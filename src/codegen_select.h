@@ -24,7 +24,9 @@ namespace sqlite2orm {
          *  SELECT statement's arm hands its columns to the caller and needs the widening every
          *  result column does, while the subqueries this same generator serves — a view body, a
          *  CTE, an IN, an INSERT ... SELECT — hand theirs to SQL and never widen. The decision is the compound's
-         *  to make for all of its arms at once, which is why it arrives from outside.
+         *  to make for all of its arms at once, which is why it arrives from outside. Entries
+         *  handed in at all, widening or not, also mean the select reports what the ordinary SELECT
+         *  reports about a result column it reads back.
          */
         /**
          *  `cteBodySelect` says this select is the body of a CTE, which the caller knows and the

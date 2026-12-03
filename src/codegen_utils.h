@@ -1060,7 +1060,9 @@ namespace sqlite2orm {
     /**
      *  How the result columns of a compound SELECT are widened — `cast<int64_t>(...)`,
      *  `as_optional(...)` — the single home of that rule. One entry per result column position,
-     *  each widening applied in EVERY arm of that column; empty where no column is widened.
+     *  each widening applied in EVERY arm of that column, an entry that widens nothing included:
+     *  an arm handed entries knows the caller reads its result columns back, and reports what the
+     *  ordinary SELECT reports about such a column. Empty where the arms do not line up as columns.
      *  sqlite_orm reads a compound back through `std::common_type` of the types its arms come out
      *  as, so a column is widened in every arm
      *  at once or in none: one `std::optional<double>` beside a plain `int` still reads the row
@@ -1081,7 +1083,8 @@ namespace sqlite2orm {
      *  column is a bitwise operator, and then in all of them, which move from `int` to `int64_t`
      *  together. Arms disagreeing on how many columns they carry are left alone too: SQLite refuses
      *  such a compound outright ("SELECTs to the
-     *  left and right of UNION do not have the same number of result columns").
+     *  left and right of UNION do not have the same number of result columns"). So is a compound
+     *  with a `*` arm, whose row is read back through a struct that holds a NULL already.
      */
     std::vector<ResultColumnWidening> compoundSelectResultWidening(const CompoundSelectNode& compoundNode,
                                                                    const CodeGeneratorContext& context);

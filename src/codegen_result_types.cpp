@@ -1199,7 +1199,6 @@ namespace sqlite2orm {
             }
         }
         std::vector<ResultColumnWidening> widenedColumns(columnCount);
-        bool widensAnyColumn = false;
         const SelectNode& leadingArm = *arms.front();
         for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
             const AstNode& leadingExpression = *leadingArm.columns.at(columnIndex).expression;
@@ -1239,10 +1238,6 @@ namespace sqlite2orm {
                 // is the same expression over the same FROM, so every arm answers alike.
                 widenedColumns[columnIndex].asOptionalAsPlainSelect = true;
             }
-            widensAnyColumn = widensAnyColumn || widenedColumns[columnIndex] != ResultColumnWidening{};
-        }
-        if (!widensAnyColumn) {
-            return {};
         }
         return widenedColumns;
     }

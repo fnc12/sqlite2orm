@@ -3514,6 +3514,54 @@ TEST_CASE("codegen: a compound SELECT widens a call spelled with its result type
                          "select(coalesce(&T::b, &T::c))));");
 }
 
+// An arm of a compound SELECT statement is a result column the caller reads back as much as the
+// column of a plain SELECT is, so it carries the same reports — on master it carried none of them.
+// Arms spelling the same expression say the same thing, which is reported once, at the first arm.
+TEST_CASE("codegen: a compound SELECT reports its result columns as a plain SELECT does") {
+    REQUIRE(generateFull("SELECT a + 0 UNION ALL SELECT a + 0;").warnings ==
+            std::vector<CodegenWarning>{
+                CodegenWarning{"result column computed with `+` is read back through a double: sqlite_orm "
+                               "types `+`, `-`, `*`, `/` and `%` as `double`, so an INTEGER result past "
+                               "2^53 comes back rounded (9223372036854775807 reads back as "
+                               "9223372036854775808)",
+                               SourceLocation{1, 10},
+                               1}});
+    REQUIRE(generateFull("SELECT a + 0 UNION SELECT a * 2;").warnings ==
+            std::vector<CodegenWarning>{
+                CodegenWarning{"result column computed with `+` is read back through a double: sqlite_orm "
+                               "types `+`, `-`, `*`, `/` and `%` as `double`, so an INTEGER result past "
+                               "2^53 comes back rounded (9223372036854775807 reads back as "
+                               "9223372036854775808)",
+                               SourceLocation{1, 10},
+                               1},
+                CodegenWarning{"result column computed with `*` is read back through a double: sqlite_orm "
+                               "types `+`, `-`, `*`, `/` and `%` as `double`, so an INTEGER result past "
+                               "2^53 comes back rounded (9223372036854775807 reads back as "
+                               "9223372036854775808)",
+                               SourceLocation{1, 29},
+                               1}});
+    REQUIRE(generateFull("SELECT json_extract(b, '$.k') UNION ALL SELECT json_extract(b, '$.k');").warnings ==
+            std::vector<CodegenWarning>{CodegenWarning{
+                "result column taken from JSON_EXTRACT over one path comes back as text: SQLite answers "
+                "the value at the path, of whatever storage class the JSON holds, and sqlite_orm deduces "
+                "no result type for the call, so it is generated as `json_extract<std::string>(…)` — a "
+                "JSON number comes back as its digits. Spell the result type the value at the path has "
+                "where it is known",
+                SourceLocation{1, 8},
+                12}});
+    auto result = generateLastOfBatch("CREATE TABLE t(b TEXT); SELECT coalesce(b, 1) FROM t "
+                                      "UNION ALL SELECT coalesce(b, 1) FROM t;");
+    REQUIRE(result.warnings.size() == 1);
+    REQUIRE(result.warnings.at(0).message ==
+            "result column computed with `coalesce` comes back as text: sqlite_orm types the call as the common "
+            "C++ type of its arguments, and a column typed `std::optional<std::string>` next to an `int` has none, "
+            "so the call is generated as `coalesce<std::string>(…)` — a number comes back as its digits. Spell the "
+            "result type the call answers with where it is known");
+    // A compound standing as a subquery hands its rows to SQL, which reads no C++ type back.
+    REQUIRE(generateFull("SELECT a FROM users WHERE a IN (SELECT a + 0 FROM users UNION SELECT a + 0 FROM users);")
+                .warnings.empty());
+}
+
 // sqlite_orm types the bitwise operators `int`, and a compound is read back through the
 // `std::common_type` of its arms, so a compound of bitwise arms read the int64 SQLite computes
 // through a 32-bit truncation: `SELECT a | 0 FROM users UNION SELECT a & -1 FROM users` over

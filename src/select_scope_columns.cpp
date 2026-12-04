@@ -99,6 +99,16 @@ namespace sqlite2orm {
         return nullptr;
     }
 
+    bool SelectScopeColumns::readsAsStringLiteral(std::string_view columnName) const {
+        if (columnName.size() < 2 || columnName.front() != '"' || columnName.back() != '"') {
+            return false;
+        }
+        if (this->enclosingResolver) {
+            return false;
+        }
+        return this->context.scopeDeclaresColumn(this->columnNameScope, columnName) == false;
+    }
+
     const std::vector<std::string>& SelectScopeColumns::sourceNames() const {
         return this->sources;
     }

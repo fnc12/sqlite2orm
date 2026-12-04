@@ -684,3 +684,65 @@ TEST_CASE("codegen: CREATE VIEW - a field over a built-in call is typed by the r
             "median(&T::i), if_(&T::i, &T::b, \"x\"), sqlite_orm::acosh(&T::i)))));");
     REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("v", 2)});
 }
+
+// A double-quoted name nothing in the view's FROM declares is a string literal for SQLite (card
+// 465), and the field holding it is typed as one: sqlite3 3.51.0 answers `typeof(k)` with 'text'
+// for each view below. The field used to be left to the `int` default with a warning, and read the
+// text back as 0. A view with no FROM at all declares nothing either.
+TEST_CASE("codegen: CREATE VIEW - a field over a double-quoted name no source declares is a string") {
+    auto result = generateLastOfBatch("CREATE TABLE t (v INTEGER);\nCREATE VIEW w AS SELECT \"abc\" AS k FROM t;");
+    REQUIRE(result.code == "struct [[= \"w\"_orm_name]] W {\n"
+                           "    std::string k;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_view<W>(select(\"abc\", from<T>())));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("w", 2)});
+
+    result = generateLastOfBatch("CREATE VIEW w AS SELECT \"abc\" AS k, upper(\"abc\") AS u;");
+    REQUIRE(result.code == "struct [[= \"w\"_orm_name]] W {\n"
+                           "    std::string k;\n"
+                           "    std::string u;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_view<W>(select(columns(\"abc\", upper(\"abc\")))));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("w", 1)});
+
+    // An alias of the result list is no name the result list itself sees: sqlite3 answers 1|a.
+    result = generateLastOfBatch("CREATE TABLE t (v INTEGER);\nCREATE VIEW w AS SELECT 1 AS a, \"a\" AS b FROM t;");
+    REQUIRE(result.code == "struct [[= \"w\"_orm_name]] W {\n"
+                           "    int64_t a = 0;\n"
+                           "    std::string b;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_view<W>(select(columns(1, \"a\"), from<T>())));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("w", 2)});
+}
+
+// What SQLite resolves stays a column, and the field is typed by it: a name the FROM declares, a
+// name a source the batch never declared may declare.
+TEST_CASE("codegen: CREATE VIEW - a field over a double-quoted name SQLite resolves stays a column") {
+    auto result = generateLastOfBatch("CREATE TABLE t (v INTEGER NOT NULL);\n"
+                                      "CREATE VIEW w AS SELECT \"v\" AS k FROM t;");
+    REQUIRE(result.code == "struct [[= \"w\"_orm_name]] W {\n"
+                           "    int64_t k = 0;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_view<W>(select(&T::v)));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("w", 2)});
+
+    result = generateLastOfBatch("CREATE VIEW w AS SELECT \"abc\" AS k FROM nowhere;");
+    REQUIRE(result.code == "struct [[= \"w\"_orm_name]] W {\n"
+                           "    int k = 0;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_view<W>(select(&Nowhere::abc)));");
+    REQUIRE(result.warnings ==
+            std::vector<CodegenWarning>{
+                {"view w: type of column `k` could not be inferred; defaulting to int", SourceLocation{1, 25}, 5},
+                cpp26ViewWarning("w", 1)});
+}

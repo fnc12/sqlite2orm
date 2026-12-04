@@ -109,6 +109,11 @@ namespace sqlite2orm {
             if (const SourceTableColumn* column = this->resolveUnqualified(columnRef->columnName)) {
                 return InferredFieldType{column->cppType, column->nullable};
             }
+            // The body writes such a name as the C++ string SQLite reads it as, and the field
+            // holding it is a string too: a field left to the `int` default reads that text as 0.
+            if (this->scope.readsAsStringLiteral(columnRef->columnName)) {
+                return InferredFieldType{"std::string"};
+            }
             return std::nullopt;
         }
         if (auto* qualifiedRef = dynamic_cast<const QualifiedColumnRefNode*>(&node)) {

@@ -850,26 +850,150 @@ TEST_CASE("parser: parenthesized join in FROM") {
     REQUIRE(requireNode<SelectNode>(parseResult) == expected);
 }
 
-TEST_CASE("parser: parenthesized join combined with outer join") {
-    auto parseResult = parse("SELECT * FROM t0 LEFT JOIN (t1 INNER JOIN t2 ON t1.id = t2.t1_id) ON t0.id = t1.id");
-    SelectNode expected({});
-    expected.columns = {SelectColumn{nullptr, ""}};
-    expected.fromClause = {
-        FromClauseItem{JoinKind::none, FromTableClause{std::nullopt, std::string("t0"), std::nullopt}, nullptr, {}},
-        FromClauseItem{JoinKind::leftJoin,
-                       FromTableClause{std::nullopt, std::string("t1"), std::nullopt},
-                       makeSharedNode<BinaryOperatorNode>(BinaryOperator::equals,
-                                                          makeNode<QualifiedColumnRefNode>("t0", "id"),
-                                                          makeNode<QualifiedColumnRefNode>("t1", "id")),
-                       {}},
-        FromClauseItem{JoinKind::innerJoin,
-                       FromTableClause{std::nullopt, std::string("t2"), std::nullopt},
-                       makeSharedNode<BinaryOperatorNode>(BinaryOperator::equals,
-                                                          makeNode<QualifiedColumnRefNode>("t1", "id"),
-                                                          makeNode<QualifiedColumnRefNode>("t2", "t1_id")),
-                       {}},
-    };
+namespace {
+    FromClauseItem joinedTable(JoinKind joinKind, std::string_view tableName) {
+        return FromClauseItem{joinKind,
+                              FromTableClause{std::nullopt, std::string(tableName), std::nullopt},
+                              nullptr,
+                              {}};
+    }
+
+    SelectNode selectStarFrom(std::vector<FromClauseItem> fromClause) {
+        SelectNode expected({});
+        expected.columns = {SelectColumn{nullptr, ""}};
+        expected.fromClause = std::move(fromClause);
+        return expected;
+    }
+
+    const std::string_view kRegroupRefusal =
+        "a parenthesized join group after the first source is supported only when its joins and the join "
+        "before it are inner, comma or CROSS joins without NATURAL or USING";
+
+    AstNodePointer columnsEqual(std::string_view leftTable, std::string_view rightTable, std::string_view column) {
+        return makeNode<BinaryOperatorNode>(BinaryOperator::equals,
+                                            makeNode<QualifiedColumnRefNode>(leftTable, column),
+                                            makeNode<QualifiedColumnRefNode>(rightTable, column));
+    }
+}
+
+TEST_CASE("parser: parenthesized join nested in parentheses") {
+    // sqlite3 3.51.0 reads each of these, and answers the rows it would without the parentheses.
+    SECTION("a table in two pairs") {
+        auto parseResult = parse("SELECT * FROM ((t))");
+        REQUIRE(requireNode<SelectNode>(parseResult) == selectStarFrom(fromOne("t")));
+    }
+    SECTION("a table in three pairs") {
+        auto parseResult = parse("SELECT * FROM (((t)))");
+        REQUIRE(requireNode<SelectNode>(parseResult) == selectStarFrom(fromOne("t")));
+    }
+    SECTION("a parenthesized table joined inside a group") {
+        auto parseResult = parse("SELECT * FROM ((t) JOIN u)");
+        REQUIRE(requireNode<SelectNode>(parseResult) ==
+                selectStarFrom({joinedTable(JoinKind::none, "t"), joinedTable(JoinKind::joinPlain, "u")}));
+    }
+    SECTION("joins nested to the left") {
+        auto parseResult = parse("SELECT * FROM ((a JOIN b) JOIN c)");
+        REQUIRE(requireNode<SelectNode>(parseResult) == selectStarFrom({joinedTable(JoinKind::none, "a"),
+                                                                        joinedTable(JoinKind::joinPlain, "b"),
+                                                                        joinedTable(JoinKind::joinPlain, "c")}));
+    }
+    SECTION("a doubled group after the first source") {
+        auto parseResult = parse("SELECT * FROM a JOIN ((b CROSS JOIN c)), d");
+        auto expected = selectStarFrom({joinedTable(JoinKind::none, "a"),
+                                        joinedTable(JoinKind::joinPlain, "b"),
+                                        joinedTable(JoinKind::crossJoin, "c"),
+                                        joinedTable(JoinKind::crossJoin, "d")});
+        expected.fromClause[3].leadingJoinWrittenAsComma = true;
+        REQUIRE(requireNode<SelectNode>(parseResult) == expected);
+    }
+}
+
+TEST_CASE("parser: a leading join group keeps an outer join in it") {
+    // Joins group to the left by themselves, so a group that comes first is read the same with
+    // or without its parentheses, whatever joins it holds.
+    auto parseResult = parse("SELECT * FROM ((a LEFT JOIN b ON a.x = b.x) JOIN c ON c.y = b.y)");
+    auto expected = selectStarFrom({joinedTable(JoinKind::none, "a"),
+                                    joinedTable(JoinKind::leftJoin, "b"),
+                                    joinedTable(JoinKind::joinPlain, "c")});
+    expected.fromClause[1].onExpression =
+        makeSharedNode<BinaryOperatorNode>(BinaryOperator::equals,
+                                           makeNode<QualifiedColumnRefNode>("a", "x"),
+                                           makeNode<QualifiedColumnRefNode>("b", "x"));
+    expected.fromClause[2].onExpression =
+        makeSharedNode<BinaryOperatorNode>(BinaryOperator::equals,
+                                           makeNode<QualifiedColumnRefNode>("c", "y"),
+                                           makeNode<QualifiedColumnRefNode>("b", "y"));
     REQUIRE(requireNode<SelectNode>(parseResult) == expected);
+}
+
+TEST_CASE("parser: an inner join group after the first source moves its ON to its first table") {
+    auto parseResult = parse("SELECT * FROM t0 JOIN (t1 INNER JOIN t2 ON t1.id = t2.t1_id) ON t0.id = t1.id");
+    auto expected = selectStarFrom({joinedTable(JoinKind::none, "t0"),
+                                    joinedTable(JoinKind::joinPlain, "t1"),
+                                    joinedTable(JoinKind::innerJoin, "t2")});
+    expected.fromClause[1].onExpression =
+        makeSharedNode<BinaryOperatorNode>(BinaryOperator::equals,
+                                           makeNode<QualifiedColumnRefNode>("t0", "id"),
+                                           makeNode<QualifiedColumnRefNode>("t1", "id"));
+    expected.fromClause[2].onExpression =
+        makeSharedNode<BinaryOperatorNode>(BinaryOperator::equals,
+                                           makeNode<QualifiedColumnRefNode>("t1", "id"),
+                                           makeNode<QualifiedColumnRefNode>("t2", "t1_id"));
+    REQUIRE(requireNode<SelectNode>(parseResult) == expected);
+}
+
+TEST_CASE("parser: parentheses around a single source after an outer join are dropped") {
+    // Parentheses around one source group nothing, so sqlite3 3.51.0 answers the rows it would
+    // without them whatever join comes before, and they are read away like the ones around a
+    // leading source.
+    SECTION("LEFT JOIN ON") {
+        auto parseResult = parse("SELECT * FROM t LEFT JOIN (u) ON t.a = u.a");
+        auto expected = selectStarFrom({joinedTable(JoinKind::none, "t"), joinedTable(JoinKind::leftJoin, "u")});
+        expected.fromClause[1].onExpression = columnsEqual("t", "u", "a");
+        REQUIRE(requireNode<SelectNode>(parseResult) == expected);
+    }
+    SECTION("LEFT JOIN ON in two pairs") {
+        auto parseResult = parse("SELECT * FROM t LEFT JOIN ((u)) ON t.a = u.a");
+        auto expected = selectStarFrom({joinedTable(JoinKind::none, "t"), joinedTable(JoinKind::leftJoin, "u")});
+        expected.fromClause[1].onExpression = columnsEqual("t", "u", "a");
+        REQUIRE(requireNode<SelectNode>(parseResult) == expected);
+    }
+    SECTION("NATURAL JOIN") {
+        auto parseResult = parse("SELECT * FROM t NATURAL JOIN (u)");
+        REQUIRE(requireNode<SelectNode>(parseResult) ==
+                selectStarFrom({joinedTable(JoinKind::none, "t"), joinedTable(JoinKind::naturalInnerJoin, "u")}));
+    }
+    SECTION("JOIN USING in two pairs") {
+        auto parseResult = parse("SELECT * FROM t JOIN ((u)) USING (a)");
+        auto expected = selectStarFrom({joinedTable(JoinKind::none, "t"), joinedTable(JoinKind::joinPlain, "u")});
+        expected.fromClause[1].usingColumnNames = {"a"};
+        REQUIRE(requireNode<SelectNode>(parseResult) == expected);
+    }
+}
+
+TEST_CASE("parser: a join group that would change the rows without its parentheses is refused") {
+    struct RefusedGroup {
+        std::string_view sql;
+        size_t column;
+    };
+    // Each of these is valid SQLite, but read into the items around it the group joins
+    // different rows: `t0 LEFT JOIN t1 ON … INNER JOIN t2 ON …` drops the `t0` rows the
+    // grouped form keeps.
+    const auto testCase =
+        GENERATE(RefusedGroup{"SELECT * FROM t0 LEFT JOIN (t1 INNER JOIN t2 ON t1.id = t2.t1_id) ON t0.id = t1.id", 28},
+                 RefusedGroup{"SELECT * FROM t JOIN (u LEFT JOIN v ON u.a = v.a) ON t.a = u.a", 22},
+                 RefusedGroup{"SELECT * FROM t, (u NATURAL JOIN v)", 18},
+                 RefusedGroup{"SELECT * FROM t NATURAL JOIN (u JOIN v)", 30},
+                 RefusedGroup{"SELECT * FROM t JOIN (u JOIN v) USING (a)", 22},
+                 RefusedGroup{"SELECT * FROM t JOIN ((u JOIN v USING (a)))", 22},
+                 RefusedGroup{"SELECT * FROM t JOIN (u JOIN ((v LEFT JOIN w)))", 30});
+    CAPTURE(testCase.sql);
+    auto parseResult = parse(testCase.sql);
+    REQUIRE_FALSE(parseResult);
+    REQUIRE(parseResult.astNodePointer == nullptr);
+    REQUIRE(parseResult.errors.size() == 1);
+    CHECK(parseResult.errors.front().message == kRegroupRefusal);
+    CHECK(parseResult.errors.front().location == SourceLocation{1, testCase.column});
 }
 
 // --- Single-quoted identifiers (SQLite quirk) ---

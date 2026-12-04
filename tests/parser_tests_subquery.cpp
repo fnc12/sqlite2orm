@@ -105,6 +105,20 @@ namespace {
         return sql;
     }
 
+    /** `SELECT * FROM ((… t …))`, with `groupCount` pairs of parentheses around the table. */
+    std::string nestedParentheses(size_t groupCount) {
+        return "SELECT * FROM " + std::string(groupCount, '(') + "t" + std::string(groupCount, ')');
+    }
+
+    /** `SELECT * FROM ((… (t JOIN t) JOIN t …) JOIN t)`, with `groupCount` groups nested to the left. */
+    std::string leftNestedJoinGroups(size_t groupCount) {
+        std::string sql = "SELECT * FROM " + std::string(groupCount, '(') + "t";
+        for (size_t i = 0; i < groupCount; ++i) {
+            sql += " JOIN t)";
+        }
+        return sql;
+    }
+
     /** `WITH x AS (WITH x AS (… SELECT 1 …) SELECT * FROM x)…`, with `queryCount` queries in all. */
     std::string nestedWithBodies(size_t queryCount) {
         std::string sql;
@@ -153,6 +167,34 @@ TEST_CASE("parser: parenthesized join groups nested past the depth limit are ref
     REQUIRE(parseResult.astNodePointer == nullptr);
     REQUIRE(parseResult.errors.size() == 1);
     CHECK(parseResult.errors.front().message == "query is nested too deeply (maximum depth 200)");
+}
+
+TEST_CASE("parser: parentheses in FROM at the nesting depth limit are accepted") {
+    REQUIRE(parse(nestedParentheses(kMaxQueryDepth - 1)));
+    REQUIRE(parse(leftNestedJoinGroups(kMaxQueryDepth - 1)));
+}
+
+TEST_CASE("parser: parentheses in FROM nested past the depth limit are refused") {
+    SECTION("around a table") {
+        auto parseResult = parse(nestedParentheses(kMaxQueryDepth));
+        REQUIRE_FALSE(parseResult);
+        REQUIRE(parseResult.astNodePointer == nullptr);
+        REQUIRE(parseResult.errors.size() == 1);
+        CHECK(parseResult.errors.front().message == "query is nested too deeply (maximum depth 200)");
+    }
+    SECTION("around joins nested to the left") {
+        auto parseResult = parse(leftNestedJoinGroups(kMaxQueryDepth));
+        REQUIRE_FALSE(parseResult);
+        REQUIRE(parseResult.astNodePointer == nullptr);
+        REQUIRE(parseResult.errors.size() == 1);
+        CHECK(parseResult.errors.front().message == "query is nested too deeply (maximum depth 200)");
+    }
+    SECTION("far past the limit, refused rather than crashed on") {
+        auto parseResult = parse(nestedParentheses(20000));
+        REQUIRE_FALSE(parseResult);
+        REQUIRE(parseResult.errors.size() == 1);
+        CHECK(parseResult.errors.front().message == "query is nested too deeply (maximum depth 200)");
+    }
 }
 
 TEST_CASE("parser: CTE bodies at the nesting depth limit are accepted") {

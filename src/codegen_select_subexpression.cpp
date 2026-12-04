@@ -247,10 +247,17 @@ namespace sqlite2orm {
         // The warnings the ordinary SELECT gives such a column are the arm's own to give, since
         // they depend on nothing but the column and the sources this arm resolves it against.
         auto colExprAsResultColumn = [&](size_t colIndex, const std::string& expr) -> std::string {
+            const AstNode& columnExpression = *selectNode.columns.at(colIndex).expression;
+            // An EXISTS has no result type in sqlite_orm wherever its select is read — a compound
+            // arm, an IN list, a CTE — so its CAST is no widening any caller decides: without it
+            // the select does not compile. It is `bool`, like `not exists(…)`, and no arm moves.
+            if (!expr.empty() && selectResultNeedsBoolCast(columnExpression)) {
+                this->context.recordComment(sourceSpanComment(kCommentExistsResultCast, columnExpression));
+                return "cast<bool>(" + expr + ")";
+            }
             if (colIndex >= widenedResultColumns.size()) {
                 return expr;
             }
-            const AstNode& columnExpression = *selectNode.columns.at(colIndex).expression;
             if (auto warning = selectResultDoublePrecisionWarning(columnExpression)) {
                 appendUniqueWarnings(subWarnings, {std::move(*warning)});
             }

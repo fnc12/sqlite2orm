@@ -2042,7 +2042,7 @@ TEST_CASE("runtime: a concatenation over a built-in call or an arithmetic operan
 TEST_CASE("runtime: an AND or an OR over a MATCH compiles") {
     const std::vector<std::string> statements{
         generate("SELECT a MATCH 'x' OR a MATCH 'y';"),
-        generate("SELECT match(a, 'x') AND match(a, 'y');"),
+        generate("SELECT match('x', a) AND match('y', a);"),
         generate("SELECT a MATCH 'x' OR a = 1;"),
         generate("SELECT a MATCH 'x' OR a;"),
         generate("SELECT a OR a MATCH 'x';"),
@@ -2872,18 +2872,16 @@ TEST_CASE("runtime: a select naming its table inside a MATCH alone returns the r
 }
 
 // The function spelling of MATCH is generated as the same `match_t`, and its field went past the
-// mark the operator spelling puts on it: `SELECT 1 FROM docs WHERE match(body, 'hello') OR 1` went
+// mark the operator spelling puts on it: `SELECT 1 FROM docs WHERE match('hello', body) OR 1` went
 // out with no FROM and threw `SQL logic error` where sqlite3 answers both rows (card 488). The
 // last statement is the counter-check — the result column names the table where sqlite_orm can
-// see it. Each MATCH stands under an OR with a constant because sqlite3 itself refuses a bare
-// `match(body, 'hello')`: the function is `'hello' MATCH body`, which FTS5 cannot use. Expected
-// rows checked against sqlite3 3.51 over `docs(body)` as an FTS5 table holding 'hello world' and
-// 'bye'; on master the first two read back as `throws`.
+// see it. Expected rows checked against sqlite3 3.51 over `docs(body)` as an FTS5 table holding
+// 'hello world' and 'bye'.
 TEST_CASE("runtime: a select naming its table inside a function-spelled MATCH alone returns the rows SQLite returns") {
     const std::vector<std::string> statements{
-        generate("SELECT 1 FROM docs WHERE match(body, 'hello') OR 1;"),
-        generate("SELECT 1 FROM docs WHERE 1 OR match(body, 'hello');"),
-        generate("SELECT body FROM docs WHERE match(body, 'hello') OR 1;"),
+        generate("SELECT 1 FROM docs WHERE match('hello', body) OR 1;"),
+        generate("SELECT 1 FROM docs WHERE 1 OR match('hello', body);"),
+        generate("SELECT body FROM docs WHERE match('hello', body) OR 1;"),
     };
     REQUIRE(statements ==
             std::vector<std::string>{
@@ -2895,6 +2893,25 @@ TEST_CASE("runtime: a select naming its table inside a function-spelled MATCH al
                 "c(internal::literal_holder<int>{1}))));",
             });
     REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"1,1", "1,1", "hello world,bye"});
+}
+
+// SQLite calls `X MATCH Y` as `match(Y, X)`: the function names the pattern first and the field
+// second, so `match('hello', body)` is `body MATCH 'hello'` and FTS5 answers it on its own, while
+// sqlite3 refuses `match(body, 'hello')` — `'hello' MATCH body` — with "unable to use function
+// MATCH in the requested context" (card 602). The function spelling went out with its arguments in
+// the order they were written, so the query sqlite3 runs was generated as the one it refuses.
+// Expected rows checked against sqlite3 3.51 over `docs(body)` as an FTS5 table holding
+// 'hello world' and 'bye'.
+TEST_CASE("runtime: a function-spelled MATCH names its pattern first and returns the rows SQLite returns") {
+    const std::vector<std::string> statements{
+        generate("SELECT body FROM docs WHERE match('hello', body);"),
+        generate("SELECT 1 FROM docs WHERE match('bye', body);"),
+    };
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select(&Docs::body, where(match(&Docs::body, \"hello\")));",
+                              "auto rows = storage.select(1, from<Docs>(), where(match(&Docs::body, \"bye\")));",
+                          });
+    REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"hello world", "1"});
 }
 
 // The hidden column of an FTS5 table is named after the table, and over an aliased source SQLite

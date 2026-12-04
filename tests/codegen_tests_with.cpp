@@ -1123,6 +1123,49 @@ TEST_CASE("codegen: WITH names the member of a CTE column read through a table a
                 "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), select(column<cte_0>(&Users::id)));");
 }
 
+// An `AS` name of a CTE column declares no member: sqlite_orm refers to the column of
+// `WITH c AS (SELECT id AS cid FROM users)` through the member its driving SELECT reads,
+// `column<cte_0>(&Users::id)`. The code generated before named `&Users::cid`, which `Users` does not
+// declare, and did not compile (card 474).
+TEST_CASE("codegen: WITH refers to a CTE column named by AS through the member it reads") {
+    const std::string prologue = "using namespace sqlite_orm::literals;\n"
+                                 "using cte_0 = decltype(1_ctealias);\n";
+    REQUIRE(generate("WITH c AS (SELECT id AS cid FROM users) SELECT name FROM c INNER JOIN users ON users.id = "
+                     "c.cid;") ==
+            prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), select(&Users::name, "
+                       "inner_join<Users>(on(c(&Users::id) == column<cte_0>(&Users::id)))));");
+    REQUIRE(generate("WITH c AS (SELECT id AS cid FROM users) SELECT cid FROM c WHERE cid > 1;") ==
+            prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
+                       "select(column<cte_0>(&Users::id), where(column<cte_0>(&Users::id) > 1)));");
+    REQUIRE(generate("WITH c AS (SELECT users.name AS nm FROM users) SELECT c.nm FROM c;") ==
+            prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::name)), "
+                       "select(column<cte_0>(&Users::name)));");
+    // An alias may spell another member of the same struct; the column is still the one read.
+    REQUIRE(generate("WITH c AS (SELECT id AS name, name AS id FROM users) SELECT name FROM c WHERE id > 'a';") ==
+            prologue + "auto rows = storage.with(cte<cte_0>().as(select(columns(&Users::id, &Users::name))), "
+                       "select(column<cte_0>(&Users::id), where(column<cte_0>(&Users::name) > \"a\")));");
+    // A column of a table alias is named by the CTE itself, and the outer reference reads that member.
+    REQUIRE(generate("WITH c AS (SELECT u.name AS nm FROM users u) SELECT c.nm FROM c;") ==
+            prologue + "auto rows = storage.with(cte<cte_0>(&Users::name).as(select(alias_column<alias_a<Users>>(&"
+                       "Users::name))), select(column<cte_0>(&Users::name)));");
+    // The recursive arm reads the CTE the driving SELECT has named already.
+    REQUIRE(generate("WITH RECURSIVE c AS (SELECT id AS n FROM users UNION ALL SELECT n + 1 FROM c WHERE n < 3) "
+                     "SELECT n FROM c;") ==
+            prologue + "auto rows = storage.with_recursive(cte<cte_0>().as(union_all(select(&Users::id), "
+                       "select(column<cte_0>(&Users::id) + 1, where(column<cte_0>(&Users::id) < 3)))), "
+                       "select(column<cte_0>(&Users::id)));");
+}
+
+TEST_CASE("codegen: WITH cpp20_monikers refers to a CTE column named by AS through the member it reads") {
+    CodeGenPolicy pol;
+    pol.chosenAlternativeValueByCategory["with_cte_style"] = "cpp20_monikers";
+    const CodeGenResult result =
+        generateWithPolicySuppressWithCteDp("WITH c AS (SELECT id AS cid FROM users) SELECT c.cid FROM c;", pol);
+    REQUIRE(result.code == "using namespace sqlite_orm::literals;\n"
+                           "constexpr orm_cte_moniker auto c_cte = \"c\"_cte;\n"
+                           "auto rows = storage.with(c_cte().as(select(&Users::id)), select(c_cte->*&Users::id));");
+}
+
 TEST_CASE("codegen: WITH legacy_colalias over a CTE read through a table alias names its member as indexed_typedef") {
     CodeGenPolicy pol;
     pol.chosenAlternativeValueByCategory["with_cte_style"] = "legacy_colalias";

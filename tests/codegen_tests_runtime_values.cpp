@@ -2866,6 +2866,48 @@ TEST_CASE("runtime: a CTE column read through a table alias returns SQLite's row
     REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"1,2,3", "1,2,3", "1,2,3", "2,3", "1,2,3,5"});
 }
 
+// An `AS` name of a CTE column declares no member, so the outer reference to it named `&T::cid`, a
+// member `T` does not declare, and the statement did not compile (card 474). Over `correlatedSchema`
+// sqlite3 3.45 answers the statements below with 100,200 / 2,3 / 1,2,3 / orig1,orig3.
+TEST_CASE("runtime: a CTE column named by AS returns SQLite's rows") {
+    const std::string schema(correlatedSchema);
+    const std::vector<std::string> statements{
+        generateLastOfBatch(schema + "WITH c AS (SELECT Id AS cid FROM t) SELECT uid FROM c INNER JOIN u ON u.TId = "
+                                     "c.cid;")
+            .code,
+        generateLastOfBatch(schema + "WITH c AS (SELECT Id AS Name, Name AS Id FROM t) SELECT Name FROM c WHERE Id > "
+                                     "'orig1';")
+            .code,
+        generateLastOfBatch(schema + "WITH RECURSIVE c AS (SELECT Id AS n FROM t WHERE Id = 1 UNION ALL SELECT n + 1 "
+                                     "FROM c WHERE n < 3) SELECT n FROM c;")
+            .code,
+        generateLastOfBatch(schema + "WITH c AS (SELECT x.Name AS nm FROM t x) SELECT c.nm FROM c WHERE c.nm <> "
+                                     "'orig2';")
+            .code,
+    };
+    REQUIRE(
+        statements ==
+        std::vector<std::string>{
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "auto rows = storage.with(cte<cte_0>().as(select(&T::Id)), select(&U::uid, "
+            "inner_join<U>(on(c(&U::TId) == column<cte_0>(&T::Id)))));",
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "auto rows = storage.with(cte<cte_0>().as(select(columns(&T::Id, &T::Name))), "
+            "select(column<cte_0>(&T::Id), where(column<cte_0>(&T::Name) > \"orig1\")));",
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "auto rows = storage.with_recursive(cte<cte_0>().as(union_all(select(&T::Id, where(c(&T::Id) == 1)), "
+            "select(column<cte_0>(&T::Id) + 1, where(column<cte_0>(&T::Id) < 3)))), select(column<cte_0>(&T::Id)));",
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "auto rows = storage.with(cte<cte_0>(&T::Name).as(select(alias_column<alias_a<T>>(&T::Name))), "
+            "select(column<cte_0>(&T::Name), where(column<cte_0>(&T::Name) != \"orig2\")));",
+        });
+    REQUIRE(correlatedRowValues(statements) == std::vector<std::string>{"100,200", "2,3", "1,2,3", "orig1,orig3"});
+}
+
 // `match_t` holds the field it compares, and sqlite_orm walks only the pattern argument of it, so
 // a table named inside a MATCH and nowhere else left the select with no FROM to infer: `SELECT 1
 // FROM docs WHERE body MATCH 'hello'` went out as `SELECT 1 WHERE ("docs"."body" MATCH 'hello')`

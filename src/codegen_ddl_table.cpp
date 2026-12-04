@@ -212,6 +212,33 @@ namespace sqlite2orm {
         // The column CHECKs the classical form spells inside `make_column()`, in column order.
         std::vector<std::string> reflectedColumnChecks;
 
+        // sqlite_orm has no table-level AUTOINCREMENT: `primary_key(&T::id).autoincrement()` is
+        // written `PRIMARY KEY("id") AUTOINCREMENT`, which SQLite answers with a syntax error. The
+        // one key that can spell it, `PRIMARY KEY(id AUTOINCREMENT)` over a single INTEGER column of
+        // a rowid table (the validator refuses every other), makes that column the rowid alias just
+        // as `id INTEGER PRIMARY KEY AUTOINCREMENT` does, and PRAGMA table_info reads the two alike.
+        // So the key is written on the column, conflict clause and all — the column spelling has a
+        // place for it. A column that declares a key of its own as well keeps it: that is a table
+        // SQLite refuses with `has more than one primary key`, and no AUTOINCREMENT is written there.
+        const TablePrimaryKey* autoincrementTableKey = nullptr;
+        const ColumnDef* autoincrementTableKeyColumn = nullptr;
+        for (const auto& tablePrimaryKey: createTable.primaryKeys) {
+            if (!tablePrimaryKey.autoincrement || tablePrimaryKey.columns.size() != 1) {
+                continue;
+            }
+            const std::string keyName = normalizeSqlIdentifier(tablePrimaryKey.columns.front().name);
+            for (const ColumnDef& column: createTable.columns) {
+                if (normalizeSqlIdentifier(column.name) == keyName) {
+                    if (!column.primaryKey) {
+                        autoincrementTableKey = &tablePrimaryKey;
+                        autoincrementTableKeyColumn = &column;
+                    }
+                    break;
+                }
+            }
+            break;
+        }
+
         std::string makeExpression = "make_table(" + cppStringLiteral(rawTableName);
         for (size_t columnIndex = 0; columnIndex < createTable.columns.size(); ++columnIndex) {
             const auto& column = createTable.columns.at(columnIndex);
@@ -223,7 +250,8 @@ namespace sqlite2orm {
             const auto rawColumnName = stripIdentifierQuotes(column.name);
             makeExpression +=
                 ",\n        make_column(" + cppStringLiteral(rawColumnName) + ", &" + structName + "::" + cppName;
-            if (column.primaryKey) {
+            const bool keyedByTableAutoincrement = &column == autoincrementTableKeyColumn;
+            if (column.primaryKey || keyedByTableAutoincrement) {
                 std::string primaryKey = "primary_key()";
                 // The direction is part of what the key means here: an `INTEGER PRIMARY KEY DESC`
                 // is an ordinary column with an index over it rather than the rowid alias, and
@@ -234,7 +262,7 @@ namespace sqlite2orm {
                 } else if (column.primaryKeySortDirection == SortDirection::desc) {
                     primaryKey += ".desc()";
                 }
-                switch (column.primaryKeyConflict) {
+                switch (keyedByTableAutoincrement ? autoincrementTableKey->conflict : column.primaryKeyConflict) {
                     case ConflictClause::rollback:
                         primaryKey += ".on_conflict_rollback()";
                         break;
@@ -253,7 +281,7 @@ namespace sqlite2orm {
                     case ConflictClause::none:
                         break;
                 }
-                if (column.autoincrement) {
+                if (column.autoincrement || keyedByTableAutoincrement) {
                     primaryKey += ".autoincrement()";
                 }
                 makeExpression += ", " + primaryKey;
@@ -724,6 +752,14 @@ namespace sqlite2orm {
         for (const auto& tablePrimaryKey: createTable.primaryKeys) {
             std::vector<std::string> unresolvedColumns;
             std::vector<std::string> keySpellingWarnings;
+            // Written on its column above; what that spelling has no place for is the collation and
+            // the direction, and a DESC there does not take the rowid alias away as it would on the
+            // column, so it is told about and left behind like any other.
+            if (&tablePrimaryKey == autoincrementTableKey) {
+                warnAboutKeySpelling(keySpellingWarnings, tablePrimaryKey.columns.front(), "PRIMARY KEY");
+                warnings.insert(warnings.end(), keySpellingWarnings.begin(), keySpellingWarnings.end());
+                continue;
+            }
             // A name a table-level PRIMARY KEY spells more than once is written once: a column holds
             // a single place in the key SQLite reports, and there is no second place for the repeat
             // to take. `PRAGMA table_info` — all sqlite_orm has to compare a mapped table against —

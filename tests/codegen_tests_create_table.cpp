@@ -1438,6 +1438,55 @@ TEST_CASE("codegen: CREATE TABLE - ON CONFLICT of a table-level UNIQUE is not ge
                                         "sqlite_orm — ignored in codegen"});
 }
 
+// sqlite_orm has no table-level AUTOINCREMENT: `primary_key(&T::a).autoincrement()` is written
+// `PRIMARY KEY("a") AUTOINCREMENT`, after the parentheses, where SQLite answers with a syntax error.
+// The column-level spelling is the same rowid alias. Should upstream start writing the keyword inside
+// the list, this case goes red and asks for the table-level key to be generated as written.
+TEST_CASE("codegen: sqlite_orm cannot write the AUTOINCREMENT of a table-level PRIMARY KEY") {
+    REQUIRE(syncedTableSql(R"(make_column("a", &T::a), make_column("b", &T::b), primary_key(&T::a).autoincrement())") ==
+            "threw SQL logic error");
+    REQUIRE(syncedTableSql(R"(make_column("a", &T::a, primary_key().autoincrement()), make_column("b", &T::b))") ==
+            R"(CREATE TABLE "t" ("a" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, "b" TEXT NOT NULL))");
+}
+
+// So `PRIMARY KEY(id AUTOINCREMENT)` — one INTEGER column of a rowid table, the only key the
+// validator lets carry it — is written on its column, which PRAGMA table_info reads alike.
+TEST_CASE("codegen: CREATE TABLE - AUTOINCREMENT of a table-level PRIMARY KEY is generated on the column") {
+    const auto result = generateFull("CREATE TABLE t (id INTEGER, name TEXT, PRIMARY KEY (id AUTOINCREMENT))");
+    REQUIRE(result.code == "struct T {\n"
+                           "    std::optional<int64_t> id;\n"
+                           "    std::optional<std::string> name;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_table(\"t\",\n"
+                           "        make_column(\"id\", &T::id, primary_key().autoincrement()),\n"
+                           "        make_column(\"name\", &T::name)));");
+    REQUIRE(result.warnings.empty());
+}
+
+// The column spelling has a place for the conflict clause, so it is kept rather than told about; the
+// collation and the direction it has none for are dropped as from any table-level key.
+TEST_CASE("codegen: CREATE TABLE - a table-level AUTOINCREMENT key keeps ON CONFLICT and drops DESC") {
+    const auto result = generateFull("CREATE TABLE t (id INTEGER, name TEXT, PRIMARY KEY (id COLLATE NOCASE DESC "
+                                     "AUTOINCREMENT) ON CONFLICT REPLACE)");
+    REQUIRE(result.code == "struct T {\n"
+                           "    std::optional<int64_t> id;\n"
+                           "    std::optional<std::string> name;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_table(\"t\",\n"
+                           "        make_column(\"id\", &T::id, primary_key().on_conflict_replace().autoincrement()),\n"
+                           "        make_column(\"name\", &T::name)));");
+    REQUIRE(
+        result.warnings ==
+        std::vector<CodegenWarning>{
+            "COLLATE NOCASE on column 'id' of a table-level PRIMARY KEY is not supported in sqlite_orm — ignored "
+            "in codegen",
+            "DESC on column 'id' of a table-level PRIMARY KEY is not supported in sqlite_orm — ignored in codegen"});
+}
+
 // The clause is told about after the spelling of the key columns, in the order SQLite spells them.
 TEST_CASE("codegen: CREATE TABLE - DESC and ON CONFLICT of a table-level PRIMARY KEY are both told about") {
     const auto result = generateFull("CREATE TABLE t (a INTEGER, b TEXT, PRIMARY KEY (a DESC, b) ON CONFLICT ABORT)");

@@ -196,6 +196,51 @@ TEST_CASE("validator: CREATE TABLE - PRIMARY KEY AUTOINCREMENT is valid") {
     REQUIRE(validate("CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT)").empty());
 }
 
+// SQLite takes AUTOINCREMENT only on the key it makes the rowid alias of, and refuses the statement
+// otherwise; sqlite_orm takes `primary_key().autoincrement()` on any of them and fails on
+// `sync_schema()`. Accept and refuse below are sqlite3 3.51.0's.
+TEST_CASE("validator: CREATE TABLE - AUTOINCREMENT on a key that is not INTEGER") {
+    using Errors = std::vector<ValidationError>;
+    const Errors onV{{"AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY: v", {}, "CreateTableNode"}};
+    const Errors onId{{"AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY: id", {}, "CreateTableNode"}};
+    REQUIRE(validate("CREATE TABLE t (v TEXT PRIMARY KEY AUTOINCREMENT)") == onV);
+    REQUIRE(validate("CREATE TABLE t (id INT PRIMARY KEY AUTOINCREMENT)") == onId);
+    REQUIRE(validate("CREATE TABLE t (id INTEGER(5) PRIMARY KEY AUTOINCREMENT)") == onId);
+    REQUIRE(validate("CREATE TABLE t (id UNSIGNED INTEGER PRIMARY KEY AUTOINCREMENT)") == onId);
+    REQUIRE(validate("CREATE TABLE t (id PRIMARY KEY AUTOINCREMENT)") == onId);
+    REQUIRE(validate("CREATE TABLE t (v TEXT PRIMARY KEY AUTOINCREMENT) STRICT") == onV);
+    REQUIRE(validate("CREATE TABLE t (id INT PRIMARY KEY AUTOINCREMENT) STRICT") == onId);
+}
+
+TEST_CASE("validator: CREATE TABLE - AUTOINCREMENT on a DESC key") {
+    const std::vector<ValidationError> expected{
+        {"AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY: id", {}, "CreateTableNode"}};
+    REQUIRE(validate("CREATE TABLE t (id INTEGER PRIMARY KEY DESC AUTOINCREMENT)") == expected);
+    REQUIRE(validate("CREATE TABLE t (id INTEGER PRIMARY KEY DESC AUTOINCREMENT) STRICT") == expected);
+}
+
+TEST_CASE("validator: CREATE TABLE - AUTOINCREMENT on a WITHOUT ROWID table") {
+    REQUIRE(
+        validate("CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT) WITHOUT ROWID") ==
+        std::vector<ValidationError>{{"AUTOINCREMENT not allowed on WITHOUT ROWID tables: id", {}, "CreateTableNode"}});
+    REQUIRE(
+        validate("CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT) STRICT, WITHOUT ROWID") ==
+        std::vector<ValidationError>{{"AUTOINCREMENT not allowed on WITHOUT ROWID tables: id", {}, "CreateTableNode"}});
+    // The type is checked first, so a table refused for both is refused for the type.
+    REQUIRE(validate("CREATE TABLE t (id INT PRIMARY KEY AUTOINCREMENT) WITHOUT ROWID") ==
+            std::vector<ValidationError>{
+                {"AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY: id", {}, "CreateTableNode"}});
+}
+
+TEST_CASE("validator: CREATE TABLE - AUTOINCREMENT on an INTEGER PRIMARY KEY in any spelling is valid") {
+    REQUIRE(validate("CREATE TABLE t (id integer PRIMARY KEY AUTOINCREMENT)").empty());
+    REQUIRE(validate("CREATE TABLE t (id \"INTEGER\" PRIMARY KEY AUTOINCREMENT)").empty());
+    REQUIRE(validate("CREATE TABLE t (id [INTEGER] PRIMARY KEY AUTOINCREMENT)").empty());
+    REQUIRE(validate("CREATE TABLE t (id INTEGER PRIMARY KEY ASC AUTOINCREMENT)").empty());
+    REQUIRE(validate("CREATE TABLE t (id INTEGER PRIMARY KEY ON CONFLICT REPLACE AUTOINCREMENT)").empty());
+    REQUIRE(validate("CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT) STRICT").empty());
+}
+
 TEST_CASE("validator: CREATE TABLE - NOT NULL is valid") {
     REQUIRE(validate("CREATE TABLE t (name TEXT NOT NULL)").empty());
 }

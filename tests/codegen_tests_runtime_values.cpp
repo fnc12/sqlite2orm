@@ -3489,6 +3489,33 @@ TEST_CASE("runtime: a select whose subquery names its own table returns the rows
             std::vector<std::string>{"1,1,1", "1,1,1", "1,1,1", "1,1,1", "1,1", "1,1,1", "1,1,1", "1,2,3"});
 }
 
+// `select(exists(…))` did not compile: sqlite_orm declares no result type for `exists_t` (card
+// 482). The `cast<bool>` the column is generated with leaves the value alone. Expected rows checked
+// against sqlite3 3.51 over the same three rows: 1,1,1 and 0,0,0 for the plain column, 0,1 for the
+// compound and 1 for the IN.
+TEST_CASE("runtime: an EXISTS result column reads back the 0 or 1 SQLite answers") {
+    const std::vector<std::string> statements{
+        generate("SELECT EXISTS (SELECT a FROM users WHERE a > 2) FROM users;"),
+        generate("SELECT EXISTS (SELECT a FROM users WHERE a > 3) FROM users;"),
+        generate("SELECT EXISTS (SELECT a FROM users WHERE a > 3) FROM users "
+                 "UNION SELECT EXISTS (SELECT a FROM users WHERE a > 2) FROM users;"),
+        generate("SELECT a FROM users WHERE a IN (SELECT EXISTS (SELECT a FROM users WHERE a > 2) FROM users);"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(cast<bool>(exists(select(&Users::a, where(c(&Users::a) > 2)))), "
+                "from<Users>());",
+                "auto rows = storage.select(cast<bool>(exists(select(&Users::a, where(c(&Users::a) > 3)))), "
+                "from<Users>());",
+                "auto rows = storage.select(union_(select(cast<bool>(exists(select(&Users::a, where(c(&Users::a) > "
+                "3)))), from<Users>()), select(cast<bool>(exists(select(&Users::a, where(c(&Users::a) > 2)))), "
+                "from<Users>())));",
+                "auto rows = storage.select(&Users::a, where(in(&Users::a, select(cast<bool>(exists(select(&Users::a, "
+                "where(c(&Users::a) > 2)))), from<Users>()))));",
+            });
+    REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"1,1,1", "0,0,0", "0,1", "1"});
+}
+
 // The same shape with a column mention inside the subquery: sqlite_orm collected that mention into
 // the outer FROM and the rows came out right by accident. Writing the FROM out is what stops the
 // outer level from leaning on what a subquery named.

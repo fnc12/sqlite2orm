@@ -1769,8 +1769,14 @@ TEST_CASE("codegen: a top-level SELECT with no FROM that names a table through a
 
     REQUIRE(generateFull("SELECT (SELECT count(*) FROM users)") ==
             CodeGenResult{"/* SELECT without FROM */", {}, {CodegenWarning{message, SourceLocation{1, 1}, 35}}});
+    // The placeholder explains no CAST of the result column it threw away: neither the one around
+    // an EXISTS nor the one around a bitwise operator leaves a comment behind.
     REQUIRE(generateFull("SELECT EXISTS (SELECT 1 FROM users)") ==
             CodeGenResult{"/* SELECT without FROM */", {}, {CodegenWarning{message, SourceLocation{1, 1}, 35}}});
+    const auto bitwise = generateFull("SELECT (SELECT count(*) FROM users) & 1");
+    REQUIRE(bitwise.code == "/* SELECT without FROM */");
+    REQUIRE(bitwise.warnings == std::vector<CodegenWarning>{CodegenWarning{message, SourceLocation{1, 1}, 39}});
+    REQUIRE(bitwise.comments.empty());
     // The placeholder carries the decision points the select made on the way, as every one does.
     const auto inWhere = generateFull("SELECT 1 WHERE 2 IN (SELECT a FROM users)");
     REQUIRE(inWhere.code == "/* SELECT without FROM */");
@@ -2192,6 +2198,42 @@ TEST_CASE("codegen: a bitwise result column is cast to an int64_t") {
     // Only the top-level operator of a result column decides the type the row is read back with.
     REQUIRE(generate("SELECT (a & -1) + 1 FROM users;") ==
             "auto rows = storage.select(as_optional((c(&Users::a) & -1) + 1));");
+}
+
+// sqlite_orm declares no result type for `exists_t`, so `select(exists(…))` did not compile while
+// codegen reported nothing (card 482). Every other predicate it has, `not exists(…)` included, is
+// typed `bool`, and so is the CAST the column is generated with: SQLite answers EXISTS with the
+// INTEGER 0 or 1, and `CAST(… AS INTEGER)` — what sqlite_orm writes for a `bool` — keeps both,
+// `typeof` included (checked against sqlite3 3.51). Values checked in "runtime: an EXISTS result
+// column reads back the 0 or 1 SQLite answers".
+TEST_CASE("codegen: an EXISTS result column is cast to a bool") {
+    REQUIRE(generate("SELECT EXISTS (SELECT b FROM orders) FROM users;") ==
+            "auto rows = storage.select(cast<bool>(exists(select(&Orders::b))), from<Users>());");
+    REQUIRE(generate("SELECT a, EXISTS (SELECT b FROM orders) FROM users;") ==
+            "auto rows = storage.select(columns(&Users::a, cast<bool>(exists(select(&Orders::b)))), from<Users>());");
+    REQUIRE(generate("SELECT DISTINCT EXISTS (SELECT b FROM orders) FROM users;") ==
+            "auto rows = storage.select(distinct(cast<bool>(exists(select(&Orders::b)))), from<Users>());");
+    // A unary plus generates its operand's code, so the operand is what carries the CAST.
+    REQUIRE(generate("SELECT +EXISTS (SELECT b FROM orders) FROM users;") ==
+            "auto rows = storage.select(cast<bool>(exists(select(&Orders::b))), from<Users>());");
+    // `not exists(…)` is a `negated_condition_t`, which sqlite_orm types `bool` already.
+    REQUIRE(generate("SELECT NOT EXISTS (SELECT b FROM orders) FROM users;") ==
+            "auto rows = storage.select(not (exists(select(&Orders::b))), from<Users>());");
+    // Nothing reads a WHERE back, so the EXISTS there stays the condition it is.
+    REQUIRE(generate("SELECT a FROM users WHERE EXISTS (SELECT b FROM orders);") ==
+            "auto rows = storage.select(&Users::a, from<Users>(), where(exists(select(&Orders::b))));");
+}
+
+// A select read anywhere else has no row type over a bare `exists_t` either: a compound arm, the
+// select of an IN, the body of a CTE. The CAST is no widening a caller decides — without it the
+// statement does not compile — so every such column carries it, whatever stands beside it.
+TEST_CASE("codegen: an EXISTS result column of a nested select is cast to a bool") {
+    REQUIRE(generate("SELECT EXISTS (SELECT b FROM orders) FROM users UNION SELECT a FROM users;") ==
+            "auto rows = storage.select(union_(select(cast<bool>(exists(select(&Orders::b))), from<Users>()), "
+            "select(&Users::a)));");
+    REQUIRE(generate("SELECT a FROM users WHERE a IN (SELECT EXISTS (SELECT b FROM orders) FROM users);") ==
+            "auto rows = storage.select(&Users::a, from<Users>(), "
+            "where(in(&Users::a, select(cast<bool>(exists(select(&Orders::b))), from<Users>()))));");
 }
 
 // The CAST is what a result column is read back with, so an expression nobody reads back — a

@@ -164,6 +164,12 @@ TEST_CASE("codegen: parenthesized join in FROM") {
             "auto rows = storage.get_all<T1>(inner_join<T2>(on(c(&T1::id) == &T2::t1_id)));");
 }
 
+TEST_CASE("codegen: joins nested in parentheses in FROM") {
+    REQUIRE(generate("SELECT * FROM ((t1 INNER JOIN t2 ON t1.id = t2.t1_id) JOIN t3 ON t3.id = t2.id)") ==
+            "auto rows = storage.get_all<T1>(inner_join<T2>(on(c(&T1::id) == &T2::t1_id)), "
+            "join<T3>(on(c(&T3::id) == &T2::id)));");
+}
+
 TEST_CASE("codegen: LEFT OUTER JOIN CROSS JOIN NATURAL JOIN") {
     REQUIRE(generate("SELECT * FROM users LEFT OUTER JOIN posts ON users.id = posts.user_id") ==
             "auto rows = storage.get_all<Users>(left_outer_join<Posts>(on(c(&Users::id) == &Posts::user_id)));");

@@ -278,6 +278,29 @@ TEST_CASE("codegen: CREATE VIEW - a CASE column is typed over every branch and t
     REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("v", 2)});
 }
 
+// A folded sign makes the int64 minimum an INTEGER, so the field next to a REAL branch is the text
+// the `case_<R>` of the same column reads it through, and a second sign makes it a REAL again.
+// `typeof(-9223372036854775808)` is integer and `typeof(-(-9223372036854775808))` real in sqlite3
+// 3.51. The field used to be a `double` against a `case_<std::string>`.
+TEST_CASE("codegen: CREATE VIEW - a CASE branch holding the int64 minimum is an integer branch") {
+    auto result =
+        generateLastOfBatch("CREATE TABLE t (a INTEGER);\n"
+                            "CREATE VIEW v AS SELECT CASE WHEN a < 0 THEN 1.5 WHEN a > 0 THEN -9223372036854775808 END "
+                            "AS x,\n"
+                            "                        CASE WHEN a < 0 THEN 1.5 ELSE -(-9223372036854775808) END AS y\n"
+                            "                 FROM t;");
+    REQUIRE(result.code == "struct [[= \"v\"_orm_name]] V {\n"
+                           "    std::optional<std::string> x;\n"
+                           "    double y = 0.0;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_view<V>(select(columns(case_<std::string>().when(c(&T::a) < 0, then(1.5))"
+                           ".when(c(&T::a) > 0, then((-9223372036854775807 - 1))).end(), "
+                           "case_<double>().when(c(&T::a) < 0, then(1.5)).else_(-(-9223372036854775808.0)).end()))));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("v", 2)});
+}
+
 // The column type the FROM tables know is what a branch naming one contributes, and an INTEGER
 // column holds values a `double` drops, so a column beside a REAL branch reaches the text that
 // keeps both. The `case_<R>` of the same column reads the branch through the schema type as well,

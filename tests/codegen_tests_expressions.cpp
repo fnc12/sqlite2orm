@@ -1406,7 +1406,7 @@ TEST_CASE("codegen: a NOT cast in a predicate argument carries its comment") {
 TEST_CASE("codegen: an AND or an OR quotes an operand sqlite_orm does not recognize") {
     SECTION("a MATCH, in both of the spellings that generate `match_t`") {
         REQUIRE(generate("a MATCH 'x' OR b MATCH 'y'") == R"(or_(c(match(&User::a, "x")), c(match(&User::b, "y"))))");
-        REQUIRE(generate("match(a, 'x') OR match(b, 'y')") ==
+        REQUIRE(generate("match('x', a) OR match('y', b)") ==
                 R"(or_(c(match(&User::a, "x")), c(match(&User::b, "y"))))");
         REQUIRE(generate("a MATCH 'x' AND b MATCH 'y'") == R"(c(match(&User::a, "x")) and match(&User::b, "y"))");
     }
@@ -1539,7 +1539,7 @@ TEST_CASE("codegen: an OR keeps a constant beside a MATCH in the SQL") {
         REQUIRE(generate("a MATCH 'x' OR 0") == R"(or_(c(match(&User::a, "x")), c(internal::literal_holder<int>{0})))");
         REQUIRE(generate("a MATCH 'x' OR TRUE") ==
                 R"(or_(c(match(&User::a, "x")), c(internal::literal_holder<bool>{true})))");
-        REQUIRE(generate("FALSE OR match(a, 'x')") ==
+        REQUIRE(generate("FALSE OR match('x', a)") ==
                 R"(or_(c(internal::literal_holder<bool>{false}), c(match(&User::a, "x"))))");
     }
     SECTION("a MATCH anywhere under the other operand, and the operator spelling given up for it") {

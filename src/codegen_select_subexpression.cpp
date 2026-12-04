@@ -308,6 +308,7 @@ namespace sqlite2orm {
         const bool collectsAliasColumnMembers = cteBodySelect && this->context.collectingAnchorCteAliasColumnMembers;
         if (collectsAliasColumnMembers) {
             this->context.anchorCteAliasColumnMembers.assign(selectNode.columns.size(), std::string{});
+            this->context.anchorCteColumnMembers.assign(selectNode.columns.size(), std::string{});
         }
         auto resultColumnCode = [&](size_t colIndex) -> std::string {
             const AstNode& columnExpression = *selectNode.columns.at(colIndex).expression;
@@ -316,6 +317,10 @@ namespace sqlite2orm {
             if (collectsAliasColumnMembers && resultColumn == code &&
                 this->context.emittedAliasColumnNode == &columnExpression) {
                 this->context.anchorCteAliasColumnMembers.at(colIndex) = this->context.emittedAliasColumnMember;
+            }
+            if (collectsAliasColumnMembers && resultColumn == code &&
+                this->context.emittedColumnNode == &columnExpression) {
+                this->context.anchorCteColumnMembers.at(colIndex) = this->context.emittedColumnMember;
             }
             return colExprWithBinding(colIndex, resultColumn);
         };
@@ -403,6 +408,27 @@ namespace sqlite2orm {
         this->context.pendingAnchorCteBindings.clear();
         if (collectsAliasColumnMembers) {
             this->context.collectingAnchorCteAliasColumnMembers = false;
+            // The CTE's column is named by the alias, or else by the column the result reads, and
+            // sqlite_orm refers to it through the member that column is read through.
+            for (size_t colIndex = 0; colIndex < selectNode.columns.size(); ++colIndex) {
+                const std::string& member = this->context.anchorCteColumnMembers.at(colIndex);
+                if (member.empty()) {
+                    continue;
+                }
+                const SelectColumn& column = selectNode.columns.at(colIndex);
+                std::string columnName;
+                if (!column.alias.empty()) {
+                    columnName = toLowerAscii(stripColumnAliasQuotes(column.alias));
+                } else if (auto* columnRef = dynamic_cast<const ColumnRefNode*>(column.expression.get())) {
+                    columnName = normalizeSqlIdentifier(columnRef->columnName);
+                } else if (auto* qualifiedRef = dynamic_cast<const QualifiedColumnRefNode*>(column.expression.get())) {
+                    columnName = normalizeSqlIdentifier(qualifiedRef->columnName);
+                } else {
+                    continue;
+                }
+                this->context.cteColumnMemberByPipeKey.emplace(this->context.anchorCteKey + "|" + columnName, member);
+            }
+            this->context.anchorCteColumnMembers.clear();
         }
         // Every clause after the result list resolves a name against its aliases first.
         this->context.selectResultColumnAliases = resultColumnAliases(selectNode);
@@ -437,10 +463,9 @@ namespace sqlite2orm {
                     return "column<" + cteIt->second + ">(" +
                            identifierToCppStringLiteral(stripIdentifierQuotes(colSql)) + ")";
                 }
-                auto baseIt = this->context.cteBaseStructByKey.find(tableKey);
-                if (baseIt != this->context.cteBaseStructByKey.end()) {
-                    return "column<" + cteIt->second + ">(&" + baseIt->second +
-                           "::" + this->context.structColumnMember(baseIt->second, colSql) + ")";
+                const std::string member = this->context.cteColumnMemberPointer(tableKey, colSql);
+                if (!member.empty()) {
+                    return "column<" + cteIt->second + ">(" + member + ")";
                 }
                 return "column<" + cteIt->second + ">(" + identifierToCppStringLiteral(stripIdentifierQuotes(colSql)) +
                        ")";

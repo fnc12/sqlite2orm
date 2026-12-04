@@ -23,6 +23,7 @@ namespace sqlite2orm {
                 context->cteBaseStructByKey.clear();
                 context->cteColumnNamesByTableKey.clear();
                 context->cteResultColumnNamesByTableKey.clear();
+                context->cteColumnMemberByPipeKey.clear();
                 context->activeWithCteStyle.reset();
                 context->withCteLegacyColVarByPipeKey.clear();
                 context->withCteCpp20MonikerVarByCteKey.clear();
@@ -176,6 +177,7 @@ namespace sqlite2orm {
         this->context.cteBaseStructByKey.clear();
         this->context.cteColumnNamesByTableKey.clear();
         this->context.cteResultColumnNamesByTableKey.clear();
+        this->context.cteColumnMemberByPipeKey.clear();
         for (size_t cteIndex = 0; cteIndex < ctes.size(); ++cteIndex) {
             const std::string cteKey = normalizeSqlIdentifier(ctes[cteIndex].cteName);
             if (!ctes[cteIndex].columnNames.empty()) {
@@ -235,6 +237,7 @@ namespace sqlite2orm {
             }
             this->context.anchorCteAliasColumnMembers.clear();
             this->context.collectingAnchorCteAliasColumnMembers = cte.columnNames.empty();
+            this->context.anchorCteKey = normalizeSqlIdentifier(cte.cteName);
             auto part = this->coordinator.tryCodegenSelectLikeSubquery(*cte.query, /*cteBodySelect=*/true);
             this->context.pendingAnchorCteBindings.clear();
             this->context.collectingAnchorCteAliasColumnMembers = false;

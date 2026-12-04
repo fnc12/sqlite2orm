@@ -80,6 +80,20 @@ namespace sqlite2orm {
         return std::find(names.begin(), names.end(), normalizeSqlIdentifier(columnName)) != names.end();
     }
 
+    std::string CodeGeneratorContext::cteColumnMemberPointer(std::string_view cteKeyNorm,
+                                                             std::string_view columnName) const {
+        const auto memberIterator =
+            this->cteColumnMemberByPipeKey.find(std::string(cteKeyNorm) + "|" + normalizeSqlIdentifier(columnName));
+        if (memberIterator != this->cteColumnMemberByPipeKey.end()) {
+            return memberIterator->second;
+        }
+        const auto baseIterator = this->cteBaseStructByKey.find(std::string(cteKeyNorm));
+        if (baseIterator == this->cteBaseStructByKey.end()) {
+            return {};
+        }
+        return "&" + baseIterator->second + "::" + this->structColumnMember(baseIterator->second, columnName);
+    }
+
     void CodeGeneratorContext::registerSourceTable(std::string_view tableName, std::vector<SourceTableColumn> columns) {
         this->sourceTableColumnsByNormalizedName[normalizeSqlIdentifier(tableName)] = std::move(columns);
     }

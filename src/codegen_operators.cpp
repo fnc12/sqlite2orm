@@ -100,6 +100,38 @@ namespace sqlite2orm {
         return {};
     }
 
+    bool binaryOperatorTakesCondition(BinaryOperator binaryOperator) {
+        switch (binaryOperator) {
+            case BinaryOperator::logicalOr:
+            case BinaryOperator::logicalAnd:
+            case BinaryOperator::equals:
+            case BinaryOperator::notEquals:
+            case BinaryOperator::concatenate:
+            case BinaryOperator::isOp:
+            case BinaryOperator::isNot:
+            case BinaryOperator::isDistinctFrom:
+            case BinaryOperator::isNotDistinctFrom:
+            case BinaryOperator::jsonArrow:
+            case BinaryOperator::jsonArrow2:
+                return true;
+            case BinaryOperator::lessThan:
+            case BinaryOperator::lessOrEqual:
+            case BinaryOperator::greaterThan:
+            case BinaryOperator::greaterOrEqual:
+            case BinaryOperator::add:
+            case BinaryOperator::subtract:
+            case BinaryOperator::multiply:
+            case BinaryOperator::divide:
+            case BinaryOperator::modulo:
+            case BinaryOperator::bitwiseAnd:
+            case BinaryOperator::bitwiseOr:
+            case BinaryOperator::shiftLeft:
+            case BinaryOperator::shiftRight:
+                return false;
+        }
+        return true;
+    }
+
     std::string_view jsonArrowOperatorText(BinaryOperator binaryOperator) {
         switch (binaryOperator) {
             case BinaryOperator::jsonArrow:

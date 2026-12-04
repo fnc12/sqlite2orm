@@ -145,6 +145,27 @@ namespace sqlite2orm {
         }
         castPredicate(rightCode, *binaryOp->rhs, true);
 
+        // sqlite_orm declares the arithmetic, the ordering comparisons and the bit operators only
+        // where one operand is an arithmetic operand or an operator argument, and an `exists_t` is
+        // a condition and nothing else: `exists(select(&U::b)) + 1` finds no `operator+`. A CAST
+        // makes it an operator argument and leaves what it stands for alone — SQLite answers
+        // EXISTS with the INTEGER 0 or 1, and `cast<bool>`, which sqlite_orm writes as a CAST to
+        // INTEGER, keeps both, typeof included. Every spelling offered carries it, so whichever
+        // side a variant quotes, the operand compiles.
+        const AstNode* castExistsOperand = nullptr;
+        if (!binaryOperatorTakesCondition(binaryOp->binaryOperator)) {
+            if (generatesExists(*binaryOp->lhs)) {
+                leftCode = "cast<bool>(" + leftCode + ")";
+                castExistsOperand = binaryOp->lhs.get();
+            }
+            if (generatesExists(*binaryOp->rhs)) {
+                rightCode = "cast<bool>(" + rightCode + ")";
+                if (!castExistsOperand) {
+                    castExistsOperand = binaryOp->rhs.get();
+                }
+            }
+        }
+
         // sqlite_orm reads the operand types to decide what an AND or an OR may build at all.
         // `operator&&` is declared only where one operand is a condition or an operator
         // argument, so `a + 1 AND a + 2` finds no overload; `or_()` and `and_()` assert that
@@ -365,6 +386,9 @@ namespace sqlite2orm {
         if (castPredicateOperand) {
             this->context.recordComment(sourceSpanComment(kCommentPredicateGroupingCast, *castPredicateOperand));
         }
+        if (castExistsOperand) {
+            this->context.recordComment(sourceSpanComment(kCommentExistsOperandCast, *castExistsOperand));
+        }
         if (binaryOp->binaryOperator == BinaryOperator::isDistinctFrom ||
             binaryOp->binaryOperator == BinaryOperator::isNotDistinctFrom) {
             // The spelling is the whole expression's, operator and operands together.
@@ -533,6 +557,16 @@ namespace sqlite2orm {
             this->context.recordComment(sourceSpanComment(kCommentConcatenationCast, *unaryOp->operand));
         }
 
+        // `~` is declared, like the binary bit operators, only over an arithmetic operand or an
+        // operator argument, so `~exists(…)` does not compile either; the CAST around the EXISTS is
+        // the one those operators get.
+        const bool castsExistsOperand =
+            unaryOp->unaryOperator == UnaryOperator::bitwiseNot && generatesExists(*unaryOp->operand);
+        if (castsExistsOperand) {
+            operandCode = "cast<bool>(" + operandCode + ")";
+            this->context.recordComment(sourceSpanComment(kCommentExistsOperandCast, *unaryOp->operand));
+        }
+
         // A column reference under a NOT is generated as a column pointer rather than wrapped in
         // `c(...)`; the two forms stand in the same place, so the wrapper is skipped for it.
         const bool wrapsOperandInC = operandLeaf && !operandNoWrap && !nodeGeneratesColumnPointer(&operandNode);
@@ -556,7 +590,7 @@ namespace sqlite2orm {
         }
 
         SpannedCode operandStr;
-        if (castsNegatedOperand || castsConcatenatedOperand) {
+        if (castsNegatedOperand || castsConcatenatedOperand || castsExistsOperand) {
             // A CAST delimits itself, both in C++ and in the SQL sqlite_orm serializes.
             operandStr = operandCode;
         } else if (operandIsAddedToZeroUnderNot) {

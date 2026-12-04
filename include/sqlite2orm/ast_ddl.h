@@ -124,10 +124,14 @@ namespace sqlite2orm {
     /**
      *  `conflict` is the `ON CONFLICT <algorithm>` SQLite takes after the column list of a
      *  table-level key: `PRIMARY KEY(a) ON CONFLICT REPLACE`, `UNIQUE(a) ON CONFLICT IGNORE`.
+     *  `autoincrement` is the `AUTOINCREMENT` SQLite takes inside the parentheses of a table-level
+     *  `PRIMARY KEY`, after the last column: `PRIMARY KEY(id DESC AUTOINCREMENT)`. A `UNIQUE` has
+     *  no such place.
      */
     struct TablePrimaryKey {
         std::vector<KeyColumn> columns;
         ConflictClause conflict = ConflictClause::none;
+        bool autoincrement = false;
 
         bool operator==(const TablePrimaryKey&) const = default;
     };

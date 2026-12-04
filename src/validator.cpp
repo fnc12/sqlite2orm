@@ -204,6 +204,46 @@ namespace sqlite2orm {
                     }
                 }
             }
+            // The same rule for the AUTOINCREMENT spelled inside a table-level key,
+            // `PRIMARY KEY(id AUTOINCREMENT)`: one term naming a column declared INTEGER, in a
+            // rowid table. Unlike on the column, a DESC (or a collation) there leaves the key the
+            // rowid alias, so sqlite3 takes `PRIMARY KEY(id DESC AUTOINCREMENT)`. A key over more
+            // than one term — `PRIMARY KEY(a, b AUTOINCREMENT)`, even `PRIMARY KEY(id, id
+            // AUTOINCREMENT)` — and a name the table does not declare are refused for the type.
+            // Checked against sqlite3 3.51.0.
+            for (const auto& tablePrimaryKey: createTable->primaryKeys) {
+                if (!tablePrimaryKey.autoincrement) {
+                    continue;
+                }
+                std::string keyColumnNames;
+                for (const auto& keyColumn: tablePrimaryKey.columns) {
+                    if (!keyColumnNames.empty()) {
+                        keyColumnNames += ", ";
+                    }
+                    keyColumnNames += keyColumn.name;
+                }
+                bool integerColumn = false;
+                if (tablePrimaryKey.columns.size() == 1) {
+                    const std::string keyName = normalizeSqlName(tablePrimaryKey.columns.front().name);
+                    for (const auto& col: createTable->columns) {
+                        if (normalizeSqlName(col.name) == keyName) {
+                            integerColumn = normalizeSqlName(col.typeName) == "integer";
+                            break;
+                        }
+                    }
+                }
+                if (!integerColumn) {
+                    errors.push_back(
+                        ValidationError{"AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY: " + keyColumnNames,
+                                        createTable->location,
+                                        "CreateTableNode"});
+                } else if (createTable->withoutRowid) {
+                    errors.push_back(
+                        ValidationError{"AUTOINCREMENT not allowed on WITHOUT ROWID tables: " + keyColumnNames,
+                                        createTable->location,
+                                        "CreateTableNode"});
+                }
+            }
             // STRICT is not an error: codegen converts the table as non-strict and warns.
         } else if (auto* compoundNode = dynamic_cast<const CompoundSelectNode*>(&astNode)) {
             for (const auto& childSelect: compoundNode->selects) {

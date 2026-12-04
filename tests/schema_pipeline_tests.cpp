@@ -4815,6 +4815,32 @@ TEST_CASE("processMultiSql: a subquery in a slot sqlite_orm has no form for comp
     }
 }
 
+// COALESCE, IFNULL, NULLIF and IIF over a call sqlite_orm declares `std::unique_ptr` have no result
+// type unless they spell one: `coalesce(sum(&U::b).over(order_by(&U::b)), 1)` stopped on `no type
+// named 'type' in column_result_t<…over_t…>`, and so did the plain `coalesce(max(&U::b), 1)`.
+TEST_CASE("processMultiSql: a call over an std::unique_ptr aggregate compiles") {
+    const std::string schema = "CREATE TABLE t(a INTEGER, b TEXT);"
+                               "CREATE TABLE u(b INTEGER, c TEXT);"
+                               "CREATE TABLE w(b INTEGER);";
+    const std::vector<std::string> statements{
+        "SELECT coalesce(sum(b) OVER (ORDER BY b), 1) FROM u;",
+        "SELECT coalesce((SELECT sum(b) OVER (ORDER BY b) FROM u), 1) FROM u;",
+        "SELECT coalesce(max(b), 1) FROM u;",
+        "SELECT coalesce(min(b) OVER (), b) FROM u;",
+        "SELECT coalesce(sum(b) FILTER (WHERE b > 0), 1) FROM u;",
+        "SELECT coalesce(sum(b) OVER (), c) FROM u;",
+        "SELECT ifnull(max(c) OVER (), 'x') FROM u;",
+        "SELECT nullif(sum(b) OVER (), 0) FROM u;",
+        "SELECT nullif(avg(b) OVER (), sum(b) OVER ()) FROM u;",
+        "SELECT iif(b > 0, abs(b), 0) FROM u;",
+        "SELECT a FROM t WHERE a > coalesce((SELECT max(b) FROM w), 0);",
+    };
+    for (const std::string& statement: statements) {
+        INFO(statement);
+        requireStatementCompiles(schema, statement);
+    }
+}
+
 // A line break is a character SQLite takes in a quoted name (sqlite3 3.51.0 creates `"new<LF>line"`
 // and `sqlite_master` hands it back as written). Written through into the C++ literal it ended the
 // line before the closing quote, and the header stopped compiling on `missing terminating "

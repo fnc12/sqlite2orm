@@ -1581,6 +1581,64 @@ TEST_CASE("codegen: a result column over schema columns of two C++ types spells 
     REQUIRE(result.warnings.empty());
 }
 
+// sqlite_orm declares `sum`, `max`, `min`, `abs` and the other nullable aggregates `std::unique_ptr`,
+// and `std::common_type` reduces such a pointer with no plain value, so COALESCE, IFNULL, NULLIF and
+// IIF over one have no result type at all — `column_result_t<…over_t…>` has no `type`, whether the
+// call is written plainly, with a FILTER, with an OVER, or as the one column of a scalar subquery.
+// The call spells the type the value is read back as instead. SQLite answers `sum` and `abs` of an
+// integer with an integer (`typeof(sum(b))` is `integer`, 3.51), so those spell the integer.
+TEST_CASE("codegen: a call over an std::unique_ptr aggregate spells the type it is read as") {
+    const std::string schema = "CREATE TABLE t(a INTEGER, b TEXT); CREATE TABLE u(b INTEGER, c TEXT); ";
+    auto result = generateLastOfBatch(schema + "SELECT coalesce(sum(b) OVER (ORDER BY b), 1) FROM u;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(coalesce<int64_t>(sum(&U::b).over(order_by(&U::b)), 1)));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch(schema + "SELECT coalesce((SELECT sum(b) OVER (ORDER BY b) FROM u), 1) FROM u;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(coalesce<int64_t>(select(sum(&U::b).over(order_by(&U::b))), 1)), "
+            "from<U>());");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch(schema + "SELECT coalesce(max(b), 1) FROM u;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<int64_t>(max(&U::b), 1)));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch(schema + "SELECT coalesce(sum(b) FILTER (WHERE b > 0), 1) FROM u;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(coalesce<int64_t>(sum(&U::b).filter(where(c(&U::b) > 0)), 1)));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch(schema + "SELECT ifnull(max(c) OVER (), 'x') FROM u;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(ifnull<std::string>(max(&U::c).over(), \"x\")));");
+    REQUIRE(result.warnings.size() == 1);
+
+    result = generateLastOfBatch(schema + "SELECT nullif(sum(b) OVER (), 0) FROM u;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(nullif<int64_t>(sum(&U::b).over(), 0)));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch(schema + "SELECT iif(b > 0, abs(b), 0) FROM u;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(iif<int64_t>(c(&U::b) > 0, sqlite_orm::abs(&U::b), 0)));");
+    REQUIRE(result.warnings.empty());
+
+    // A `sum` next to a text: no number takes both, so the call is read back as text and says so.
+    result = generateLastOfBatch(schema + "SELECT coalesce(sum(b) OVER (), c) FROM u;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(sum(&U::b).over(), &U::c)));");
+    REQUIRE(result.warnings.size() == 1);
+    REQUIRE(result.warnings.at(0).message ==
+            "result column computed with `coalesce` comes back as text: sqlite_orm types the call as the common "
+            "C++ type of its arguments, and a `sum` call typed `std::unique_ptr<double>` next to a column typed "
+            "`std::optional<std::string>` has none, so the call is generated as `coalesce<std::string>(…)` — a "
+            "number comes back as its digits. Spell the result type the call answers with where it is known");
+
+    // The window functions proper and `count`, `avg`, `total` are declared a plain value and reduce.
+    result =
+        generateLastOfBatch(schema + "SELECT coalesce(row_number() OVER (), 1), coalesce(count(b) OVER (), 1) FROM u;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(columns(coalesce(row_number().over(), 1), coalesce(count(&U::b).over(), 1)));");
+}
+
 // The type of a call argument is the type of the field the form the emitter wrote names, so a
 // reference the generated code does NOT write as `&T::a` types nothing here — whatever name the
 // SQL spells it under. A column of a CTE comes out as `column<cte_0>(…)`, a column of a view of

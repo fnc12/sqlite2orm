@@ -2239,12 +2239,14 @@ TEST_CASE("codegen: a call typed by the common type of its arguments keeps a typ
 // An argument whose type is not named by the generated code — a nested call, an operator, a bind
 // parameter, a column no schema in the batch types — is typed by sqlite_orm out of what it is
 // built over, and that type can be the one every other argument reduces to. Such a call is left
-// alone, which leaves the hole the schema-less cases here stand for: `coalesce(abs(a), 'x')` does
-// not compile, and nothing at this level can tell that it does not.
+// alone, which leaves the hole the schema-less cases here stand for: `coalesce(a + 1, 'x')` does
+// not compile, and nothing at this level can tell that it does not. A call sqlite_orm declares
+// `std::unique_ptr` is the exception: that one reduces with nothing whatever the other argument
+// is, so `coalesce(abs(a), 'x')` spells the text it can always be read back as.
 TEST_CASE("codegen: a call typed by the common type of its arguments leaves an untyped argument alone") {
     REQUIRE(generate("coalesce(a, 1)") == "coalesce(&User::a, 1)");
     REQUIRE(generate("coalesce(a, 'x')") == "coalesce(&User::a, \"x\")");
-    REQUIRE(generate("coalesce(abs(a), 'x')") == "coalesce(sqlite_orm::abs(&User::a), \"x\")");
+    REQUIRE(generate("coalesce(abs(a), 'x')") == "coalesce<std::string>(sqlite_orm::abs(&User::a), \"x\")");
     REQUIRE(generate("coalesce(a + 1, 'x')") == "coalesce(c(&User::a) + 1, \"x\")");
     REQUIRE(generate("coalesce(:p, 'x')") == "coalesce(p, \"x\")");
 }

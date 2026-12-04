@@ -2402,6 +2402,26 @@ TEST_CASE("runtime: an integer beside a REAL is read back through text without r
                            "9007199254740993") == std::vector<std::string>{"9.0072e+15"});
 }
 
+// A COALESCE over a `sum` reads the integer SQLite answers back whole: sqlite3 3.51 answers
+// `coalesce(sum(a) OVER (), 1)` over a row holding 9007199254740993 with that very integer, typeof
+// `integer`, which the `double` sqlite_orm declares `sum` with would round to 9.0072e+15.
+TEST_CASE("runtime: a call over an std::unique_ptr aggregate reads the integer back whole") {
+    const std::vector<std::string> statements{
+        generateLastOfBatch("CREATE TABLE user(a INTEGER); SELECT coalesce(sum(a) OVER (), 1) FROM user;").code,
+        generateLastOfBatch("CREATE TABLE user(a INTEGER); SELECT coalesce(max(a), 1) FROM user;").code,
+        generateLastOfBatch("CREATE TABLE user(a INTEGER); SELECT coalesce((SELECT sum(a) FROM user), 1) FROM user;")
+            .code,
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(as_optional(coalesce<int64_t>(sum(&User::a).over(), 1)));",
+                "auto rows = storage.select(as_optional(coalesce<int64_t>(max(&User::a), 1)));",
+                "auto rows = storage.select(as_optional(coalesce<int64_t>(select(sum(&User::a)), 1)), from<User>());",
+            });
+    REQUIRE(selectedValues(statements, "std::optional<int64_t>", "9007199254740993") ==
+            std::vector<std::string>{"9007199254740993", "9007199254740993", "9007199254740993"});
+}
+
 // A call in a subquery over a FROM of its own spells its result type, and the result column is
 // widened around it: left unwidened, the spelled `std::string` read the NULL back as the empty
 // string. sqlite3 3.51 answers NULL for `(SELECT nullif(a, 1) FROM user)` over a row holding NULL,

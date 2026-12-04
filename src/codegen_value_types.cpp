@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace sqlite2orm {
 
@@ -560,6 +561,12 @@ namespace sqlite2orm {
             std::string arithmeticType;
             /** How a warning names this type, e.g. "an `int`". */
             std::string description;
+            /**
+             *  Whether sqlite_orm types the argument as an `std::unique_ptr` around the value
+             *  described above — see `generatedUniquePointerCall`. `std::common_type` reduces such
+             *  a pointer with no plain value, so a call holding one has to spell its result type.
+             */
+            bool heldByPointer = false;
         };
 
         /**
@@ -619,15 +626,133 @@ namespace sqlite2orm {
         }
 
         /**
-         *  The C++ type a call argument is generated as, for the two kinds of argument the
-         *  generated code names the type of: a constant, spelled out in the call itself, and a
-         *  column, read back as the field the generated struct declares for it. Every other
-         *  argument — a nested call, an operator, a bind parameter, a subquery — is typed by
-         *  sqlite_orm out of what it is built over, which is not answered here, and a call holding
-         *  one is left as it is generated.
+         *  The call `argument` comes out as — written plainly, with a FILTER or with an OVER, or as
+         *  the one result column of a scalar subquery, which sqlite_orm types as that column — and
+         *  null for every other argument.
+         */
+        const FunctionCallNode* generatedResultCall(const AstNode& argument) {
+            const AstNode& generatedNode = generatedOperandNode(argument);
+            if (auto* subquery = dynamic_cast<const SubqueryNode*>(&generatedNode)) {
+                auto* select = dynamic_cast<const SelectNode*>(subquery->select.get());
+                if (!select || select->columns.size() != 1 || !select->columns.front().expression) {
+                    return nullptr;
+                }
+                return generatedResultCall(*select->columns.front().expression);
+            }
+            return dynamic_cast<const FunctionCallNode*>(&generatedNode);
+        }
+
+        /**
+         *  The call `argument` comes out as where sqlite_orm declares that call `std::unique_ptr`:
+         *  `abs`, `max`, `min`, `median`, the three `percentile` aggregates, `sqlite_offset`,
+         *  `sqlite_compileoption_get` and `sum`, written plainly, with a FILTER or with an OVER —
+         *  the `filtered_aggregate_function_t` and the `over_t` are typed as the call they wrap —
+         *  and a scalar subquery whose one result column is such a call, typed as that column.
+         *  Checked against the pinned headers: `coalesce(sum(&U::b).over(), 1)`,
+         *  `coalesce(max(&U::b), 1)` and `coalesce(select(max(&U::b).over()), 1)` do not compile,
+         *  while `count`, `avg`, `total`, `group_concat` and the window functions proper
+         *  (`row_number`, `lag`, `first_value`, …) are declared a plain value and do.
+         */
+        const FunctionCallNode* generatedUniquePointerCall(const AstNode& argument) {
+            const FunctionCallNode* functionCall = generatedResultCall(argument);
+            if (!functionCall || functionCall->star) {
+                return nullptr;
+            }
+            const std::string functionLower = toLowerAscii(functionCall->name);
+            constexpr std::string_view pointerFunctions[] = {"abs",
+                                                             "max",
+                                                             "median",
+                                                             "min",
+                                                             "percentile",
+                                                             "percentile_cont",
+                                                             "percentile_disc",
+                                                             "sqlite_compileoption_get",
+                                                             "sqlite_offset",
+                                                             "sum"};
+            if (std::find(std::begin(pointerFunctions), std::end(pointerFunctions), functionLower) ==
+                std::end(pointerFunctions)) {
+                return nullptr;
+            }
+            return functionCall;
+        }
+
+        std::optional<ArgumentCppType> generatedArgumentCppType(const AstNode& argument,
+                                                                const ReferencedColumnResolver& resolveColumn);
+
+        /**
+         *  The value an `std::unique_ptr` call holds, as the pinned headers declare it: `double`
+         *  for `abs`, `sum`, `median` and the `percentile` aggregates — but the integer SQLite
+         *  answers `sum` and `abs` of an integer argument with —, `sqlite_int64` for
+         *  `sqlite_offset`, `std::string` for `sqlite_compileoption_get`, and the type of the first
+         *  argument for `max` and `min`. Where that one is not known here, the value is taken for
+         *  a text: that is what a call that has to spell its result type over it is read back as.
+         *  The scalar `max(b, 1.5)` is typed by its first argument too — sqlite_orm declares it
+         *  `argument<0>` — so `coalesce(max(b, 1.5), 1)` spells `int64_t` and reads 1.5 back as 1,
+         *  just as the plain `max(&U::b, 1.5)` sqlite_orm types itself does.
+         */
+        ArgumentCppType uniquePointerCallCppType(const FunctionCallNode& functionCall,
+                                                 const ReferencedColumnResolver& resolveColumn) {
+            const std::string functionLower = toLowerAscii(functionCall.name);
+            ArgumentCppType type;
+            if (functionLower == "max" || functionLower == "min") {
+                const AstNode* first = functionCall.arguments.empty() ? nullptr : functionCall.arguments.front().get();
+                std::optional<ArgumentCppType> firstType =
+                    first ? generatedArgumentCppType(*first, resolveColumn) : std::nullopt;
+                if (!firstType) {
+                    type.kind = ArgumentTypeKind::text;
+                    type.description = "a `" + functionLower + "` call typed `std::unique_ptr` of its argument";
+                    type.heldByPointer = true;
+                    return type;
+                }
+                type = std::move(*firstType);
+                type.optionalFieldType.clear();
+            } else if (functionLower == "sqlite_compileoption_get") {
+                type.kind = ArgumentTypeKind::text;
+            } else if (functionLower == "sqlite_offset") {
+                type.arithmeticType = "int64_t";
+            } else {
+                type.arithmeticType = "double";
+                if (functionLower == "sum" || functionLower == "abs") {
+                    // SQLite answers these over integers with an integer — `typeof(sum(b))` over
+                    // an INTEGER column is `integer` — which a `double` would round past 2^53.
+                    const AstNode* first =
+                        functionCall.arguments.empty() ? nullptr : functionCall.arguments.front().get();
+                    const std::optional<ArgumentCppType> firstType =
+                        first ? generatedArgumentCppType(*first, resolveColumn) : std::nullopt;
+                    if (firstType && firstType->kind == ArgumentTypeKind::arithmetic &&
+                        firstType->arithmeticType != "double") {
+                        type.arithmeticType = functionLower == "sum" ? "int64_t" : firstType->arithmeticType;
+                    }
+                }
+            }
+            // The description names the pointer sqlite_orm declares, not the integer read back.
+            std::string valueType = functionLower == "sum" || functionLower == "abs" ? "double" : type.arithmeticType;
+            if (type.kind == ArgumentTypeKind::text) {
+                valueType = "std::string";
+            } else if (type.kind == ArgumentTypeKind::blob) {
+                valueType = "std::vector<char>";
+            } else if (type.kind == ArgumentTypeKind::null) {
+                valueType = "std::nullptr_t";
+            }
+            type.description = "a `" + functionLower + "` call typed `std::unique_ptr<" + valueType + ">`";
+            type.heldByPointer = true;
+            return type;
+        }
+
+        /**
+         *  The C++ type a call argument is generated as, for the kinds of argument the generated
+         *  code names the type of: a constant, spelled out in the call itself, a column, read back
+         *  as the field the generated struct declares for it, and a call sqlite_orm declares
+         *  `std::unique_ptr` — see `generatedUniquePointerCall`. Every other argument — a nested
+         *  call, an operator, a bind parameter, a subquery — is typed by sqlite_orm out of what it
+         *  is built over, which is not answered here, and a call holding one is left as it is
+         *  generated.
          */
         std::optional<ArgumentCppType> generatedArgumentCppType(const AstNode& argument,
                                                                 const ReferencedColumnResolver& resolveColumn) {
+            if (const FunctionCallNode* pointerCall = generatedUniquePointerCall(argument)) {
+                return uniquePointerCallCppType(*pointerCall, resolveColumn);
+            }
             if (const std::optional<GeneratedValueCppType> valueType = generatedValueCppType(argument)) {
                 const std::optional<ArgumentTypeKind> kind = constantValueKind(*valueType);
                 if (!kind) {
@@ -653,8 +778,57 @@ namespace sqlite2orm {
                                    "a column typed `" + fieldType + "`"};
         }
 
+        /**
+         *  The value a call sqlite_orm declares a plain value of holds — `double` for `avg` and
+         *  `total`, `int` for `count`, `std::string` for `group_concat` and `string_agg` — written
+         *  plainly, with a FILTER or an OVER, or as the column of a scalar subquery; empty for
+         *  every other argument. Only asked for next to an `std::unique_ptr` argument, which makes
+         *  the call spell its result type: that type is then the common one of these values.
+         */
+        std::optional<ArgumentCppType> plainValueCallCppType(const AstNode& argument) {
+            const FunctionCallNode* functionCall = generatedResultCall(argument);
+            if (!functionCall) {
+                return std::nullopt;
+            }
+            const std::string functionLower = toLowerAscii(functionCall->name);
+            if (functionLower == "avg" || functionLower == "total") {
+                return ArgumentCppType{ArgumentTypeKind::arithmetic,
+                                       {},
+                                       "double",
+                                       "a `" + functionLower + "` call typed `double`"};
+            }
+            if (functionLower == "count") {
+                return ArgumentCppType{ArgumentTypeKind::arithmetic, {}, "int", "a `count` call typed `int`"};
+            }
+            if (functionLower == "group_concat" || functionLower == "string_agg") {
+                return ArgumentCppType{ArgumentTypeKind::text,
+                                       {},
+                                       {},
+                                       "a `" + functionLower + "` call typed `std::string`"};
+            }
+            return std::nullopt;
+        }
+
+        /**
+         *  The arithmetic type `std::common_type` reduces two arithmetic types to: `double` over
+         *  any `double`, then `int64_t`, `int`, `bool`. Unlike `widerInferredCppType` it takes an
+         *  `int64_t` next to a `double` to the `double` — that is the type sqlite_orm itself gives
+         *  such a call where no `std::unique_ptr` takes part.
+         */
+        std::string_view arithmeticCommonType(std::string_view left, std::string_view right) {
+            for (std::string_view type: {"double", "int64_t", "int"}) {
+                if (left == type || right == type) {
+                    return type;
+                }
+            }
+            return "bool";
+        }
+
         /** Whether `std::common_type` reduces these two argument types to one. */
         bool argumentTypesHaveACommonType(const ArgumentCppType& first, const ArgumentCppType& second) {
+            if (first.heldByPointer || second.heldByPointer) {
+                return false;
+            }
             if (first.kind != second.kind) {
                 // A `std::string` is constructible from a `std::nullptr_t` through its
                 // `const char*` constructor, which makes the two one type; nothing else here
@@ -733,11 +907,12 @@ namespace sqlite2orm {
             /**
              *  The one number every reduced argument that carries a value fits in, where there is
              *  one, and empty where a text, a BLOB, an argument of an unknown type or a pair with
-             *  no number above it — an `int64_t` next to a `double` — takes part. A NULL carries
-             *  no value type — SQLite's answer for such a call is always another argument — so it
-             *  does not take part in this, and neither does the `std::optional` wrapper a nullable
-             *  column arrives in: the value read back is the number either way. Where this is set
-             *  the call is read back as that very number, and nothing about it is worth reporting.
+             *  no number above it — an `int64_t` next to a `double`, unless an `std::unique_ptr`
+             *  takes part — takes part. A NULL carries no value type — SQLite's answer for such a
+             *  call is always another argument — so it does not take part in this, and neither
+             *  does the `std::optional` wrapper a nullable column arrives in: the value read back
+             *  is the number either way. Where this is set the call is read back as that very
+             *  number, and nothing about it is worth reporting.
              */
             std::string narrowedResultType;
         };
@@ -756,6 +931,7 @@ namespace sqlite2orm {
             const std::string lowerName = toLowerAscii(functionCall.name);
             const std::vector<size_t> indexes = commonArgumentTypeIndexes(lowerName, functionCall.arguments.size());
             std::vector<ArgumentCppType> types;
+            std::vector<const AstNode*> untypedArguments;
             for (size_t index: indexes) {
                 const AstNodePointer& argument = functionCall.arguments.at(index);
                 if (!argument) {
@@ -763,11 +939,44 @@ namespace sqlite2orm {
                 }
                 std::optional<ArgumentCppType> type = generatedArgumentCppType(*argument, resolveColumn);
                 if (!type) {
-                    // One argument left untyped is enough to leave the whole call alone: the type
-                    // it brings can be the one every other argument reduces to.
-                    return std::nullopt;
+                    untypedArguments.push_back(argument.get());
+                    continue;
                 }
                 types.push_back(std::move(*type));
+            }
+            const bool holdsPointer = std::any_of(types.begin(), types.end(), [](const ArgumentCppType& type) {
+                return type.heldByPointer;
+            });
+            if (holdsPointer) {
+                // The call spells its result type anyway, so an `avg`, a `count` next to the
+                // pointer is worth typing: the type spelled is then the common one of their values.
+                std::erase_if(untypedArguments, [&types](const AstNode* argument) {
+                    std::optional<ArgumentCppType> type = plainValueCallCppType(*argument);
+                    if (type) {
+                        types.push_back(std::move(*type));
+                    }
+                    return type.has_value();
+                });
+            }
+            const bool holdsUntypedArgument = !untypedArguments.empty();
+            if (holdsUntypedArgument) {
+                // One argument left untyped is enough to leave the whole call alone: the type it
+                // brings can be the one every other argument reduces to. Not where an
+                // `std::unique_ptr` takes part, though: that one reduces with nothing, and the call
+                // is spelled as text, which reads back whatever the untyped argument holds.
+                const auto pointer = std::find_if(types.begin(), types.end(), [](const ArgumentCppType& type) {
+                    return type.heldByPointer;
+                });
+                if (pointer == types.end()) {
+                    return std::nullopt;
+                }
+                CommonArgumentTypeClash clash{
+                    *pointer,
+                    ArgumentCppType{ArgumentTypeKind::text, {}, {}, "an argument of a type not known here"}};
+                for (const ArgumentCppType& type: types) {
+                    clash.holdsBlob = clash.holdsBlob || type.kind == ArgumentTypeKind::blob;
+                }
+                return clash;
             }
             // The first pair without a common type is the one the report names; a COALESCE can
             // be written with more arguments than two, and every pair of them has to reduce. A
@@ -812,7 +1021,17 @@ namespace sqlite2orm {
                         valueType = "std::vector<char>";
                         break;
                 }
-                widest = widest.empty() ? std::string(valueType) : widerInferredCppType(widest, valueType);
+                if (widest.empty()) {
+                    widest = std::string(valueType);
+                } else if (holdsPointer && type.kind == ArgumentTypeKind::arithmetic &&
+                           cppFieldTypeKind(widest) == ArgumentTypeKind::arithmetic) {
+                    // A pointer makes the call spell a type sqlite_orm would otherwise reduce the
+                    // values to itself, and it reduces an `int64_t` next to a `double` to the
+                    // `double`: `coalesce(sum(b), 1.5)` is `coalesce<double>`, not text.
+                    widest = std::string(arithmeticCommonType(widest, valueType));
+                } else {
+                    widest = widerInferredCppType(widest, valueType);
+                }
             }
             if (widest == "bool" || widest == "int" || widest == "int64_t" || widest == "double") {
                 clash->narrowedResultType = std::move(widest);

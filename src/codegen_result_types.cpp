@@ -732,6 +732,12 @@ namespace sqlite2orm {
         return false;
     }
 
+    bool selectResultNeedsBoolCast(const AstNode& astNode) {
+        // A COLLATE and a unary plus emit their operand and nothing else, so the operand is what
+        // the result column comes out as.
+        return dynamic_cast<const ExistsNode*>(&generatedOperandNode(astNode)) != nullptr;
+    }
+
     std::optional<CodegenWarning> selectResultDoublePrecisionWarning(const AstNode& astNode) {
         const ArithmeticOperatorNode arithmetic = doubleTypedResultOperator(astNode);
         if (arithmetic.operatorText.empty()) {
@@ -1236,6 +1242,11 @@ namespace sqlite2orm {
             dynamic_cast<const LikeNode*>(&generatedNode) || dynamic_cast<const GlobNode*>(&generatedNode)) {
             // `between_t`, `in_t`, `like_t`, `glob_t` and the `negated_condition_t` a NOT form
             // comes out as are all typed `bool`.
+            return "bool";
+        }
+        if (dynamic_cast<const ExistsNode*>(&generatedNode)) {
+            // Read back through the `cast<bool>` a result column wraps it in
+            // (`selectResultNeedsBoolCast`).
             return "bool";
         }
         if (auto* castNode = dynamic_cast<const CastNode*>(&generatedNode)) {

@@ -46,6 +46,7 @@ namespace sqlite2orm {
     CodeGenResult SelectCodeGenerator::generateSelect(const SelectNode& selectNode) {
         std::vector<CodegenWarning> selectWarnings;
         std::vector<DecisionPoint> selectDecisionPoints;
+        const size_t commentMark = this->context.commentMark();
         // Consume the WITH-outer flag here so it applies only to this (top-level) select, not to any
         // nested subselect generated while producing it.
         const bool forceOuterAsterisk = this->context.withOuterSelect;
@@ -293,7 +294,8 @@ namespace sqlite2orm {
             // A result column is what the caller reads back, so it is here — and not in the
             // expression generator, whose code also serves a WHERE or an ORDER BY — that an
             // expression sqlite_orm types too narrowly is widened: `as_optional` for a value that
-            // can be NULL, `cast<int64_t>` for a bitwise one that can leave the int32 range, and a
+            // can be NULL, `cast<int64_t>` for a bitwise one that can leave the int32 range,
+            // `cast<bool>` for an EXISTS sqlite_orm gives no result type at all, and a
             // warning for the arithmetic operators, whose `double` no CAST can widen without
             // truncating the REAL they answer with. Warnings dedupe by message, so several columns
             // computed with the same operator report once, anchored at the first of them.
@@ -315,6 +317,10 @@ namespace sqlite2orm {
                 if (selectResultNeedsIntegerCast(*column.expression)) {
                     colCode = "cast<int64_t>(" + colCode + ")";
                     this->context.recordComment(sourceSpanComment(kCommentBitwiseResultCast, *column.expression));
+                }
+                if (selectResultNeedsBoolCast(*column.expression)) {
+                    colCode = "cast<bool>(" + colCode + ")";
+                    this->context.recordComment(sourceSpanComment(kCommentExistsResultCast, *column.expression));
                 }
                 if (selectResultNeedsAsOptional(*column.expression, this->context)) {
                     colCode = "as_optional(" + colCode + ")";
@@ -572,6 +578,9 @@ namespace sqlite2orm {
         }
 
         if (inferredFromWouldBeInvented(selectNode, this->context)) {
+            // The statement ends up as a placeholder, so a comment explaining a form of its result
+            // columns — the CAST around an EXISTS or a bitwise operator — has no code left to explain.
+            this->context.discardCommentsSince(commentMark);
             CodeGenResult carried;
             carried.decisionPoints = std::move(selectDecisionPoints);
             carried.warnings = std::move(selectWarnings);

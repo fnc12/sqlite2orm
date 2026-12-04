@@ -145,6 +145,7 @@ namespace sqlite2orm {
     extern const std::string kCommentNegatedConditionCast;
     extern const std::string kCommentConcatenationCast;
     extern const std::string kCommentBitwiseResultCast;
+    extern const std::string kCommentExistsResultCast;
     extern const std::string kCommentOrTokenCallSpelling;
     extern const std::string kCommentOrMatchLiteralKept;
     extern const std::string kCommentDistinctFromSqliteVersion;
@@ -1116,6 +1117,14 @@ namespace sqlite2orm {
      *  truncate the value instead of carrying it.
      */
     bool selectResultNeedsIntegerCast(const AstNode& astNode);
+    /**
+     *  Whether a SELECT result column has to be generated as `cast<bool>(...)` to compile at all.
+     *  sqlite_orm declares no result type for `exists_t`, so `select(exists(…))` has no row type to
+     *  read back, while every other predicate it has — `not exists(…)` included — is typed `bool`.
+     *  SQLite answers EXISTS with the INTEGER 0 or 1, never a NULL, and a CAST to INTEGER — which
+     *  is what sqlite_orm writes for a `bool` — keeps both, `typeof` included.
+     */
+    bool selectResultNeedsBoolCast(const AstNode& astNode);
     /**
      *  The warning a SELECT result column whose value sqlite_orm reads back through a `double`
      *  carries, or nullopt when a `double` is known to hold it. sqlite_orm types `+`, `-`, `*`,

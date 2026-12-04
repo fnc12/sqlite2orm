@@ -1341,8 +1341,10 @@ TEST_CASE("codegen: an operator over a NULL test or an EXISTS is not widened") {
     REQUIRE(generate("SELECT (a IS NOT NULL) + 1 FROM users;") ==
             "auto rows = storage.select(cast<int64_t>(is_not_null(&Users::a)) + 1);");
     REQUIRE(generate("SELECT NOT (a IS NULL) FROM users;") == "auto rows = storage.select(not (is_null(&Users::a)));");
+    // The CAST around the EXISTS is what lets `+` compile at all ("codegen: an EXISTS under an
+    // arithmetic, ordering or bit operator is cast to a bool"); it widens nothing.
     REQUIRE(generate("SELECT EXISTS(SELECT 1) + 1 FROM users;") ==
-            "auto rows = storage.select(exists(select(1)) + 1, from<Users>());");
+            "auto rows = storage.select(cast<bool>(exists(select(1))) + 1, from<Users>());");
     REQUIRE(generate("SELECT (a IS NULL) || 'x' FROM users;") ==
             "auto rows = storage.select(cast<int64_t>(is_null(&Users::a)) || \"x\");");
     REQUIRE(generate("SELECT ~(a IS NULL) FROM users;") ==
@@ -2364,6 +2366,64 @@ TEST_CASE("codegen: an EXISTS result column of a nested select is cast to a bool
     REQUIRE(generate("SELECT a FROM users WHERE a IN (SELECT EXISTS (SELECT b FROM orders) FROM users);") ==
             "auto rows = storage.select(&Users::a, from<Users>(), "
             "where(in(&Users::a, select(cast<bool>(exists(select(&Orders::b))), from<Users>()))));");
+}
+
+// sqlite_orm declares the arithmetic, the ordering comparisons and the bit operators only where an
+// operand is an arithmetic operand or an operator argument, and `exists_t` is neither, so
+// `exists(…) + 1` did not compile while codegen reported nothing (card 614). The EXISTS operand is
+// generated as `cast<bool>(exists(…))` wherever the expression stands — a result column, a WHERE,
+// an ORDER BY — and on either side. Values checked in "runtime: an EXISTS under an operator reads
+// back the value SQLite answers".
+TEST_CASE("codegen: an EXISTS under an arithmetic, ordering or bit operator is cast to a bool") {
+    REQUIRE(generate("SELECT EXISTS (SELECT b FROM orders) + 1 FROM users;") ==
+            "auto rows = storage.select(cast<bool>(exists(select(&Orders::b))) + 1, from<Users>());");
+    REQUIRE(generate("SELECT 1 + EXISTS (SELECT b FROM orders) FROM users;") ==
+            "auto rows = storage.select(c(1) + cast<bool>(exists(select(&Orders::b))), from<Users>());");
+    REQUIRE(generate("SELECT a * EXISTS (SELECT b FROM orders) FROM users;") ==
+            "auto rows = storage.select(as_optional(c(&Users::a) * cast<bool>(exists(select(&Orders::b)))), "
+            "from<Users>());");
+    REQUIRE(generate("SELECT EXISTS (SELECT b FROM orders) < a FROM users;") ==
+            "auto rows = storage.select(as_optional(cast<bool>(exists(select(&Orders::b))) < &Users::a), "
+            "from<Users>());");
+    REQUIRE(generate("SELECT EXISTS (SELECT b FROM orders) & 1 FROM users;") ==
+            "auto rows = storage.select(cast<int64_t>(cast<bool>(exists(select(&Orders::b))) & 1), from<Users>());");
+    REQUIRE(generate("SELECT ~EXISTS (SELECT b FROM orders) FROM users;") ==
+            "auto rows = storage.select(cast<int64_t>(~cast<bool>(exists(select(&Orders::b)))), from<Users>());");
+    // A unary plus generates its operand's code, so the operand is what carries the CAST.
+    REQUIRE(generate("SELECT +EXISTS (SELECT b FROM orders) + 1 FROM users;") ==
+            "auto rows = storage.select(cast<bool>(exists(select(&Orders::b))) + 1, from<Users>());");
+    REQUIRE(generate("SELECT EXISTS (SELECT b FROM orders) + EXISTS (SELECT c FROM orders) FROM users;") ==
+            "auto rows = storage.select(cast<bool>(exists(select(&Orders::b))) + "
+            "cast<bool>(exists(select(&Orders::c))), from<Users>());");
+    REQUIRE(generate("SELECT a FROM users WHERE EXISTS (SELECT b FROM orders) + a > 1;") ==
+            "auto rows = storage.select(&Users::a, from<Users>(), "
+            "where(cast<bool>(exists(select(&Orders::b))) + &Users::a > 1));");
+    // `==`, `!=` and `&&` are declared for a condition, and a unary minus is generated as a
+    // subtraction from `c(0)`, an operator argument already: those keep the bare EXISTS.
+    REQUIRE(generate("SELECT EXISTS (SELECT b FROM orders) = 1 FROM users;") ==
+            "auto rows = storage.select(exists(select(&Orders::b)) == 1, from<Users>());");
+    REQUIRE(generate("SELECT EXISTS (SELECT b FROM orders) AND a FROM users;") ==
+            "auto rows = storage.select(as_optional(exists(select(&Orders::b)) and &Users::a), from<Users>());");
+    REQUIRE(generate("SELECT -EXISTS (SELECT b FROM orders) FROM users;") ==
+            "auto rows = storage.select((c(0) - (exists(select(&Orders::b)))), from<Users>());");
+}
+
+TEST_CASE("codegen: an EXISTS under an operator carries its comment") {
+    const std::string comment =
+        "An EXISTS under an arithmetic, ordering or bit operator is generated as "
+        "`cast<bool>(exists(…))`: sqlite_orm declares those operators only where an operand is an "
+        "arithmetic operand or an operator argument, and `exists_t` is neither, so "
+        "`exists(…) + 1` does not compile. SQLite answers EXISTS with the INTEGER 0 or 1, and the "
+        "CAST to INTEGER sqlite_orm writes for a `bool` keeps both, typeof included.";
+    REQUIRE(generateFull("SELECT EXISTS (SELECT b FROM orders) + 1 FROM users;").comments ==
+            std::vector<CodegenComment>{CodegenComment{comment, SourceLocation{1, 8}, 29}});
+    // With both operands cast the comment is one, standing at the first.
+    REQUIRE(generateFull("SELECT EXISTS (SELECT b FROM orders) + EXISTS (SELECT c FROM orders) FROM users;").comments ==
+            std::vector<CodegenComment>{CodegenComment{comment, SourceLocation{1, 8}, 29}});
+    // In a WHERE no int64 widening of the `~` result column joins it.
+    REQUIRE(generateFull("SELECT a FROM users WHERE ~EXISTS (SELECT b FROM orders);").comments ==
+            std::vector<CodegenComment>{CodegenComment{comment, SourceLocation{1, 28}, 29}});
+    REQUIRE(generateFull("SELECT EXISTS (SELECT b FROM orders) = 1 FROM users;").comments.empty());
 }
 
 // The CAST is what a result column is read back with, so an expression nobody reads back — a

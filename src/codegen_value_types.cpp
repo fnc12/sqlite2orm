@@ -1110,6 +1110,10 @@ namespace sqlite2orm {
         return binaryOperator != nullptr && binaryOperator->binaryOperator == BinaryOperator::concatenate;
     }
 
+    bool generatesExists(const AstNode& astNode) {
+        return dynamic_cast<const ExistsNode*>(&generatedOperandNode(astNode)) != nullptr;
+    }
+
     bool isLeafNode(const AstNode& astNode) {
         const AstNode& generatedNode = generatedOperandNode(astNode);
         return generatesFoldedNegation(generatedNode) || dynamic_cast<const IntegerLiteralNode*>(&generatedNode) ||

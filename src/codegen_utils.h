@@ -146,6 +146,7 @@ namespace sqlite2orm {
     extern const std::string kCommentConcatenationCast;
     extern const std::string kCommentBitwiseResultCast;
     extern const std::string kCommentExistsResultCast;
+    extern const std::string kCommentExistsOperandCast;
     extern const std::string kCommentOrTokenCallSpelling;
     extern const std::string kCommentOrMatchLiteralKept;
     extern const std::string kCommentDistinctFromSqliteVersion;
@@ -371,6 +372,14 @@ namespace sqlite2orm {
      *  produces a `binary_operator` and the JSON arrows a `builtin_function_t`, which do not.
      */
     std::string_view binaryOperatorWithoutDefaultConstructor(BinaryOperator binaryOperator);
+    /**
+     *  Whether the C++ operator `binaryOperator` is spelled with takes a sqlite_orm condition as an
+     *  operand. `==`, `!=` and `&&` are declared for a condition, `or_()`, `conc()`, `is()` and the
+     *  JSON call are calls that take any expression; the arithmetic, the ordering comparisons and
+     *  the bit operators are declared only where one operand is an arithmetic operand or an
+     *  operator argument, which a bare `exists_t` is not.
+     */
+    bool binaryOperatorTakesCondition(BinaryOperator binaryOperator);
 
     /**
      *  The result type a generated call of `lowerFunctionName` spells between angle brackets —
@@ -1026,6 +1035,12 @@ namespace sqlite2orm {
      *  without delimiting it first.
      */
     bool generatesConcatenation(const AstNode& astNode);
+    /**
+     *  True for a node generated as sqlite_orm's `exists_t`. It is a condition and nothing else:
+     *  no result type of its own, no arithmetic operand, no operator argument — so a `+`, a `<` or
+     *  a `&` over it does not compile, and neither does a select reading it back.
+     */
+    bool generatesExists(const AstNode& astNode);
     /** True for a node that generates a bare C++ value, which `wrap` turns into a sqlite_orm expression. */
     bool isLeafNode(const AstNode& astNode);
     SpannedCode wrap(SpannedCode code);

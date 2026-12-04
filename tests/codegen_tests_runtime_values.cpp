@@ -3652,6 +3652,42 @@ TEST_CASE("runtime: an EXISTS result column reads back the 0 or 1 SQLite answers
     REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"1,1,1", "0,0,0", "0,1", "1"});
 }
 
+// `exists(…) + 1` did not compile: sqlite_orm declares the arithmetic, ordering and bit operators
+// only over an arithmetic operand or an operator argument, and `exists_t` is neither (card 614). The
+// `cast<bool>` the operand is generated with leaves the value alone. Expected rows checked against
+// sqlite3 3.51 over the same three rows.
+TEST_CASE("runtime: an EXISTS under an operator reads back the value SQLite answers") {
+    const std::vector<std::string> statements{
+        generate("SELECT EXISTS (SELECT a FROM users WHERE a > 2) + 1 FROM users;"),
+        generate("SELECT 1 - EXISTS (SELECT a FROM users WHERE a > 3) FROM users;"),
+        generate("SELECT a FROM users WHERE EXISTS (SELECT a FROM users WHERE a > 2) < a;"),
+        generate("SELECT EXISTS (SELECT a FROM users WHERE a > 2) << 2 FROM users;"),
+        generate("SELECT ~EXISTS (SELECT a FROM users WHERE a > 2) FROM users;"),
+        generate("SELECT EXISTS (SELECT a FROM users WHERE a > 2) + EXISTS (SELECT a FROM users WHERE a > 3) "
+                 "FROM users;"),
+        generate("SELECT a FROM users ORDER BY EXISTS (SELECT a FROM users WHERE a > 2) - a;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(cast<bool>(exists(select(&Users::a, where(c(&Users::a) > 2)))) + 1, "
+                "from<Users>());",
+                "auto rows = storage.select(c(1) - cast<bool>(exists(select(&Users::a, where(c(&Users::a) > 3)))), "
+                "from<Users>());",
+                "auto rows = storage.select(&Users::a, where(cast<bool>(exists(select(&Users::a, where(c(&Users::a) > "
+                "2)))) < &Users::a));",
+                "auto rows = storage.select(cast<int64_t>(cast<bool>(exists(select(&Users::a, where(c(&Users::a) > "
+                "2)))) << 2), from<Users>());",
+                "auto rows = storage.select(cast<int64_t>(~cast<bool>(exists(select(&Users::a, where(c(&Users::a) > "
+                "2))))), from<Users>());",
+                "auto rows = storage.select(cast<bool>(exists(select(&Users::a, where(c(&Users::a) > 2)))) + "
+                "cast<bool>(exists(select(&Users::a, where(c(&Users::a) > 3)))), from<Users>());",
+                "auto rows = storage.select(&Users::a, order_by(cast<bool>(exists(select(&Users::a, "
+                "where(c(&Users::a) > 2)))) - &Users::a));",
+            });
+    REQUIRE(selectedRowValues(statements) ==
+            std::vector<std::string>{"2,2,2", "1,1,1", "2,3", "4,4,4", "-2,-2,-2", "1,1,1", "3,2,1"});
+}
+
 // The same shape with a column mention inside the subquery: sqlite_orm collected that mention into
 // the outer FROM and the rows came out right by accident. Writing the FROM out is what stops the
 // outer level from leaning on what a subquery named.

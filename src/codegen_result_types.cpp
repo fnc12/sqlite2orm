@@ -735,7 +735,7 @@ namespace sqlite2orm {
     bool selectResultNeedsBoolCast(const AstNode& astNode) {
         // A COLLATE and a unary plus emit their operand and nothing else, so the operand is what
         // the result column comes out as.
-        return dynamic_cast<const ExistsNode*>(&generatedOperandNode(astNode)) != nullptr;
+        return generatesExists(astNode);
     }
 
     std::optional<CodegenWarning> selectResultDoublePrecisionWarning(const AstNode& astNode) {

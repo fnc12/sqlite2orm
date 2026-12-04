@@ -586,6 +586,13 @@ namespace sqlite2orm {
         "with the INTEGER 0 or 1, and the CAST to INTEGER sqlite_orm writes for a `bool` keeps both, "
         "typeof included.";
 
+    const std::string kCommentExistsOperandCast =
+        "An EXISTS under an arithmetic, ordering or bit operator is generated as "
+        "`cast<bool>(exists(…))`: sqlite_orm declares those operators only where an operand is an "
+        "arithmetic operand or an operator argument, and `exists_t` is neither, so "
+        "`exists(…) + 1` does not compile. SQLite answers EXISTS with the INTEGER 0 or 1, and the "
+        "CAST to INTEGER sqlite_orm writes for a `bool` keeps both, typeof included.";
+
     const std::string kCommentAndOrPredicateArgumentCast =
         "An AND or an OR in the argument of a predicate is generated as `cast<int64_t>(…)`: "
         "sqlite_orm serializes IN, BETWEEN, LIKE, GLOB, MATCH and IS [NOT] NULL with no "

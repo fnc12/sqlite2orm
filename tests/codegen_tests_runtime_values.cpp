@@ -3763,3 +3763,100 @@ TEST_CASE("runtime: a self-join of a plain and an aliased source returns SQLite'
             });
     REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"1,2", "2,3", "1,2", "1,2"});
 }
+
+namespace {
+
+    /**
+     *  Runs `schemaSql` — the tables, the view `w` and its rows — through the C API into a file
+     *  database, then reads the column `k` of every row of `w` back through the generated
+     *  `viewStruct` and returns one line per row. The struct is mapped with `make_table("w", …)`,
+     *  which reads a view as it reads a table: the `make_view` the generated code maps it with is
+     *  C++26 reflection, which the compiler the tests run on does not have, so the annotation
+     *  naming the view is left off the struct here. What is pinned is the field type — the one
+     *  the generated code reads the value SQLite stores into.
+     */
+    std::vector<std::string> viewFieldValues(std::string_view schemaSql, std::string viewStruct) {
+        const TempBuildDir dir;
+        const std::filesystem::path databasePath = dir.file("check.sqlite3");
+
+        const std::string annotation = "[[= \"w\"_orm_name]] ";
+        const std::size_t annotationAt = viewStruct.find(annotation);
+        REQUIRE(annotationAt != std::string::npos);
+        viewStruct.erase(annotationAt, annotation.size());
+
+        std::ostringstream program;
+        program << "#include <sqlite_orm/sqlite_orm.h>\n"
+                   "#include <sqlite3.h>\n"
+                   "#include <cstdint>\n"
+                   "#include <iostream>\n"
+                   "#include <optional>\n"
+                   "#include <string>\n"
+                   "\n"
+                << viewStruct
+                << "\n"
+                   "\n"
+                   "int main() {\n"
+                   "    sqlite3* db = nullptr;\n"
+                   "    sqlite3_open(\""
+                << databasePath.generic_string()
+                << "\", &db);\n"
+                   "    sqlite3_exec(db, R\"sql("
+                << schemaSql
+                << ")sql\", nullptr, nullptr, nullptr);\n"
+                   "    sqlite3_close(db);\n"
+                   "    using namespace sqlite_orm;\n"
+                   "    auto storage = make_storage(\""
+                << databasePath.generic_string()
+                << "\", make_table(\"w\", make_column(\"k\", &W::k)));\n"
+                   "    for(const W& row: storage.get_all<W>()) {\n"
+                   "        std::cout << row.k << '\\n';\n"
+                   "    }\n"
+                   "    return 0;\n"
+                   "}\n";
+
+        const std::filesystem::path cpppath = dir.write("check.cpp", program.str());
+        const std::filesystem::path binpath = dir.file("check");
+        const std::filesystem::path outpath = dir.file("check.out");
+
+        std::ostringstream cmd;
+        cmd << TempBuildDir::compilerCommand();
+        cmd << ' ' << cpppath.string();
+        cmd << ' ' << TempBuildDir::sqlite3LinkFlags() << " -o " << binpath.string();
+        cmd << " && " << binpath.string() << " > " << outpath.string();
+        cmd << " 2>&1";
+
+        const int exitCode = TempBuildDir::run(cmd.str());
+        std::vector<std::string> lines;
+        {
+            std::ifstream out(outpath);
+            for (std::string line; std::getline(out, line);) {
+                lines.push_back(line);
+            }
+        }
+        if (exitCode != 0) {
+            WARN("building the generated view struct failed (exit "
+                 << exitCode << "); ensure c++, sqlite_orm headers and libsqlite3 are usable");
+        }
+        REQUIRE(exitCode == 0);
+        return lines;
+    }
+
+}  // namespace
+
+// A double-quoted name no source declares is the string SQLite reads it as (card 465), and the
+// field of a view holding it is a string too: sqlite3 3.51.0 answers `typeof(k)` with 'text' and
+// `k` with 'abc' over the view below. The field used to be left to the `int` default and read the
+// text back as 0 (card 584).
+TEST_CASE("runtime: a view field over a double-quoted string reads the string back") {
+    constexpr std::string_view schema = "CREATE TABLE t (v INTEGER); CREATE VIEW w AS SELECT \"abc\" AS k FROM t;";
+    const auto result = generateLastOfBatch(schema);
+    const std::string viewStruct = "struct [[= \"w\"_orm_name]] W {\n"
+                                   "    std::string k;\n"
+                                   "};";
+    REQUIRE(result.code == viewStruct + "\n"
+                                        "\n"
+                                        "auto storage = make_storage(\"\",\n"
+                                        "    make_view<W>(select(\"abc\", from<T>())));");
+    REQUIRE(viewFieldValues(std::string(schema) + " INSERT INTO t VALUES (1);", viewStruct) ==
+            std::vector<std::string>{"abc"});
+}

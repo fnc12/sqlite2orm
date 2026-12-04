@@ -71,7 +71,7 @@ namespace sqlite2orm {
             // A CTE of the FROM declaring the column, or the first of a FROM of CTEs alone: `k` of
             // `FROM c JOIN u` is `c`'s, and `&U::k` names a member `U` does not have. It is no
             // member of the prefix structs either.
-            return this->generateCteColumnRef(columnRef->columnName, source.structName, source.cteTableKey, memberOf);
+            return this->generateCteColumnRef(columnRef->columnName, source.structName, source.cteTableKey);
         }
         this->context.registerPrefixColumn(cppName, this->context.syntheticColumnCppType(cppName));
         // A source written with no alias — the row of a bare `*` — is the plain table to
@@ -89,11 +89,15 @@ namespace sqlite2orm {
                                           : "alias_column<" + info.ormAliasType + ">(" + memberPointer + ")";
             this->context.emittedAliasColumnNode = &astNode;
             this->context.emittedAliasColumnMember = memberPointer;
+            this->context.emittedColumnNode = &astNode;
+            this->context.emittedColumnMember = memberPointer;
             return CodeGenResult{std::move(aliasedCode), {}, {}, {}, {}};
         }
         std::string memberPointer = "&" + source.structName + "::" + memberOf(source.structName);
         std::string columnPointer = "column<" + source.structName + ">(" + memberPointer + ")";
         this->context.emittedTableTypedColumnRef = true;
+        this->context.emittedColumnNode = &astNode;
+        this->context.emittedColumnMember = memberPointer;
         this->context.recordEmittedTableType(source.structName);
         if (this->context.columnRefUnderLogicalNot) {
             // Only the column-pointer form survives under a NOT, so there is no style left to
@@ -120,11 +124,9 @@ namespace sqlite2orm {
             {}};
     }
 
-    CodeGenResult
-    ExpressionCodeGenerator::generateCteColumnRef(std::string_view columnName,
-                                                  const std::string& cteTypedef,
-                                                  const std::optional<std::string>& cteTableKey,
-                                                  const std::function<std::string(std::string_view)>& memberOf) {
+    CodeGenResult ExpressionCodeGenerator::generateCteColumnRef(std::string_view columnName,
+                                                                const std::string& cteTypedef,
+                                                                const std::optional<std::string>& cteTableKey) {
         // Every form below names that CTE, whichever of them the column takes.
         this->context.recordEmittedTableType(cteTypedef);
         if (cteTableKey) {
@@ -139,13 +141,9 @@ namespace sqlite2orm {
                 }
                 if (monIt != this->context.withCteCpp20MonikerVarByCteKey.end()) {
                     if (!this->context.isExplicitCteColumn(*cteTableKey, columnName)) {
-                        auto baseIt = this->context.cteBaseStructByKey.find(*cteTableKey);
-                        if (baseIt != this->context.cteBaseStructByKey.end()) {
-                            return CodeGenResult{monIt->second + "->*&" + baseIt->second +
-                                                     "::" + memberOf(baseIt->second),
-                                                 {},
-                                                 {},
-                                                 {}};
+                        const std::string member = this->context.cteColumnMemberPointer(*cteTableKey, columnName);
+                        if (!member.empty()) {
+                            return CodeGenResult{monIt->second + "->*" + member, {}, {}, {}};
                         }
                     }
                 }
@@ -177,10 +175,9 @@ namespace sqlite2orm {
                 std::string cteCol = "column<" + cteTypedef + ">(" + colLit + ")";
                 return CodeGenResult{std::move(cteCol), {}, {}, {}};
             }
-            auto baseIt = this->context.cteBaseStructByKey.find(*cteTableKey);
-            if (baseIt != this->context.cteBaseStructByKey.end()) {
-                std::string cteCol =
-                    "column<" + cteTypedef + ">(&" + baseIt->second + "::" + memberOf(baseIt->second) + ")";
+            const std::string member = this->context.cteColumnMemberPointer(*cteTableKey, columnName);
+            if (!member.empty()) {
+                std::string cteCol = "column<" + cteTypedef + ">(" + member + ")";
                 return CodeGenResult{std::move(cteCol), {}, {}, {}};
             }
         }
@@ -214,15 +211,10 @@ namespace sqlite2orm {
                 }
                 if (monIt != this->context.withCteCpp20MonikerVarByCteKey.end()) {
                     if (!this->context.isExplicitCteColumn(tableKeyNorm, qualifiedRef->columnName)) {
-                        auto baseIt = this->context.cteBaseStructByKey.find(tableKeyNorm);
-                        if (baseIt != this->context.cteBaseStructByKey.end()) {
-                            std::string colCpp =
-                                this->context.structColumnMember(baseIt->second, qualifiedRef->columnName);
-                            return CodeGenResult{monIt->second + "->*&" + baseIt->second + "::" + colCpp,
-                                                 {},
-                                                 std::move(qualWarnings),
-                                                 {},
-                                                 {}};
+                        const std::string member =
+                            this->context.cteColumnMemberPointer(tableKeyNorm, qualifiedRef->columnName);
+                        if (!member.empty()) {
+                            return CodeGenResult{monIt->second + "->*" + member, {}, std::move(qualWarnings), {}, {}};
                         }
                     }
                 }
@@ -255,10 +247,9 @@ namespace sqlite2orm {
                                      {},
                                      {}};
             }
-            auto baseIt = this->context.cteBaseStructByKey.find(tableKeyNorm);
-            if (baseIt != this->context.cteBaseStructByKey.end()) {
-                std::string colCpp = this->context.structColumnMember(baseIt->second, qualifiedRef->columnName);
-                return CodeGenResult{"column<" + cteIt->second + ">(&" + baseIt->second + "::" + colCpp + ")",
+            const std::string member = this->context.cteColumnMemberPointer(tableKeyNorm, qualifiedRef->columnName);
+            if (!member.empty()) {
+                return CodeGenResult{"column<" + cteIt->second + ">(" + member + ")",
                                      {},
                                      std::move(qualWarnings),
                                      {},
@@ -286,6 +277,8 @@ namespace sqlite2orm {
             }
             this->context.emittedAliasColumnNode = qualifiedRef;
             this->context.emittedAliasColumnMember = memberPointer;
+            this->context.emittedColumnNode = qualifiedRef;
+            this->context.emittedColumnMember = memberPointer;
             return CodeGenResult{std::move(code), {}, std::move(qualWarnings), {}, {}};
         }
         auto aliasIt = this->context.fromTableAliasToStructName.find(tableKey);
@@ -309,6 +302,8 @@ namespace sqlite2orm {
         this->context.recordEmittedTableType(structForColumn);
         std::string memberPointer = "&" + structForColumn + "::" + colCpp;
         std::string columnPointer = "column<" + structForColumn + ">(" + memberPointer + ")";
+        this->context.emittedColumnNode = qualifiedRef;
+        this->context.emittedColumnMember = memberPointer;
         if (this->context.columnRefUnderLogicalNot) {
             // Only the column-pointer form survives under a NOT, so there is no style left to
             // decide between and no decision point to offer.

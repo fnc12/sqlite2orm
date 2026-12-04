@@ -2423,15 +2423,12 @@ TEST_CASE("processMultiSql: an unqualified column of a CTE joined with a table c
             "using namespace sqlite_orm::literals;\nusing cte_0 = decltype(1_ctealias);\nconstexpr auto c__k = "
             "colalias_a{};\nauto rows = storage.with(cte<cte_0>(\"k\").as(select(&T::id >>= c__k)), "
             "select(columns(&U::uid, column<cte_0>(c__k)), join<U>(on(c(&U::tid) == column<cte_0>(c__k)))));");
-    // A column the CTE names with AS over an expression is written by its name, as under a FROM of
-    // the CTE alone; sqlite_orm finds a CTE column by a member pointer only, so neither compiles
-    // yet (card 474).
-    const auto results = processMultiSql(std::string(joinedTables) +
-                                         "\nWITH c AS (SELECT 1 AS k) SELECT uid, k FROM c JOIN u ON tid=k;");
-    REQUIRE(results.back().codegen.code ==
-            "using namespace sqlite_orm::literals;\nusing cte_0 = decltype(1_ctealias);\nauto rows = "
-            "storage.with(cte<cte_0>().as(select(1)), select(columns(&U::uid, column<cte_0>(\"k\")), "
-            "join<U>(on(c(&U::tid) == column<cte_0>(\"k\")))));");
+    // A column the CTE names with AS over an expression is read through no member, so the CTE
+    // declares its column list itself, as `c(k)` would (card 474).
+    REQUIRE(requireStatementCompiles(joinedTables, "WITH c AS (SELECT 1 AS k) SELECT uid, k FROM c JOIN u ON tid=k;") ==
+            "using namespace sqlite_orm::literals;\nusing cte_0 = decltype(1_ctealias);\nconstexpr auto c__k = "
+            "colalias_a{};\nauto rows = storage.with(cte<cte_0>(\"k\").as(select(1 >>= c__k)), "
+            "select(columns(&U::uid, column<cte_0>(c__k)), join<U>(on(c(&U::tid) == column<cte_0>(c__k)))));");
 }
 
 // Over a FROM of CTEs alone a column is the CTE's declaring it, not the first CTE's: `uid` used to

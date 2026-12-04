@@ -411,10 +411,9 @@ namespace sqlite2orm {
                     return "column<" + cteIt->second + ">(" +
                            identifierToCppStringLiteral(stripIdentifierQuotes(colSql)) + ")";
                 }
-                auto baseIt = this->context.cteBaseStructByKey.find(tableKey);
-                if (baseIt != this->context.cteBaseStructByKey.end()) {
-                    return "column<" + cteIt->second + ">(&" + baseIt->second +
-                           "::" + this->context.structColumnMember(baseIt->second, colSql) + ")";
+                const std::string member = this->context.cteColumnMemberPointer(tableKey, colSql);
+                if (!member.empty()) {
+                    return "column<" + cteIt->second + ">(" + member + ")";
                 }
                 return "column<" + cteIt->second + ">(" + identifierToCppStringLiteral(stripIdentifierQuotes(colSql)) +
                        ")";

@@ -9,6 +9,65 @@
 
 namespace sqlite2orm {
 
+    namespace {
+
+        /**
+         *  The column list a CTE is generated with: the list it is written with, or else the names
+         *  of the result columns of its driving SELECT when one of them is an expression named by
+         *  `AS`. Such a column is read through no member, so sqlite_orm can refer to it only by an
+         *  alias the CTE declares: `WITH c AS (SELECT upper(name) AS nm, id AS k FROM users)` is
+         *  generated as `WITH c(nm, k) AS (SELECT upper(name), id FROM users)` is. Empty when the
+         *  CTE has no list and needs none, or when a result column has no name to take - a `*`, or
+         *  an expression with no alias.
+         */
+        struct CteColumnList {
+            std::vector<std::string> names;
+            std::vector<SourceSpan> spans;
+        };
+
+        CteColumnList cteColumnList(const CommonTableExpression& cte) {
+            if (!cte.columnNames.empty()) {
+                return CteColumnList{cte.columnNames, cte.columnNameSpans};
+            }
+            const SelectNode* anchorSelect = dynamic_cast<const SelectNode*>(cte.query.get());
+            if (auto* compound = dynamic_cast<const CompoundSelectNode*>(cte.query.get())) {
+                if (!compound->selects.empty()) {
+                    anchorSelect = dynamic_cast<const SelectNode*>(compound->selects[0].get());
+                }
+            }
+            if (!anchorSelect) {
+                return {};
+            }
+            CteColumnList list;
+            bool namesAliasedExpression = false;
+            for (const auto& column: anchorSelect->columns) {
+                const AstNode* expression = column.expression.get();
+                const auto* columnRef = dynamic_cast<const ColumnRefNode*>(expression);
+                const auto* qualifiedRef = dynamic_cast<const QualifiedColumnRefNode*>(expression);
+                if (!column.alias.empty()) {
+                    namesAliasedExpression = namesAliasedExpression || (!columnRef && !qualifiedRef);
+                    list.names.push_back(column.alias);
+                    list.spans.push_back(column.aliasSpan);
+                } else if (columnRef) {
+                    list.names.push_back(columnRef->columnName);
+                    list.spans.push_back(SourceSpan{});
+                } else if (qualifiedRef) {
+                    list.names.push_back(qualifiedRef->columnName);
+                    list.spans.push_back(SourceSpan{});
+                } else if (expression && !expression->sourceSpan.text.empty()) {
+                    // SQLite names an expression with no alias by its text as written, which the
+                    // quotes keep whole: a list name is read through `stripIdentifierQuotes`.
+                    list.names.push_back("\"" + expression->sourceSpan.text + "\"");
+                    list.spans.push_back(SourceSpan{});
+                } else {
+                    return {};
+                }
+            }
+            return namesAliasedExpression ? list : CteColumnList{};
+        }
+
+    }
+
     WithCodeGenerator::WithCodeGenerator(CodeGenerator& coordinator, CodeGeneratorContext& context) :
         coordinator(coordinator), context(context) {}
 
@@ -23,6 +82,7 @@ namespace sqlite2orm {
                 context->cteBaseStructByKey.clear();
                 context->cteColumnNamesByTableKey.clear();
                 context->cteResultColumnNamesByTableKey.clear();
+                context->cteColumnMemberByPipeKey.clear();
                 context->activeWithCteStyle.reset();
                 context->withCteLegacyColVarByPipeKey.clear();
                 context->withCteCpp20MonikerVarByCteKey.clear();
@@ -36,6 +96,11 @@ namespace sqlite2orm {
         this->context.activeCteTypedefByTableKey.clear();
 
         const auto& ctes = withQueryNode.clause.tables;
+        std::vector<CteColumnList> cteColumnLists;
+        cteColumnLists.reserve(ctes.size());
+        for (const auto& cte: ctes) {
+            cteColumnLists.push_back(cteColumnList(cte));
+        }
 
         std::string withStyle = "indexed_typedef";
         if (policyEquals(this->context.codeGenPolicy, "with_cte_style", "legacy_colalias")) {
@@ -46,7 +111,7 @@ namespace sqlite2orm {
         }
 
         if (withStyle == "legacy_colalias") {
-            const bool badForLegacy = ctes.size() != 1u || ctes.front().columnNames.empty();
+            const bool badForLegacy = ctes.size() != 1u || cteColumnLists.front().names.empty();
             if (badForLegacy) {
                 warnings.push_back(
                     "WITH: legacy_colalias needs one CTE with an explicit column list; using indexed_typedef");
@@ -103,7 +168,7 @@ namespace sqlite2orm {
         // from and which is checked for two columns C++ spells alike.
         std::vector<std::vector<std::string>> columnNameParts(ctes.size());
         for (size_t cteIndex = 0; cteIndex < ctes.size(); ++cteIndex) {
-            for (const auto& columnName: ctes[cteIndex].columnNames) {
+            for (const auto& columnName: cteColumnLists[cteIndex].names) {
                 columnNameParts[cteIndex].push_back(toCppIdentifier(columnName));
             }
         }
@@ -111,9 +176,9 @@ namespace sqlite2orm {
         if (withStyle == "legacy_colalias") {
             for (size_t cteIndex = 0; cteIndex < ctes.size(); ++cteIndex) {
                 const std::string normalizedCteTableKey = normalizeSqlIdentifier(ctes[cteIndex].cteName);
-                for (size_t columnNameIndex = 0; columnNameIndex < ctes[cteIndex].columnNames.size();
+                for (size_t columnNameIndex = 0; columnNameIndex < cteColumnLists[cteIndex].names.size();
                      ++columnNameIndex) {
-                    const std::string colK = normalizeSqlIdentifier(ctes[cteIndex].columnNames[columnNameIndex]);
+                    const std::string colK = normalizeSqlIdentifier(cteColumnLists[cteIndex].names[columnNameIndex]);
                     const std::string var =
                         toCppIdentifier(ctes[cteIndex].cteName) + "_" + columnNameParts[cteIndex][columnNameIndex];
                     columnVariables[cteIndex].push_back(var);
@@ -139,9 +204,9 @@ namespace sqlite2orm {
                     mon = base + "_" + std::to_string(counter);
                 }
                 this->context.withCteCpp20MonikerVarByCteKey[normalizedCteTableKey] = mon;
-                for (size_t columnNameIndex = 0; columnNameIndex < ctes[cteIndex].columnNames.size();
+                for (size_t columnNameIndex = 0; columnNameIndex < cteColumnLists[cteIndex].names.size();
                      ++columnNameIndex) {
-                    const std::string colK = normalizeSqlIdentifier(ctes[cteIndex].columnNames[columnNameIndex]);
+                    const std::string colK = normalizeSqlIdentifier(cteColumnLists[cteIndex].names[columnNameIndex]);
                     const std::string cvar =
                         toCppIdentifier(ctes[cteIndex].cteName) + "__" + columnNameParts[cteIndex][columnNameIndex];
                     columnVariables[cteIndex].push_back(cvar);
@@ -154,8 +219,8 @@ namespace sqlite2orm {
             size_t earlyColaliasSlot = 0;
             for (size_t cteIndex = 0; cteIndex < ctes.size(); ++cteIndex) {
                 const std::string cteKey = normalizeSqlIdentifier(ctes[cteIndex].cteName);
-                for (size_t colIdx = 0; colIdx < ctes[cteIndex].columnNames.size(); ++colIdx) {
-                    const std::string colKey = normalizeSqlIdentifier(ctes[cteIndex].columnNames[colIdx]);
+                for (size_t colIdx = 0; colIdx < cteColumnLists[cteIndex].names.size(); ++colIdx) {
+                    const std::string colKey = normalizeSqlIdentifier(cteColumnLists[cteIndex].names[colIdx]);
                     const std::string pipe = cteKey + "|" + colKey;
                     const std::string varName =
                         toCppIdentifier(ctes[cteIndex].cteName) + "__" + columnNameParts[cteIndex][colIdx];
@@ -176,10 +241,11 @@ namespace sqlite2orm {
         this->context.cteBaseStructByKey.clear();
         this->context.cteColumnNamesByTableKey.clear();
         this->context.cteResultColumnNamesByTableKey.clear();
+        this->context.cteColumnMemberByPipeKey.clear();
         for (size_t cteIndex = 0; cteIndex < ctes.size(); ++cteIndex) {
             const std::string cteKey = normalizeSqlIdentifier(ctes[cteIndex].cteName);
-            if (!ctes[cteIndex].columnNames.empty()) {
-                this->context.cteColumnNamesByTableKey[cteKey] = ctes[cteIndex].columnNames;
+            if (!cteColumnLists[cteIndex].names.empty()) {
+                this->context.cteColumnNamesByTableKey[cteKey] = cteColumnLists[cteIndex].names;
             }
             const AstNode* bodyAst = ctes[cteIndex].query.get();
             const SelectNode* anchorSelect = dynamic_cast<const SelectNode*>(bodyAst);
@@ -192,8 +258,8 @@ namespace sqlite2orm {
             }
             // A compound CTE takes the names of its columns from its first SELECT, as a view does.
             std::vector<std::string>& resultColumnNames = this->context.cteResultColumnNamesByTableKey[cteKey];
-            if (!ctes[cteIndex].columnNames.empty()) {
-                for (const auto& columnName: ctes[cteIndex].columnNames) {
+            if (!cteColumnLists[cteIndex].names.empty()) {
+                for (const auto& columnName: cteColumnLists[cteIndex].names) {
                     resultColumnNames.push_back(normalizeSqlIdentifier(columnName));
                 }
             } else if (anchorSelect) {
@@ -230,11 +296,12 @@ namespace sqlite2orm {
             // cpp20_monikers names the CTE columns in the moniker call (e_cte(e__id, …)); adding
             // `>>= e__id` in the driving SELECT too would name them twice. Other styles need the
             // anchor `>>=` bindings to name the columns.
-            if (!cte.columnNames.empty() && withStyle != "cpp20_monikers") {
+            if (!cteColumnLists[cteIndex].names.empty() && withStyle != "cpp20_monikers") {
                 this->context.pendingAnchorCteBindings = columnVariables[cteIndex];
             }
             this->context.anchorCteAliasColumnMembers.clear();
-            this->context.collectingAnchorCteAliasColumnMembers = cte.columnNames.empty();
+            this->context.collectingAnchorCteAliasColumnMembers = cteColumnLists[cteIndex].names.empty();
+            this->context.anchorCteKey = normalizeSqlIdentifier(cte.cteName);
             auto part = this->coordinator.tryCodegenSelectLikeSubquery(*cte.query, /*cteBodySelect=*/true);
             this->context.pendingAnchorCteBindings.clear();
             this->context.collectingAnchorCteAliasColumnMembers = false;
@@ -279,16 +346,18 @@ namespace sqlite2orm {
             const auto& cte = ctes[cteIndex];
             const std::string owner = "CTE " + stripIdentifierQuotes(cte.cteName);
             std::map<std::string, std::string> aliasesByName;
-            for (size_t columnNameIndex = 0; columnNameIndex < cte.columnNames.size(); ++columnNameIndex) {
-                const SourceSpan nameSpan = columnNameIndex < cte.columnNameSpans.size()
-                                                ? cte.columnNameSpans.at(columnNameIndex)
+            for (size_t columnNameIndex = 0; columnNameIndex < cteColumnLists[cteIndex].names.size();
+                 ++columnNameIndex) {
+                const SourceSpan nameSpan = columnNameIndex < cteColumnLists[cteIndex].spans.size()
+                                                ? cteColumnLists[cteIndex].spans.at(columnNameIndex)
                                                 : SourceSpan{};
-                if (auto warning = recordMemberName(owner,
-                                                    stripIdentifierQuotes(cte.columnNames[columnNameIndex]),
-                                                    columnNameParts[cteIndex][columnNameIndex],
-                                                    nameSpan,
-                                                    aliasesByName,
-                                                    MemberDeclaration::cteColumnAlias)) {
+                if (auto warning =
+                        recordMemberName(owner,
+                                         stripIdentifierQuotes(cteColumnLists[cteIndex].names[columnNameIndex]),
+                                         columnNameParts[cteIndex][columnNameIndex],
+                                         nameSpan,
+                                         aliasesByName,
+                                         MemberDeclaration::cteColumnAlias)) {
                     warnings.push_back(std::move(*warning));
                 }
             }
@@ -304,11 +373,11 @@ namespace sqlite2orm {
                            identifierToCppStringLiteral(stripIdentifierQuotes(ctes[cteIndex].cteName)) + "_cte;\n";
             }
             for (size_t cteIndex = 0; cteIndex < ctes.size(); ++cteIndex) {
-                for (size_t columnNameIndex = 0; columnNameIndex < ctes[cteIndex].columnNames.size();
+                for (size_t columnNameIndex = 0; columnNameIndex < cteColumnLists[cteIndex].names.size();
                      ++columnNameIndex) {
                     const std::string& cvar = columnVariables[cteIndex][columnNameIndex];
                     const std::string columnSqlName =
-                        stripIdentifierQuotes(ctes[cteIndex].columnNames[columnNameIndex]);
+                        stripIdentifierQuotes(cteColumnLists[cteIndex].names[columnNameIndex]);
                     prelude += "constexpr orm_column_alias auto " + cvar + " = " +
                                identifierToCppStringLiteral(columnSqlName) + "_col;\n";
                 }
@@ -322,7 +391,7 @@ namespace sqlite2orm {
                            "_ctealias);\n";
             }
             for (size_t cteIndex = 0; cteIndex < ctes.size(); ++cteIndex) {
-                for (size_t columnNameIndex = 0; columnNameIndex < ctes[cteIndex].columnNames.size();
+                for (size_t columnNameIndex = 0; columnNameIndex < cteColumnLists[cteIndex].names.size();
                      ++columnNameIndex) {
                     const std::string& var = columnVariables[cteIndex][columnNameIndex];
                     prelude += "constexpr auto " + var + " = " + colaliasBuiltinSlot(columnNameIndex) + ";\n";
@@ -357,7 +426,7 @@ namespace sqlite2orm {
             if (withStyle == "cpp20_monikers") {
                 const std::string normalizedCteTableKey = normalizeSqlIdentifier(ctes[cteIndex].cteName);
                 built = this->context.withCteCpp20MonikerVarByCteKey[normalizedCteTableKey] + "(";
-                for (size_t cn = 0; cn < ctes[cteIndex].columnNames.size(); ++cn) {
+                for (size_t cn = 0; cn < cteColumnLists[cteIndex].names.size(); ++cn) {
                     if (cn > 0) {
                         built += ", ";
                     }
@@ -367,13 +436,13 @@ namespace sqlite2orm {
                 built += ")";
             } else if (withStyle == "legacy_colalias") {
                 built = "cte<" + cteTypedefIds[cteIndex] + ">";
-                if (!ctes[cteIndex].columnNames.empty()) {
+                if (!cteColumnLists[cteIndex].names.empty()) {
                     built += "(";
-                    for (size_t cn = 0; cn < ctes[cteIndex].columnNames.size(); ++cn) {
+                    for (size_t cn = 0; cn < cteColumnLists[cteIndex].names.size(); ++cn) {
                         if (cn > 0) {
                             built += ", ";
                         }
-                        built += identifierToCppStringLiteral(ctes[cteIndex].columnNames[cn]);
+                        built += identifierToCppStringLiteral(cteColumnLists[cteIndex].names[cn]);
                     }
                     built += ")";
                 } else {
@@ -381,13 +450,13 @@ namespace sqlite2orm {
                 }
             } else {
                 built = "cte<" + cteTypedefIds[cteIndex] + ">";
-                if (!ctes[cteIndex].columnNames.empty()) {
+                if (!cteColumnLists[cteIndex].names.empty()) {
                     built += "(";
-                    for (size_t cn = 0; cn < ctes[cteIndex].columnNames.size(); ++cn) {
+                    for (size_t cn = 0; cn < cteColumnLists[cteIndex].names.size(); ++cn) {
                         if (cn > 0) {
                             built += ", ";
                         }
-                        built += identifierToCppStringLiteral(ctes[cteIndex].columnNames[cn]);
+                        built += identifierToCppStringLiteral(cteColumnLists[cteIndex].names[cn]);
                     }
                     built += ")";
                 } else {
@@ -478,7 +547,7 @@ namespace sqlite2orm {
                                std::string(withApi) + "(" + cteArgument + ", select(" + *outerArgOpt + "));";
 
             if (!this->context.suppressWithCteStyleDecisionPoint && ctes.size() == 1u) {
-                const bool hasColumnList = !ctes[0].columnNames.empty();
+                const bool hasColumnList = !cteColumnLists[0].names.empty();
                 const int dpId = this->context.nextDecisionPointId++;
                 auto altCode = [this, &withQueryNode](const char* styleValue) {
                     CodeGenPolicy pol = policyWithOverride(this->context.codeGenPolicy, "with_cte_style", styleValue);

@@ -359,6 +359,21 @@ namespace sqlite2orm {
          *  finds no column ("Column not found") unless the CTE names the member itself.
          */
         std::vector<std::string> anchorCteAliasColumnMembers;
+        /**
+         *  The member pointer `&T::x` of each result column of that driving SELECT that is a column
+         *  of a table or of a table alias, empty for any other column, and the normalized key of the
+         *  CTE it is collected for. The driving SELECT files them under `cteColumnMemberByPipeKey`
+         *  once its result list is generated, before a recursive arm reads the CTE.
+         */
+        std::vector<std::string> anchorCteColumnMembers;
+        std::string anchorCteKey;
+        /**
+         *  `cte|column` (normalized) → the member pointer `&T::x` the driving SELECT of a CTE with no
+         *  column list reads that column through. An `AS` name declares no member: sqlite_orm refers
+         *  to the column of `WITH c AS (SELECT id AS cid FROM users)` as `column<cte_0>(&Users::id)`,
+         *  and `&Users::cid` names a member `Users` does not have.
+         */
+        std::map<std::string, std::string> cteColumnMemberByPipeKey;
         std::vector<Cpp20TableAliasDeclaration> cpp20TableAliasDeclarations;
 
         bool suppressWithCteStyleDecisionPoint = false;
@@ -454,6 +469,12 @@ namespace sqlite2orm {
          */
         const AstNode* emittedAliasColumnNode = nullptr;
         std::string emittedAliasColumnMember;
+        /**
+         *  The node whose whole generated code is a column of a table or of a table alias, and the
+         *  member pointer `&T::x` that code reads. Compared against like `emittedAliasColumnNode`.
+         */
+        const AstNode* emittedColumnNode = nullptr;
+        std::string emittedColumnMember;
         /**
          *  The node the enclosing form wraps in parentheses of its own, which is `where(...)` and
          *  nothing else: `where_t` serializes as `WHERE (…)`, while `having(...)`, `on(...)`,
@@ -655,6 +676,12 @@ namespace sqlite2orm {
         bool isExplicitCteColumn(std::string_view cteKeyNorm, std::string_view columnName) const;
         /** Whether the CTE of `cteKeyNorm` is known to carry a column SQLite reads `columnName` as. */
         bool cteDeclaresColumn(std::string_view cteKeyNorm, std::string_view columnName) const;
+        /**
+         *  The member pointer `&T::x` sqlite_orm refers to the column `columnName` of the CTE of
+         *  `cteKeyNorm` through: the member its driving SELECT reads that column through, or else the
+         *  member of that name of the CTE's base struct. Empty when the CTE has neither.
+         */
+        std::string cteColumnMemberPointer(std::string_view cteKeyNorm, std::string_view columnName) const;
 
         void registerSourceTable(std::string_view tableName, std::vector<SourceTableColumn> columns);
 

@@ -497,30 +497,36 @@ namespace sqlite2orm {
         std::vector<TableCheck> checks;
 
         bool keyColumnRefused = false;
-        auto parseKeyColumnList = [&](std::vector<KeyColumn>& cols) {
+        // Answers whether the list spelled `AUTOINCREMENT`. Only a `PRIMARY KEY` takes it
+        // (`takesAutoincrement`), and only after the last column: sqlite3 answers it in a `UNIQUE`,
+        // in `PRIMARY KEY(id AUTOINCREMENT, b)` and in `PRIMARY KEY(id) AUTOINCREMENT` with a
+        // syntax error.
+        auto parseKeyColumnList = [&](std::vector<KeyColumn>& cols, bool takesAutoincrement) -> bool {
             // The list is not optional: a `PRIMARY KEY` with no columns behind it used to be read
             // as a key over nothing and generated as a bare `primary_key()`, where SQLite answers
             // `near ")": syntax error`.
             if (!match(TokenType::leftParen)) {
                 keyColumnRefused = true;
-                return;
+                return false;
             }
             KeyColumn keyColumn;
             if (!parseKeyColumn(keyColumn)) {
                 keyColumnRefused = true;
-                return;
+                return false;
             }
             cols.push_back(std::move(keyColumn));
             while (match(TokenType::comma)) {
                 if (!parseKeyColumn(keyColumn)) {
                     keyColumnRefused = true;
-                    return;
+                    return false;
                 }
                 cols.push_back(std::move(keyColumn));
             }
+            const bool autoincrement = takesAutoincrement && match(TokenType::kwAutoincrement);
             if (!match(TokenType::rightParen)) {
                 keyColumnRefused = true;
             }
+            return autoincrement;
         };
         // The list may be followed by `ON CONFLICT <algorithm>`, and by nothing short of all three
         // words: sqlite3 answers `ON`, `ON CONFLICT` and `ON CONFLICT BOGUS` with a syntax error.
@@ -547,14 +553,14 @@ namespace sqlite2orm {
                 advanceToken();
                 match(TokenType::kwKey);
                 std::vector<KeyColumn> cols;
-                parseKeyColumnList(cols);
+                const bool autoincrement = parseKeyColumnList(cols, true);
                 const ConflictClause conflict = parseKeyConflictClause();
-                primaryKeys.push_back(TablePrimaryKey{std::move(cols), conflict});
+                primaryKeys.push_back(TablePrimaryKey{std::move(cols), conflict, autoincrement});
                 return true;
             } else if (check(TokenType::kwUnique)) {
                 advanceToken();
                 std::vector<KeyColumn> cols;
-                parseKeyColumnList(cols);
+                parseKeyColumnList(cols, false);
                 const ConflictClause conflict = parseKeyConflictClause();
                 uniques.push_back(TableUnique{std::move(cols), conflict});
                 return true;

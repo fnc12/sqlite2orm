@@ -724,6 +724,70 @@ TEST_CASE("parser: CREATE TABLE - error on a table-level key with two ON CONFLIC
     CHECK(parseResult.errors.front().message == "unexpected token: ON");
 }
 
+// --- Table-level key with AUTOINCREMENT ---
+
+// sqlite3 3.51.0 takes AUTOINCREMENT inside the parentheses of a table-level PRIMARY KEY, after the
+// last column and its spelling: `PRIMARY KEY(id DESC AUTOINCREMENT)` is a rowid alias counted by
+// `sqlite_sequence`. Whether the key it ends up on may carry it is the validator's to say.
+TEST_CASE("parser: CREATE TABLE - table-level PRIMARY KEY with AUTOINCREMENT") {
+    auto parseResult = parse("CREATE TABLE t (id INTEGER, PRIMARY KEY (id AUTOINCREMENT))");
+    REQUIRE(parseResult);
+    CreateTableNode expected("t", {ColumnDef{"id", "INTEGER"}}, false, {});
+    expected.primaryKeys = {TablePrimaryKey{{KeyColumn{"id"}}, ConflictClause::none, true}};
+    REQUIRE(requireNode<CreateTableNode>(parseResult) == expected);
+}
+
+TEST_CASE("parser: CREATE TABLE - table-level PRIMARY KEY with a spelled column, AUTOINCREMENT and ON CONFLICT") {
+    auto parseResult = parse("CREATE TABLE t (id INTEGER, PRIMARY KEY (id COLLATE NOCASE DESC AUTOINCREMENT) "
+                             "ON CONFLICT REPLACE)");
+    REQUIRE(parseResult);
+    CreateTableNode expected("t", {ColumnDef{"id", "INTEGER"}}, false, {});
+    expected.primaryKeys = {
+        TablePrimaryKey{{KeyColumn{"id", "NOCASE", SortDirection::desc}}, ConflictClause::replace, true}};
+    REQUIRE(requireNode<CreateTableNode>(parseResult) == expected);
+}
+
+// sqlite3 parses AUTOINCREMENT after a key of several columns and refuses it later, by type.
+TEST_CASE("parser: CREATE TABLE - table-level PRIMARY KEY of two columns with AUTOINCREMENT") {
+    auto parseResult = parse("CREATE TABLE t (a INTEGER, b INTEGER, PRIMARY KEY (a, b AUTOINCREMENT))");
+    REQUIRE(parseResult);
+    CreateTableNode expected("t", {ColumnDef{"a", "INTEGER"}, ColumnDef{"b", "INTEGER"}}, false, {});
+    expected.primaryKeys = {TablePrimaryKey{{KeyColumn{"a"}, KeyColumn{"b"}}, ConflictClause::none, true}};
+    REQUIRE(requireNode<CreateTableNode>(parseResult) == expected);
+}
+
+// sqlite3: `near ",": syntax error`.
+TEST_CASE("parser: CREATE TABLE - error on AUTOINCREMENT before the last column of a table-level key") {
+    auto parseResult = parse("CREATE TABLE t (a INTEGER, b INTEGER, PRIMARY KEY (a AUTOINCREMENT, b))");
+    REQUIRE_FALSE(parseResult);
+    REQUIRE(parseResult.errors.size() == 1);
+    CHECK(parseResult.errors.front().message == "unexpected token: ,");
+}
+
+// sqlite3: `near "AUTOINCREMENT": syntax error`.
+TEST_CASE("parser: CREATE TABLE - error on AUTOINCREMENT after the parentheses of a table-level key") {
+    auto parseResult = parse("CREATE TABLE t (id INTEGER, PRIMARY KEY (id) AUTOINCREMENT)");
+    REQUIRE_FALSE(parseResult);
+    REQUIRE(parseResult.errors.size() == 1);
+    CHECK(parseResult.errors.front().message == "unexpected token: AUTOINCREMENT");
+}
+
+// sqlite3: `near "AUTOINCREMENT": syntax error`.
+TEST_CASE("parser: CREATE TABLE - error on AUTOINCREMENT twice in a table-level key") {
+    auto parseResult = parse("CREATE TABLE t (id INTEGER, PRIMARY KEY (id AUTOINCREMENT AUTOINCREMENT))");
+    REQUIRE_FALSE(parseResult);
+    REQUIRE(parseResult.errors.size() == 1);
+    CHECK(parseResult.errors.front().message == "unexpected token: AUTOINCREMENT");
+}
+
+// sqlite3: `near "AUTOINCREMENT": syntax error` — a UNIQUE has no place for it.
+TEST_CASE("parser: CREATE TABLE - error on AUTOINCREMENT in a table-level UNIQUE") {
+    auto parseResult = parse("CREATE TABLE t (id INTEGER, UNIQUE (id AUTOINCREMENT))");
+    REQUIRE_FALSE(parseResult);
+    REQUIRE(parseResult.errors.size() == 1);
+    CHECK(parseResult.errors.front().message == "unexpected token: AUTOINCREMENT");
+}
+
 // --- Table-level CHECK ---
 
 TEST_CASE("parser: CREATE TABLE - table-level CHECK") {

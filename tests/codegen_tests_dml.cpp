@@ -116,6 +116,20 @@ TEST_CASE("codegen: a DML table alias reaches no further than its statement") {
         "storage.remove_all<Users>(where(in(&Users::id, select(alias_column<alias_a<Orders>>(&Orders::user_id)))));");
 }
 
+// SQLite matches a table alias the way it matches any name — quotes off, ASCII case folded — so
+// `u.id` qualifies `AS 'u'`, `AS "u"` and `AS U` alike (sqlite3 3.51.0). The alias used to be
+// looked up as written, and such a reference came out `&U::id`, a struct no one declares.
+TEST_CASE("codegen: a DML table alias answers to every spelling of its name") {
+    REQUIRE(generate("DELETE FROM users AS 'u' WHERE u.id = 1") ==
+            "storage.remove_all<Users>(where(c(&Users::id) == 1));");
+    REQUIRE(generate("DELETE FROM users AS \"u\" WHERE u.id = 1") ==
+            "storage.remove_all<Users>(where(c(&Users::id) == 1));");
+    REQUIRE(generate("DELETE FROM users AS U WHERE \"u\".id = 1") ==
+            "storage.remove_all<Users>(where(c(&Users::id) == 1));");
+    REQUIRE(generate("UPDATE users AS [u] SET name = U.nick WHERE `u`.id = 1") ==
+            "storage.update_all(set(c(&Users::name) = &Users::nick), where(c(&Users::id) == 1));");
+}
+
 TEST_CASE("codegen: UPDATE OR IGNORE warns") {
     REQUIRE(generateFull("UPDATE OR IGNORE users SET a = 1") ==
             CodeGenResult{"storage.update_all(set(c(&Users::a) = 1));",

@@ -83,6 +83,22 @@ TEST_CASE("codegen: SELECT column via FROM table alias C++20 style") {
                            "auto rows = storage.select(u->*&Users::name);");
 }
 
+// A quoted alias or one in another case is the same name to SQLite (sqlite3 3.51.0), and the
+// column it qualifies is read through the alias rather than through a struct `U` no one declares.
+TEST_CASE("codegen: SELECT column via a FROM alias spelled otherwise than its qualifier") {
+    REQUIRE(generate("SELECT u.name FROM users AS \"u\"") ==
+            "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::name));");
+    REQUIRE(generate("SELECT u.name FROM users AS 'u'") ==
+            "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::name));");
+    REQUIRE(generate("SELECT \"U\".name FROM users u") ==
+            "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::name));");
+    CodeGenPolicy pol;
+    pol.chosenAlternativeValueByCategory["table_alias_style"] = "cpp20";
+    REQUIRE(generateWithPolicy("SELECT U.name FROM users AS \"u\"", pol).code ==
+            "constexpr orm_table_alias auto u = \"u\"_alias.for_<Users>();\n"
+            "auto rows = storage.select(u->*&Users::name);");
+}
+
 TEST_CASE("codegen: SELECT t.* FROM alias C++20 style") {
     CodeGenPolicy pol;
     pol.chosenAlternativeValueByCategory["table_alias_style"] = "cpp20";

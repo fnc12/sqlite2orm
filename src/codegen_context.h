@@ -5,6 +5,7 @@
 #include <sqlite2orm/codegen_result.h>
 
 #include "spanned_code.h"
+#include "sql_identifier_less.h"
 
 #include <map>
 #include <optional>
@@ -286,8 +287,8 @@ namespace sqlite2orm {
          */
         std::set<std::string> virtualTableNames;
         std::map<std::string, std::string> columnTypes;
-        std::map<std::string, std::string> fromTableAliasToStructName;
-        std::map<std::string, TableAliasInfo> activeTableAliases;
+        SqlNameMap<std::string> fromTableAliasToStructName;
+        SqlNameMap<TableAliasInfo> activeTableAliases;
         int nextAliasLetter = 0;
         std::map<std::string, std::string> activeCteTypedefByTableKey;
         std::map<std::string, std::string> cteBaseStructByKey;

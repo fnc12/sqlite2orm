@@ -38,8 +38,8 @@ namespace sqlite2orm {
             std::exchange(this->context.pendingAnchorCteBindings, std::vector<std::string>{});
         struct SubselectAliasRestore {
             CodeGeneratorContext* ctx;
-            std::map<std::string, std::string> savedAliases;
-            std::map<std::string, TableAliasInfo> savedTableAliases;
+            SqlNameMap<std::string> savedAliases;
+            SqlNameMap<TableAliasInfo> savedTableAliases;
             int savedNextAliasLetter;
             std::map<std::string, std::string> savedColumnAliases;
             std::map<std::string, std::string> savedColumnAliasCpp20Vars;

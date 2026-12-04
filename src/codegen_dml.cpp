@@ -456,7 +456,7 @@ namespace sqlite2orm {
         struct TriggerStepScope {
             CodeGeneratorContext* ctx;
             std::string savedStruct;
-            std::map<std::string, std::string> savedAliases;
+            SqlNameMap<std::string> savedAliases;
             std::map<std::string, std::string> savedColumnAliases;
             std::map<std::string, std::string> savedColumnAliasCpp20Vars;
 

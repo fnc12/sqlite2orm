@@ -68,6 +68,19 @@ namespace sqlite2orm {
          */
         const SourceTableColumn* resolve(const AstNode& node) const;
 
+        /**
+         *  Whether SQLite reads the bare name `columnName` as a string literal in this scope — its
+         *  "double-quoted string" misfeature: a double-quoted name no source of this FROM declares
+         *  a column of is the string between the quotes. This is the rule
+         *  `CodeGeneratorContext::columnAsStringLiteral` writes the name as a C++ string by,
+         *  answered for this select's result columns from outside its scope — where no alias of
+         *  the select is visible yet, so `SELECT 1 AS a, "a"` reads 'a' as well. A source whose
+         *  columns the batch does not say — a CTE, a derived table, a table it never declared — may
+         *  declare the name, and so may the query around a subquery, so a scope with either reads
+         *  the name as a column.
+         */
+        bool readsAsStringLiteral(std::string_view columnName) const;
+
         /** `resolve` as a resolver; this object has to outlive every call of the answer. */
         ReferencedColumnResolver resolver() const;
 

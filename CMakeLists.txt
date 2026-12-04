@@ -50,6 +50,7 @@ add_library(sqlite2orm_lib
     src/validator.cpp
     src/codegen.cpp
     src/codegen_utils.cpp
+    src/sql_identifier_less.cpp
     src/codegen_column_types.cpp
     src/codegen_operators.cpp
     src/codegen_literals.cpp

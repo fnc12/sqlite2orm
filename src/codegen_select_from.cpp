@@ -33,8 +33,7 @@ namespace sqlite2orm {
      */
     JoinKind emittedJoinKind(const CodeGeneratorContext& context, const FromClauseItem& item) {
         const JoinKind joinKind = generatedJoinKind(item);
-        if (joinKind == JoinKind::crossJoin && item.table.alias &&
-            context.activeTableAliases.find(*item.table.alias) != context.activeTableAliases.end()) {
+        if (joinKind == JoinKind::crossJoin && item.table.alias && context.fromSourceAlias(item.table)) {
             return JoinKind::joinPlain;
         }
         return joinKind;
@@ -172,10 +171,15 @@ namespace sqlite2orm {
         };
         auto recordsetType = [&](const FromTableClause& table) -> std::string {
             const bool readPlain = starReadsPlainStruct && &table == &fromClause.front().table;
-            const std::string aliasKey = table.alias ? *table.alias : table.tableName;
-            auto aliasIt = context.activeTableAliases.find(aliasKey);
-            if (aliasIt != context.activeTableAliases.end() && !readPlain) {
-                return aliasIt->second.ormAliasType;
+            if (!readPlain) {
+                if (table.alias) {
+                    if (const TableAliasInfo* alias = context.fromSourceAlias(table)) {
+                        return alias->ormAliasType;
+                    }
+                } else if (auto aliasIt = context.activeTableAliases.find(table.tableName);
+                           aliasIt != context.activeTableAliases.end()) {
+                    return aliasIt->second.ormAliasType;
+                }
             }
             auto key = normalizeSqlIdentifier(table.tableName);
             if (auto cteIt = context.activeCteTypedefByTableKey.find(key);
@@ -198,8 +202,7 @@ namespace sqlite2orm {
             }
             if (inLeadingRun) {
                 sources.leadingTypes.push_back(recordsetType(item.table));
-                if (item.table.alias && !(starReadsPlainStruct && index == 0) &&
-                    context.activeTableAliases.find(*item.table.alias) != context.activeTableAliases.end()) {
+                if (item.table.alias && !(starReadsPlainStruct && index == 0) && context.fromSourceAlias(item.table)) {
                     sources.leadingAnyAliased = true;
                 }
             }
@@ -243,8 +246,7 @@ namespace sqlite2orm {
         if (!leading.alias || !fromClauseHasUnaliasedSource(fromClause, leading.tableName)) {
             return nullptr;
         }
-        const auto aliasIt = context.activeTableAliases.find(*leading.alias);
-        return aliasIt != context.activeTableAliases.end() ? &aliasIt->second : nullptr;
+        return context.fromSourceAlias(leading);
     }
 
     /**
@@ -263,9 +265,8 @@ namespace sqlite2orm {
                                                         bool starReadsPlainStruct) {
         std::vector<std::string> types;
         if (starReadsPlainStruct && !fromClause.empty() && fromClause.front().table.alias) {
-            if (const auto aliasIt = context.activeTableAliases.find(*fromClause.front().table.alias);
-                aliasIt != context.activeTableAliases.end()) {
-                types.push_back(aliasIt->second.ormAliasType);
+            if (const TableAliasInfo* alias = context.fromSourceAlias(fromClause.front().table)) {
+                types.push_back(alias->ormAliasType);
             }
         }
         for (size_t joinIndex = 1; joinIndex < fromClause.size(); ++joinIndex) {
@@ -420,7 +421,7 @@ namespace sqlite2orm {
             for (size_t joinIndex = 1; joinIndex < fromClause.size(); ++joinIndex) {
                 const auto& joinTable = fromClause.at(joinIndex).table;
                 if (emissions.at(joinIndex) != FromItemEmission::joinClause || !joinTable.alias ||
-                    context.activeTableAliases.find(*joinTable.alias) == context.activeTableAliases.end()) {
+                    !context.fromSourceAlias(joinTable)) {
                     continue;
                 }
                 const auto tableKey = normalizeSqlIdentifier(joinTable.tableName);
@@ -527,9 +528,8 @@ namespace sqlite2orm {
                 continue;
             }
             if (fromTable.alias) {
-                if (const auto aliasIterator = context.activeTableAliases.find(*fromTable.alias);
-                    aliasIterator != context.activeTableAliases.end()) {
-                    columnSources.push_back(ColumnSource{aliasIterator->second.baseStructName, aliasIterator->second});
+                if (const TableAliasInfo* alias = context.fromSourceAlias(fromTable)) {
+                    columnSources.push_back(ColumnSource{alias->baseStructName, *alias});
                     continue;
                 }
             }

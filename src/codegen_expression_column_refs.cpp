@@ -259,11 +259,21 @@ namespace sqlite2orm {
             return CodeGenResult{"column<" + cteIt->second + ">(" + colLit + ")", {}, std::move(qualWarnings), {}, {}};
         }
         std::string tableKey = std::string(qualifiedRef->tableName);
+        // Two sources of the FROM may take one name in different spellings — SQLite takes such a
+        // FROM — and each is read through its own alias; a column both of them could answer for
+        // is written as the first one's, but SQLite refuses the reference.
+        if (this->context.qualifierIsAmbiguous(*qualifiedRef)) {
+            qualWarnings.push_back(sourceSpanWarning(
+                "SQLite reports ambiguous column name: " + std::string(qualifiedRef->tableName) + "." +
+                    std::string(qualifiedRef->columnName) + " — more than one source of the FROM is named " +
+                    stripIdentifierQuotes(qualifiedRef->tableName),
+                *qualifiedRef));
+        }
         // The alias of a source sqlite_orm gets with no alias written is no name the statement
         // has: `get_all<Users>(...)` over `FROM users a` writes a plain `"users"`, so `a.id` is
         // that table's column, `"users"."id"`, and not an `"a"."id"` SQLite answers with
         // "no such column".
-        if (const TableAliasInfo* alias = this->context.qualifierAlias(tableKey)) {
+        if (const TableAliasInfo* alias = this->context.qualifierAlias(*qualifiedRef)) {
             const auto& info = *alias;
             const std::string colCpp = this->context.structColumnMember(info.baseStructName, qualifiedRef->columnName);
             this->context.registerPrefixColumn(colCpp, this->context.syntheticColumnCppType(colCpp));
@@ -282,9 +292,30 @@ namespace sqlite2orm {
             return CodeGenResult{std::move(code), {}, std::move(qualWarnings), {}, {}};
         }
         auto aliasIt = this->context.fromTableAliasToStructName.find(tableKey);
-        std::string structForColumn = aliasIt != this->context.fromTableAliasToStructName.end()
-                                          ? aliasIt->second
-                                          : this->context.structNameForTable(qualifiedRef->tableName);
+        const std::string* statementStruct = this->context.statementTableAliasStruct(tableKey);
+        std::string structForColumn = aliasIt != this->context.fromTableAliasToStructName.end() ? aliasIt->second
+                                      : statementStruct                                         ? *statementStruct
+                                                        : this->context.structNameForTable(qualifiedRef->tableName);
+        if (statementStruct && this->context.statementTableReadUnaliased()) {
+            qualWarnings.push_back(sourceSpanWarning(
+                std::string(qualifiedRef->tableName) + "." + std::string(qualifiedRef->columnName) +
+                    " is a column of the row the statement changes, but sqlite_orm takes no alias for it and "
+                    "writes the column as one of table " +
+                    stripIdentifierQuotes(this->context.statementTableAlias->tableName) +
+                    ", which a subquery reading that table without an alias resolves to its own row",
+                *qualifiedRef));
+        } else if (!statementStruct && aliasIt == this->context.fromTableAliasToStructName.end() &&
+                   this->context.statementTableAlias &&
+                   normalizeSqlIdentifier(tableKey) ==
+                       normalizeSqlIdentifier(this->context.statementTableAlias->tableName)) {
+            // SQLite names a table given an alias by that alias alone.
+            qualWarnings.push_back(sourceSpanWarning(
+                "SQLite reports no such column: " + std::string(qualifiedRef->tableName) + "." +
+                    std::string(qualifiedRef->columnName) + " — the statement names table " +
+                    stripIdentifierQuotes(this->context.statementTableAlias->tableName) + " by its alias " +
+                    stripIdentifierQuotes(this->context.statementTableAlias->alias) + " only",
+                *qualifiedRef));
+        }
         // A CHECK may qualify the column with the table it is declared on, and that is the one
         // qualifier the table being generated answers for. A qualifier naming another table is
         // that table's column — SQLite refuses such a CREATE TABLE ("no such column: o.k") — so
@@ -299,7 +330,11 @@ namespace sqlite2orm {
             colCpp = this->context.structColumnMember(structForColumn, qualifiedRef->columnName);
         }
         this->context.registerPrefixColumn(colCpp, this->context.syntheticColumnCppType(colCpp));
-        this->context.recordEmittedTableType(structForColumn);
+        if (statementStruct) {
+            this->context.recordCorrelatedTableType(structForColumn);
+        } else {
+            this->context.recordEmittedTableType(structForColumn);
+        }
         std::string memberPointer = "&" + structForColumn + "::" + colCpp;
         std::string columnPointer = "column<" + structForColumn + ">(" + memberPointer + ")";
         this->context.emittedColumnNode = qualifiedRef;

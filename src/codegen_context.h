@@ -5,6 +5,7 @@
 #include <sqlite2orm/codegen_result.h>
 
 #include "spanned_code.h"
+#include "sql_identifier_less.h"
 
 #include <map>
 #include <optional>
@@ -24,6 +25,31 @@ namespace sqlite2orm {
          *  is that column of `d`, while `d MATCH …` names no column at all.
          */
         std::string tableName;
+    };
+
+    /**
+     *  An aliased source of the FROM at hand: the source itself, its alias as written and the
+     *  recordset it is read through. Every source keeps its own, even where its alias names the
+     *  same as one before it in another spelling — `FROM users AS u, orders AS U` reads two
+     *  recordsets, `alias_a<Users>` and `alias_b<Orders>`, and SQLite takes that FROM.
+     */
+    struct FromSourceAlias {
+        const FromTableClause* source = nullptr;
+        std::string alias;
+        TableAliasInfo info;
+    };
+
+    /**
+     *  `AS x` of the UPDATE or DELETE being generated: the alias as written, the table it names and
+     *  the struct of that table. sqlite_orm takes no alias in `update_all` and `remove_all`, so
+     *  `x.col` is written a member of the table's struct, and every subquery of the statement reaches
+     *  the alias as SQLite resolves it there — `DELETE FROM users AS u WHERE EXISTS (SELECT 1 FROM
+     *  users AS v WHERE v.id = u.id)` compares the inner row with the row being deleted.
+     */
+    struct StatementTableAlias {
+        std::string alias;
+        std::string tableName;
+        std::string structName;
     };
 
     /**
@@ -286,8 +312,11 @@ namespace sqlite2orm {
          */
         std::set<std::string> virtualTableNames;
         std::map<std::string, std::string> columnTypes;
-        std::map<std::string, std::string> fromTableAliasToStructName;
-        std::map<std::string, TableAliasInfo> activeTableAliases;
+        SqlNameMap<std::string> fromTableAliasToStructName;
+        SqlNameMap<TableAliasInfo> activeTableAliases;
+        /** The aliased sources of the FROM at hand in the order it lists them, one entry each. */
+        std::vector<FromSourceAlias> fromSourceAliases;
+        std::optional<StatementTableAlias> statementTableAlias;
         int nextAliasLetter = 0;
         std::map<std::string, std::string> activeCteTypedefByTableKey;
         std::map<std::string, std::string> cteBaseStructByKey;
@@ -566,6 +595,14 @@ namespace sqlite2orm {
         /** Records a recordset the emitter has just named in the code of the select being generated. */
         void recordEmittedTableType(std::string typeName);
 
+        /**
+         *  Records a recordset named by a correlated reference to the row an enclosing statement is
+         *  at — `u.id` of `DELETE FROM users AS u` inside a subquery. sqlite_orm still sees it and
+         *  would widen an inferred FROM with it, so it goes into `emittedTableTypes`; but it is no
+         *  source of the select at hand, which then writes its own `from<...>()` out.
+         */
+        void recordCorrelatedTableType(std::string typeName);
+
         /** User-defined / extension functions used in the current statement (deduplicated by struct name). */
         std::vector<CustomFunctionUse> customFunctions;
 
@@ -841,7 +878,41 @@ namespace sqlite2orm {
          *  `a->*&T::x` — or null where the qualifier names no alias, or the alias of a source that
          *  `isWrittenWithoutAlias`: such a column is the plain table's, `&T::x`.
          */
-        const TableAliasInfo* qualifierAlias(std::string_view tableName) const;
+        const TableAliasInfo* qualifierAlias(const QualifiedColumnRefNode& reference) const;
+
+        /**
+         *  Registers the aliased `source` of the FROM at hand, read through `info`. The alias goes
+         *  into `activeTableAliases` — and the table name too where `tableNameNamesAlias` — unless
+         *  a source before it already took that name in some spelling: then the first one keeps
+         *  it, and a column qualified with it is resolved by `qualifierAlias` among them all.
+         *  Returns whether the alias is new to the FROM.
+         */
+        bool registerFromSourceAlias(const FromTableClause& source, TableAliasInfo info, bool tableNameNamesAlias);
+
+        /** The alias the aliased `source` of the FROM at hand is read through, or null. */
+        const TableAliasInfo* fromSourceAlias(const FromTableClause& source) const;
+
+        /**
+         *  Whether SQLite refuses `reference` as an ambiguous column: its qualifier names more than
+         *  one source of the FROM at hand — `u.id` over `FROM users AS u, orders AS U` — and the
+         *  column is not one that just one of them declares.
+         */
+        bool qualifierIsAmbiguous(const QualifiedColumnRefNode& reference) const;
+
+        /**
+         *  The struct a column qualified with `tableName` is a member of when the qualifier is the
+         *  `statementTableAlias` and no source of the query at hand takes the name first; null
+         *  otherwise.
+         */
+        const std::string* statementTableAliasStruct(std::string_view tableName) const;
+
+        /**
+         *  Whether the query at hand or a query around it, inside the UPDATE or DELETE, reads the
+         *  table of `statementTableAlias` with no alias written. sqlite_orm writes a member of its
+         *  struct `"users"."id"`, and there SQLite reads that name as the column of the subquery's
+         *  own row rather than of the row the statement changes.
+         */
+        bool statementTableReadUnaliased() const;
 
         /**
          *  The enclosing query a column naming no table is a correlated reference to: the one

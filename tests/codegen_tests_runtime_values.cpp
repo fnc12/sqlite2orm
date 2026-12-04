@@ -2479,6 +2479,30 @@ TEST_CASE("runtime: an UPDATE through a subquery with no FROM of its own is left
                                "1)))); auto rows = storage.select(&Users::a);"}) == std::vector<std::string>{"1,3"});
 }
 
+// The alias of an UPDATE or a DELETE answers to every spelling of its name, in the statement and
+// in a subquery of it. Run in turn over `users` holding 1, 2 and 3, sqlite3 3.51.0 leaves 1,20,3
+// after `UPDATE users AS "u" SET a = U.a * 10 WHERE [u].a = 2`, 20,3 after `DELETE FROM users AS u
+// WHERE EXISTS (SELECT 1 FROM users AS v WHERE v.a = "U".a + 2)` and 3 after `DELETE FROM users AS
+// 'u' WHERE u.a > 10`. Such a reference used to come out `&U::a` and did not compile.
+TEST_CASE("runtime: a DML table alias spelled otherwise reads the row being changed") {
+    const std::vector<std::string> statements{
+        generate("UPDATE users AS \"u\" SET a = U.a * 10 WHERE [u].a = 2;") + " " + generate("SELECT a FROM users;"),
+        generate("DELETE FROM users AS u WHERE EXISTS (SELECT 1 FROM users AS v WHERE v.a = \"U\".a + 2);") + " " +
+            generate("SELECT a FROM users;"),
+        generate("DELETE FROM users AS 'u' WHERE u.a > 10;") + " " + generate("SELECT a FROM users;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "storage.update_all(set(c(&Users::a) = c(&Users::a) * 10), where(c(&Users::a) == 2)); auto rows = "
+                "storage.select(&Users::a);",
+                "storage.remove_all<Users>(where(exists(select(1, from<alias_a<Users>>(), "
+                "where(alias_column<alias_a<Users>>(&Users::a) == c(&Users::a) + 2))))); auto rows = "
+                "storage.select(&Users::a);",
+                "storage.remove_all<Users>(where(c(&Users::a) > 10)); auto rows = storage.select(&Users::a);",
+            });
+    REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"1,20,3", "20,3", "3"});
+}
+
 // A name the subquery's own FROM does not declare is read off the row of the enclosing query. Over
 // `t` holding (1, 'orig1'), (2, 'orig2'), (3, 'orig3') and `u` holding (100, 1), (200, 2), (300, 7),
 // sqlite3 3.51 leaves `UPDATE t SET Name = (SELECT uid FROM u WHERE TId = Id)` with 100,200,NULL,

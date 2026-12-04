@@ -377,8 +377,12 @@ namespace sqlite2orm {
         // `x.col` under `AS x` is a column of the table itself: sqlite_orm takes no alias here, and
         // with one table in the statement the member pointer of its struct means the same column.
         const auto savedTableAliases = this->context.fromTableAliasToStructName;
+        auto savedStatementTableAlias = std::move(this->context.statementTableAlias);
+        this->context.statementTableAlias.reset();
         if (updateNode.alias) {
             this->context.fromTableAliasToStructName[*updateNode.alias] = tableStruct;
+            this->context.statementTableAlias =
+                StatementTableAlias{*updateNode.alias, updateNode.tableName, tableStruct};
         }
         std::vector<DecisionPoint> dps;
         SpannedCode setArgs;
@@ -412,6 +416,7 @@ namespace sqlite2orm {
         code += ");";
         this->context.structName = savedStruct;
         this->context.fromTableAliasToStructName = savedTableAliases;
+        this->context.statementTableAlias = std::move(savedStatementTableAlias);
         return spannedResult(std::move(code), std::move(dps), std::move(warnings));
     }
 
@@ -429,8 +434,12 @@ namespace sqlite2orm {
         // `x.col` under `AS x` is a column of the table itself: sqlite_orm takes no alias here, and
         // with one table in the statement the member pointer of its struct means the same column.
         const auto savedTableAliases = this->context.fromTableAliasToStructName;
+        auto savedStatementTableAlias = std::move(this->context.statementTableAlias);
+        this->context.statementTableAlias.reset();
         if (deleteNode.alias) {
             this->context.fromTableAliasToStructName[*deleteNode.alias] = tableStruct;
+            this->context.statementTableAlias =
+                StatementTableAlias{*deleteNode.alias, deleteNode.tableName, tableStruct};
         }
         std::vector<DecisionPoint> dps;
         SpannedCode code = "storage.remove_all<" + tableStruct + ">()";
@@ -448,6 +457,7 @@ namespace sqlite2orm {
         code += ";";
         this->context.structName = savedStruct;
         this->context.fromTableAliasToStructName = savedTableAliases;
+        this->context.statementTableAlias = std::move(savedStatementTableAlias);
         return spannedResult(std::move(code), std::move(dps), std::move(warnings));
     }
 
@@ -456,7 +466,7 @@ namespace sqlite2orm {
         struct TriggerStepScope {
             CodeGeneratorContext* ctx;
             std::string savedStruct;
-            std::map<std::string, std::string> savedAliases;
+            SqlNameMap<std::string> savedAliases;
             std::map<std::string, std::string> savedColumnAliases;
             std::map<std::string, std::string> savedColumnAliasCpp20Vars;
 

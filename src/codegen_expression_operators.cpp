@@ -69,7 +69,7 @@ namespace sqlite2orm {
 
         auto nodeIsNoWrapRef = [&](const AstNode* node) -> bool {
             if (auto* qr = dynamic_cast<const QualifiedColumnRefNode*>(node)) {
-                if (this->context.qualifierAlias(qr->tableName))
+                if (this->context.qualifierAlias(*qr))
                     return true;
                 if (this->context.withCteCpp20Monikers()) {
                     auto key = normalizeSqlIdentifier(qr->tableName);
@@ -494,7 +494,7 @@ namespace sqlite2orm {
             }
         }
         if (auto* opQCol = dynamic_cast<const QualifiedColumnRefNode*>(&operandNode)) {
-            if (this->context.qualifierAlias(opQCol->tableName)) {
+            if (this->context.qualifierAlias(*opQCol)) {
                 operandNoWrap = true;
             }
             if (this->context.withCteCpp20Monikers()) {

@@ -5,6 +5,7 @@
 #include <sqlite2orm/utils.h>
 
 #include <algorithm>
+#include <iterator>
 #include <utility>
 
 namespace sqlite2orm {
@@ -277,11 +278,16 @@ namespace sqlite2orm {
             const std::string tableKey(qualifiedRef->tableName);
             if (const auto aliasIterator = this->activeTableAliases.find(tableKey);
                 aliasIterator != this->activeTableAliases.end()) {
-                return this->findStructColumn(aliasIterator->second.baseStructName, qualifiedRef->columnName);
+                const TableAliasInfo* alias = this->qualifierAlias(*qualifiedRef);
+                return this->findStructColumn((alias ? *alias : aliasIterator->second).baseStructName,
+                                              qualifiedRef->columnName);
             }
             if (const auto fromIterator = this->fromTableAliasToStructName.find(tableKey);
                 fromIterator != this->fromTableAliasToStructName.end()) {
                 return this->findStructColumn(fromIterator->second, qualifiedRef->columnName);
+            }
+            if (const std::string* statementStruct = this->statementTableAliasStruct(tableKey)) {
+                return this->findStructColumn(*statementStruct, qualifiedRef->columnName);
             }
             // Whatever the qualifier is, the reference comes out a member of the struct that name
             // maps to: a view of the batch answers nothing here, since the schema this reads
@@ -378,12 +384,112 @@ namespace sqlite2orm {
                          alias.ormAliasType) != this->sourcesWrittenWithoutAlias.end();
     }
 
-    const TableAliasInfo* CodeGeneratorContext::qualifierAlias(std::string_view tableName) const {
-        const auto aliasIt = this->activeTableAliases.find(std::string(tableName));
-        if (aliasIt == this->activeTableAliases.end() || this->isWrittenWithoutAlias(aliasIt->second)) {
+    namespace {
+
+        /** The aliased sources of the FROM at hand whose alias names `name` in any spelling. */
+        std::vector<const TableAliasInfo*> sourcesAliasedAs(const std::vector<FromSourceAlias>& fromSourceAliases,
+                                                            std::string_view name) {
+            std::vector<const TableAliasInfo*> sources;
+            const std::string key = normalizeSqlIdentifier(name);
+            for (const auto& sourceAlias: fromSourceAliases) {
+                if (normalizeSqlIdentifier(sourceAlias.alias) == key) {
+                    sources.push_back(&sourceAlias.info);
+                }
+            }
+            return sources;
+        }
+
+    }
+
+    const TableAliasInfo* CodeGeneratorContext::qualifierAlias(const QualifiedColumnRefNode& reference) const {
+        const auto aliasIt = this->activeTableAliases.find(reference.tableName);
+        if (aliasIt == this->activeTableAliases.end()) {
             return nullptr;
         }
-        return &aliasIt->second;
+        const TableAliasInfo* alias = &aliasIt->second;
+        // Of the sources the qualifier names, SQLite takes the one declaring the column.
+        const auto sources = sourcesAliasedAs(this->fromSourceAliases, reference.tableName);
+        if (sources.size() > 1u) {
+            std::vector<const TableAliasInfo*> declaring;
+            std::copy_if(sources.begin(),
+                         sources.end(),
+                         std::back_inserter(declaring),
+                         [&](const TableAliasInfo* source) {
+                             return this->findStructColumn(source->baseStructName, reference.columnName) != nullptr;
+                         });
+            if (declaring.size() == 1u) {
+                alias = declaring.front();
+            }
+        }
+        if (this->isWrittenWithoutAlias(*alias)) {
+            return nullptr;
+        }
+        return alias;
+    }
+
+    bool CodeGeneratorContext::registerFromSourceAlias(const FromTableClause& source,
+                                                       TableAliasInfo info,
+                                                       bool tableNameNamesAlias) {
+        const std::string& alias = *source.alias;
+        const bool aliasIsNew = sourcesAliasedAs(this->fromSourceAliases, alias).empty();
+        if (aliasIsNew) {
+            this->activeTableAliases[alias] = info;
+        }
+        if (tableNameNamesAlias) {
+            this->activeTableAliases[source.tableName] = info;
+        }
+        this->fromSourceAliases.push_back(FromSourceAlias{&source, alias, std::move(info)});
+        return aliasIsNew;
+    }
+
+    const TableAliasInfo* CodeGeneratorContext::fromSourceAlias(const FromTableClause& source) const {
+        const auto sourceIt = std::find_if(this->fromSourceAliases.begin(),
+                                           this->fromSourceAliases.end(),
+                                           [&](const FromSourceAlias& sourceAlias) {
+                                               return sourceAlias.source == &source;
+                                           });
+        return sourceIt != this->fromSourceAliases.end() ? &sourceIt->info : nullptr;
+    }
+
+    bool CodeGeneratorContext::qualifierIsAmbiguous(const QualifiedColumnRefNode& reference) const {
+        const auto sources = sourcesAliasedAs(this->fromSourceAliases, reference.tableName);
+        if (sources.size() < 2u) {
+            return false;
+        }
+        const auto declaring = std::count_if(sources.begin(), sources.end(), [&](const TableAliasInfo* source) {
+            return this->findStructColumn(source->baseStructName, reference.columnName) != nullptr;
+        });
+        // A schema that knows none of the sources cannot tell which declares the column.
+        const bool anySourceKnown = std::any_of(sources.begin(), sources.end(), [&](const TableAliasInfo* source) {
+            return this->isSourceTableKnown(source->tableName);
+        });
+        return declaring > 1 || !anySourceKnown;
+    }
+
+    const std::string* CodeGeneratorContext::statementTableAliasStruct(std::string_view tableName) const {
+        if (!this->statementTableAlias ||
+            normalizeSqlIdentifier(tableName) != normalizeSqlIdentifier(this->statementTableAlias->alias) ||
+            this->fromTableAliasToStructName.find(tableName) != this->fromTableAliasToStructName.end()) {
+            return nullptr;
+        }
+        return &this->statementTableAlias->structName;
+    }
+
+    bool CodeGeneratorContext::statementTableReadUnaliased() const {
+        if (!this->statementTableAlias) {
+            return false;
+        }
+        auto readsUnaliased = [this](const std::optional<std::vector<ColumnSource>>& sources) {
+            return sources && std::any_of(sources->begin(), sources->end(), [this](const ColumnSource& source) {
+                       return source.structName == this->statementTableAlias->structName && !source.cteTableKey &&
+                              (!source.alias || this->isWrittenWithoutAlias(*source.alias));
+                   });
+        };
+        return readsUnaliased(this->selectColumnSources) || std::any_of(this->enclosingColumnNameScopes.begin(),
+                                                                        this->enclosingColumnNameScopes.end(),
+                                                                        [&](const ColumnNameScope& scope) {
+                                                                            return readsUnaliased(scope.columnSources);
+                                                                        });
     }
 
     const ColumnNameScope* CodeGeneratorContext::correlatedColumnNameScope(std::string_view columnName) const {
@@ -765,6 +871,13 @@ namespace sqlite2orm {
         }
         this->ownEmittedTableTypes.insert(typeName);
         this->ownVisibleEmittedTableTypes.insert(typeName);
+        this->emittedTableTypes.insert(std::move(typeName));
+    }
+
+    void CodeGeneratorContext::recordCorrelatedTableType(std::string typeName) {
+        if (typeName.empty() || this->emittingMatchField) {
+            return;
+        }
         this->emittedTableTypes.insert(std::move(typeName));
     }
 

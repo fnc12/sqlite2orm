@@ -108,6 +108,7 @@ namespace sqlite2orm {
         }
         this->context.fromTableAliasToStructName.clear();
         this->context.activeTableAliases.clear();
+        this->context.fromSourceAliases.clear();
         this->context.implicitSourceAlias.reset();
         this->context.canNameInferredFromSources = false;
         this->context.sourcesWrittenWithoutAlias.clear();
@@ -145,25 +146,26 @@ namespace sqlite2orm {
                     // The table name reaches the aliased source too, unless the FROM also reads
                     // the table unaliased: that source is the one the bare name qualifies.
                     const bool tableNameNamesAlias = !fromClauseHasUnaliasedSource(selectNode.fromClause, ft.tableName);
+                    bool aliasIsNew = false;
                     if (this->context.useCpp20TableAliasStyle()) {
                         std::string varName = toCppIdentifier(*ft.alias);
-                        TableAliasInfo info{varName, mappedStructName, ft.tableName};
-                        this->context.activeTableAliases[*ft.alias] = info;
-                        if (tableNameNamesAlias) {
-                            this->context.activeTableAliases[ft.tableName] = info;
-                        }
+                        aliasIsNew = this->context.registerFromSourceAlias(
+                            ft,
+                            TableAliasInfo{varName, mappedStructName, ft.tableName},
+                            tableNameNamesAlias);
                         this->context.declareCpp20TableAlias(
                             Cpp20TableAliasDeclaration{varName, mappedStructName, stripIdentifierQuotes(*ft.alias)});
                     } else {
                         char letter = static_cast<char>('a' + this->context.nextAliasLetter++);
                         std::string ormAlias = "alias_" + std::string(1, letter) + "<" + mappedStructName + ">";
-                        TableAliasInfo info{ormAlias, mappedStructName, ft.tableName};
-                        this->context.activeTableAliases[*ft.alias] = info;
-                        if (tableNameNamesAlias) {
-                            this->context.activeTableAliases[ft.tableName] = info;
-                        }
+                        aliasIsNew = this->context.registerFromSourceAlias(
+                            ft,
+                            TableAliasInfo{ormAlias, mappedStructName, ft.tableName},
+                            tableNameNamesAlias);
                     }
-                    this->context.fromTableAliasToStructName[*ft.alias] = mappedStructName;
+                    if (aliasIsNew) {
+                        this->context.fromTableAliasToStructName[*ft.alias] = mappedStructName;
+                    }
                 } else if (ft.alias) {
                     this->context.fromTableAliasToStructName[*ft.alias] = mappedStructName;
                 }
@@ -178,12 +180,11 @@ namespace sqlite2orm {
             this->context.structName = prefixStructNameForFromTable(structNameTable->tableName);
             // The same source under its alias, for the references that name no table: they belong
             // to this source, and an aliased one answers to its alias only. The alias is looked up
-            // by the alias itself — a self-join has two sources of one table, and the table name
-            // reaches whichever of them was registered last.
+            // by the source itself — a self-join has two sources of one table, and the table name
+            // reaches whichever of them was registered last; two aliases may name one another.
             if (structNameTable->alias) {
-                if (auto aliasIt = this->context.activeTableAliases.find(*structNameTable->alias);
-                    aliasIt != this->context.activeTableAliases.end()) {
-                    this->context.implicitSourceAlias = aliasIt->second;
+                if (const TableAliasInfo* alias = this->context.fromSourceAlias(*structNameTable)) {
+                    this->context.implicitSourceAlias = *alias;
                 }
             }
             this->context.selectColumnSources = fromColumnSources(selectNode, this->context);
@@ -382,9 +383,12 @@ namespace sqlite2orm {
             return this->context.activeCteTypedefByTableKey.find(key) != this->context.activeCteTypedefByTableKey.end();
         };
         auto resolveJoinType = [&](const FromTableClause& ft) -> std::string {
-            std::string key = ft.alias ? *ft.alias : ft.tableName;
-            auto it = this->context.activeTableAliases.find(key);
-            if (it != this->context.activeTableAliases.end()) {
+            if (ft.alias) {
+                if (const TableAliasInfo* alias = this->context.fromSourceAlias(ft)) {
+                    return alias->ormAliasType;
+                }
+            } else if (auto it = this->context.activeTableAliases.find(ft.tableName);
+                       it != this->context.activeTableAliases.end()) {
                 return it->second.ormAliasType;
             }
             return structForFromTable(ft.tableName);

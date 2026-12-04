@@ -324,7 +324,7 @@ namespace sqlite2orm {
             if (this->context.activeCteTypedefByTableKey.find(tableKey) !=
                 this->context.activeCteTypedefByTableKey.end())
                 return true;
-            if (this->context.qualifierAlias(qualifiedColumnRefNode->tableName))
+            if (this->context.qualifierAlias(*qualifiedColumnRefNode))
                 return true;
             if (policyEquals(this->context.codeGenPolicy, "column_ref_style", "column_pointer"))
                 return true;

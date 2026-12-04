@@ -3274,6 +3274,21 @@ TEST_CASE("codegen: a user-defined function written quoted is registered under i
                                                             "auto rows = storage.select(func<MyAgg>(&Users::id));");
 }
 
+// A quoted name is the name the call stands for: sqlite3 3.51.0 answers
+// `SELECT "abs"(-1), [abs](-2), `abs`(-3), "if"(1, 2, 3), "count"(*)` with 1|2|3|2|1. So a call of a
+// built-in written quoted is generated as that built-in. It used to be a user-defined function
+// stub registered under the quoted spelling, which no SQL calls, and `"count"(*)` came out as
+// `"count"()`.
+TEST_CASE("codegen: a built-in function written quoted is generated as the built-in") {
+    REQUIRE(generate("SELECT \"abs\"(1)") == "auto rows = storage.select(sqlite_orm::abs(1));");
+    REQUIRE(generate("SELECT [ABS](-1)") == "auto rows = storage.select(sqlite_orm::abs(-1));");
+    REQUIRE(generate("SELECT `Abs`(-1)") == "auto rows = storage.select(sqlite_orm::abs(-1));");
+    REQUIRE(generate("SELECT \"if\"(1, 2, 3)") == "auto rows = storage.select(if_(1, 2, 3));");
+    REQUIRE(generate("SELECT \"count\"(*) FROM users") == "auto rows = storage.select(count<Users>());");
+    REQUIRE(generate("SELECT \"row_number\"() OVER () FROM users") ==
+            "auto rows = storage.select(row_number().over(), from<Users>());");
+}
+
 // SQLite's parser folds a minus into the literal it stands over through parentheses but not through
 // a COLLATE: it refuses `-(0x8000000000000000)` with `hex literal too big` and answers
 // `-(0x8000000000000000 COLLATE BINARY)` with 9.22337203685478e+18, which is what `0 - x` is.

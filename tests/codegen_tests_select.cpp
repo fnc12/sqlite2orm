@@ -1459,6 +1459,13 @@ TEST_CASE("codegen: a result column typed by the common type of its arguments re
     result = generateFull("SELECT 1, COALESCE('x', 1);");
     REQUIRE(result.code == "auto rows = storage.select(columns(1, coalesce<std::string>(\"x\", 1)));");
     REQUIRE(result.warnings == typeWarning("coalesce", "std::string", "a `const char*`", "an `int`", 11));
+
+    // A quoted name is the same call, and the underline covers the name with its quotes.
+    result = generateFull("SELECT 1, \"COALESCE\"('x', 1);");
+    REQUIRE(result.code == "auto rows = storage.select(columns(1, coalesce<std::string>(\"x\", 1)));");
+    auto quotedWarnings = typeWarning("coalesce", "std::string", "a `const char*`", "an `int`", 11);
+    quotedWarnings.at(0).length = 10;
+    REQUIRE(result.warnings == quotedWarnings);
 }
 
 // A column argument is read back as the field the generated struct declares for it, so the schema

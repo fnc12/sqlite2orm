@@ -1166,7 +1166,9 @@ namespace sqlite2orm {
         message += clash->holdsBlob ? "the bytes of its digits" : "its digits";
         message += ". Spell the result type the call answers with where it is known";
         // The call is located at its name, and the name is what the message repeats.
-        return CodegenWarning{std::move(message), functionCall->location, underlineLengthOf(functionCall->name)};
+        return CodegenWarning{std::move(message),
+                              functionCall->location,
+                              underlineLengthOf(functionCall->writtenName())};
     }
 
     std::optional<CodegenWarning> selectResultCommonArgumentTypeWarning(const AstNode& astNode,

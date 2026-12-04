@@ -1,5 +1,6 @@
 #include "parser_expression.h"
 #include <sqlite2orm/parser.h>
+#include <sqlite2orm/utils.h>
 
 #include <cctype>
 #include <optional>
@@ -722,7 +723,10 @@ namespace sqlite2orm {
 
     AstNodePointer ExpressionParser::parseFunctionCall() {
         auto location = current().location;
-        std::string name(current().value);
+        // SQLite looks a function up by the name the call stands for, not by its spelling:
+        // `"abs"(1)` and `[abs](1)` are calls of the built-in abs.
+        SourceSpan nameSpan{location, std::string(current().value)};
+        std::string name = unquotedIdentifier(current().value);
         advanceToken();
         advanceToken();
 
@@ -752,6 +756,7 @@ namespace sqlite2orm {
         if (!match(TokenType::rightParen))
             return nullptr;
         auto node = std::make_unique<FunctionCallNode>(std::move(name), std::move(arguments), distinct, star, location);
+        node->nameSpan = std::move(nameSpan);
         if (match(TokenType::kwFilter)) {
             if (!match(TokenType::leftParen))
                 return nullptr;

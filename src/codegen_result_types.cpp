@@ -785,7 +785,7 @@ namespace sqlite2orm {
             if (functionCall->arguments.size() != 2) {
                 return std::nullopt;
             }
-            writtenText = functionCall->name;
+            writtenText = functionCall->writtenName();
             location = functionCall->location;
         } else {
             return std::nullopt;

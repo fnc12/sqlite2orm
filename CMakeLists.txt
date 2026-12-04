@@ -327,6 +327,10 @@ if(SQLITE2ORM_BUILD_TESTS)
                     COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_regexp.sh" "$<TARGET_FILE:sqlite2orm_cli>"
                             "${SQLITE2ORM_SQLITE3_EXECUTABLE}")
                 add_test(
+                    NAME sqlite2orm_cli_autoincrement
+                    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_autoincrement.sh"
+                            "$<TARGET_FILE:sqlite2orm_cli>" "${SQLITE2ORM_SQLITE3_EXECUTABLE}")
+                add_test(
                     NAME sqlite2orm_cli_std
                     COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_std.sh" "$<TARGET_FILE:sqlite2orm_cli>"
                             "${SQLITE2ORM_SQLITE3_EXECUTABLE}")

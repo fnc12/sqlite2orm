@@ -1341,8 +1341,10 @@ TEST_CASE("codegen: an operator over a NULL test or an EXISTS is not widened") {
     REQUIRE(generate("SELECT (a IS NOT NULL) + 1 FROM users;") ==
             "auto rows = storage.select(cast<int64_t>(is_not_null(&Users::a)) + 1);");
     REQUIRE(generate("SELECT NOT (a IS NULL) FROM users;") == "auto rows = storage.select(not (is_null(&Users::a)));");
+    // The CAST around the EXISTS is what lets `+` compile at all ("codegen: an EXISTS under an
+    // arithmetic, ordering or bit operator is cast to a bool"); it widens nothing.
     REQUIRE(generate("SELECT EXISTS(SELECT 1) + 1 FROM users;") ==
-            "auto rows = storage.select(exists(select(1)) + 1, from<Users>());");
+            "auto rows = storage.select(cast<bool>(exists(select(1))) + 1, from<Users>());");
     REQUIRE(generate("SELECT (a IS NULL) || 'x' FROM users;") ==
             "auto rows = storage.select(cast<int64_t>(is_null(&Users::a)) || \"x\");");
     REQUIRE(generate("SELECT ~(a IS NULL) FROM users;") ==
@@ -2416,10 +2418,11 @@ TEST_CASE("codegen: an EXISTS under an operator carries its comment") {
     REQUIRE(generateFull("SELECT EXISTS (SELECT b FROM orders) + 1 FROM users;").comments ==
             std::vector<CodegenComment>{CodegenComment{comment, SourceLocation{1, 8}, 29}});
     // With both operands cast the comment is one, standing at the first.
-    REQUIRE(generateFull("SELECT EXISTS (SELECT b FROM orders) + EXISTS (SELECT c FROM orders) FROM users;")
-                .comments == std::vector<CodegenComment>{CodegenComment{comment, SourceLocation{1, 8}, 29}});
-    REQUIRE(generateFull("SELECT ~EXISTS (SELECT b FROM orders) FROM users;").comments ==
-            std::vector<CodegenComment>{CodegenComment{comment, SourceLocation{1, 9}, 29}});
+    REQUIRE(generateFull("SELECT EXISTS (SELECT b FROM orders) + EXISTS (SELECT c FROM orders) FROM users;").comments ==
+            std::vector<CodegenComment>{CodegenComment{comment, SourceLocation{1, 8}, 29}});
+    // In a WHERE no int64 widening of the `~` result column joins it.
+    REQUIRE(generateFull("SELECT a FROM users WHERE ~EXISTS (SELECT b FROM orders);").comments ==
+            std::vector<CodegenComment>{CodegenComment{comment, SourceLocation{1, 28}, 29}});
     REQUIRE(generateFull("SELECT EXISTS (SELECT b FROM orders) = 1 FROM users;").comments.empty());
 }
 

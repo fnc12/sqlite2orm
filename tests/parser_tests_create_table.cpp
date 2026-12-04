@@ -654,6 +654,76 @@ TEST_CASE("parser: CREATE TABLE - table-level UNIQUE with a repeated collation k
     REQUIRE(requireNode<CreateTableNode>(parseResult) == expected);
 }
 
+// --- Table-level key with a conflict clause ---
+
+// sqlite3 3.51.0 takes `ON CONFLICT <algorithm>` after the column list of either key.
+TEST_CASE("parser: CREATE TABLE - table-level PRIMARY KEY with ON CONFLICT") {
+    auto parseResult = parse("CREATE TABLE t (a INT, PRIMARY KEY (a) ON CONFLICT REPLACE)");
+    REQUIRE(parseResult);
+    CreateTableNode expected("t", {ColumnDef{"a", "INT"}}, false, {});
+    expected.primaryKeys = {TablePrimaryKey{{KeyColumn{"a"}}, ConflictClause::replace}};
+    REQUIRE(requireNode<CreateTableNode>(parseResult) == expected);
+}
+
+TEST_CASE("parser: CREATE TABLE - table-level UNIQUE with ON CONFLICT") {
+    auto parseResult = parse("CREATE TABLE t (a INT, b TEXT, UNIQUE (a, b) ON CONFLICT IGNORE)");
+    REQUIRE(parseResult);
+    CreateTableNode expected("t", {ColumnDef{"a", "INT"}, ColumnDef{"b", "TEXT"}}, false, {});
+    expected.uniques = {TableUnique{{KeyColumn{"a"}, KeyColumn{"b"}}, ConflictClause::ignore}};
+    REQUIRE(requireNode<CreateTableNode>(parseResult) == expected);
+}
+
+TEST_CASE("parser: CREATE TABLE - table-level key takes every ON CONFLICT algorithm") {
+    const std::vector<std::pair<std::string_view, ConflictClause>> algorithms = {
+        {"ROLLBACK", ConflictClause::rollback},
+        {"ABORT", ConflictClause::abort},
+        {"FAIL", ConflictClause::fail},
+        {"IGNORE", ConflictClause::ignore},
+        {"REPLACE", ConflictClause::replace},
+    };
+    for (const auto& [keyword, conflict]: algorithms) {
+        auto parseResult = parse("CREATE TABLE t (a INT, PRIMARY KEY (a) ON CONFLICT " + std::string(keyword) +
+                                 ", UNIQUE (a) ON CONFLICT " + std::string(keyword) + ")");
+        REQUIRE(parseResult);
+        CreateTableNode expected("t", {ColumnDef{"a", "INT"}}, false, {});
+        expected.primaryKeys = {TablePrimaryKey{{KeyColumn{"a"}}, conflict}};
+        expected.uniques = {TableUnique{{KeyColumn{"a"}}, conflict}};
+        REQUIRE(requireNode<CreateTableNode>(parseResult) == expected);
+    }
+}
+
+// sqlite3: `near ")": syntax error`.
+TEST_CASE("parser: CREATE TABLE - error on a table-level key with ON and nothing after it") {
+    auto parseResult = parse("CREATE TABLE t (a INT, PRIMARY KEY (a) ON)");
+    REQUIRE_FALSE(parseResult);
+    REQUIRE(parseResult.errors.size() == 1);
+    CHECK(parseResult.errors.front().message == "unexpected token: )");
+}
+
+// sqlite3: `near ")": syntax error`.
+TEST_CASE("parser: CREATE TABLE - error on a table-level key with ON CONFLICT missing its algorithm") {
+    auto parseResult = parse("CREATE TABLE t (a INT, UNIQUE (a) ON CONFLICT)");
+    REQUIRE_FALSE(parseResult);
+    REQUIRE(parseResult.errors.size() == 1);
+    CHECK(parseResult.errors.front().message == "unexpected token: )");
+}
+
+// sqlite3: `near "BOGUS": syntax error`.
+TEST_CASE("parser: CREATE TABLE - error on a table-level key with an unknown ON CONFLICT algorithm") {
+    auto parseResult = parse("CREATE TABLE t (a INT, PRIMARY KEY (a) ON CONFLICT BOGUS)");
+    REQUIRE_FALSE(parseResult);
+    REQUIRE(parseResult.errors.size() == 1);
+    CHECK(parseResult.errors.front().message == "unexpected token: BOGUS");
+}
+
+// A table-level key takes one conflict clause: sqlite3 answers a second with `near "ON": syntax error`.
+TEST_CASE("parser: CREATE TABLE - error on a table-level key with two ON CONFLICT clauses") {
+    auto parseResult = parse("CREATE TABLE t (a INT, UNIQUE (a) ON CONFLICT REPLACE ON CONFLICT IGNORE)");
+    REQUIRE_FALSE(parseResult);
+    REQUIRE(parseResult.errors.size() == 1);
+    CHECK(parseResult.errors.front().message == "unexpected token: ON");
+}
+
 // --- Table-level CHECK ---
 
 TEST_CASE("parser: CREATE TABLE - table-level CHECK") {

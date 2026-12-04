@@ -121,14 +121,20 @@ namespace sqlite2orm {
         bool operator==(const KeyColumn&) const = default;
     };
 
+    /**
+     *  `conflict` is the `ON CONFLICT <algorithm>` SQLite takes after the column list of a
+     *  table-level key: `PRIMARY KEY(a) ON CONFLICT REPLACE`, `UNIQUE(a) ON CONFLICT IGNORE`.
+     */
     struct TablePrimaryKey {
         std::vector<KeyColumn> columns;
+        ConflictClause conflict = ConflictClause::none;
 
         bool operator==(const TablePrimaryKey&) const = default;
     };
 
     struct TableUnique {
         std::vector<KeyColumn> columns;
+        ConflictClause conflict = ConflictClause::none;
 
         bool operator==(const TableUnique&) const = default;
     };

@@ -1066,4 +1066,22 @@ namespace sqlite2orm {
         }
     }
 
+    std::string_view conflictClauseSqlKeyword(ConflictClause conflictClause) {
+        switch (conflictClause) {
+            case ConflictClause::rollback:
+                return "ROLLBACK";
+            case ConflictClause::abort:
+                return "ABORT";
+            case ConflictClause::fail:
+                return "FAIL";
+            case ConflictClause::ignore:
+                return "IGNORE";
+            case ConflictClause::replace:
+                return "REPLACE";
+            case ConflictClause::none:
+                break;
+        }
+        return "";
+    }
+
 }  // namespace sqlite2orm

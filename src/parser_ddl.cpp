@@ -522,6 +522,17 @@ namespace sqlite2orm {
                 keyColumnRefused = true;
             }
         };
+        // The list may be followed by `ON CONFLICT <algorithm>`, and by nothing short of all three
+        // words: sqlite3 answers `ON`, `ON CONFLICT` and `ON CONFLICT BOGUS` with a syntax error.
+        auto parseKeyConflictClause = [&]() -> ConflictClause {
+            if (keyColumnRefused || !check(TokenType::kwOn))
+                return ConflictClause::none;
+            const ConflictClause conflict = parseConflictClause();
+            if (conflict == ConflictClause::none) {
+                keyColumnRefused = true;
+            }
+            return conflict;
+        };
 
         auto parseTableConstraint = [&]() -> bool {
             if (check(TokenType::kwConstraint)) {
@@ -537,13 +548,15 @@ namespace sqlite2orm {
                 match(TokenType::kwKey);
                 std::vector<KeyColumn> cols;
                 parseKeyColumnList(cols);
-                primaryKeys.push_back(TablePrimaryKey{std::move(cols)});
+                const ConflictClause conflict = parseKeyConflictClause();
+                primaryKeys.push_back(TablePrimaryKey{std::move(cols), conflict});
                 return true;
             } else if (check(TokenType::kwUnique)) {
                 advanceToken();
                 std::vector<KeyColumn> cols;
                 parseKeyColumnList(cols);
-                uniques.push_back(TableUnique{std::move(cols)});
+                const ConflictClause conflict = parseKeyConflictClause();
+                uniques.push_back(TableUnique{std::move(cols), conflict});
                 return true;
             } else if (check(TokenType::kwCheck)) {
                 advanceToken();

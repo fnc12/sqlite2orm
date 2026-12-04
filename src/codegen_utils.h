@@ -1216,6 +1216,10 @@ namespace sqlite2orm {
     std::string_view joinSqliteOrmApiName(JoinKind joinKind);
     std::string_view compoundSelectApi(CompoundSelectOperator compoundOperator);
     std::string dmlInsertOrPrefix(ConflictClause conflictClause);
+    /**
+     *  The algorithm as SQL spells it after `ON CONFLICT` (`REPLACE`); empty for `none`.
+     */
+    std::string_view conflictClauseSqlKeyword(ConflictClause conflictClause);
 
     std::optional<std::string> journalModeSqlTokenToCppEnum(std::string_view token);
     std::optional<std::string> lockingModeSqlTokenToCppEnum(std::string_view token);

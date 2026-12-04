@@ -1393,6 +1393,70 @@ TEST_CASE("codegen: CREATE TABLE - a DESC in a table-level PRIMARY KEY is not ge
                                         "sqlite_orm — ignored in codegen"});
 }
 
+// The conflict clause of a table-level key has no spelling sqlite_orm writes back: `unique(...)` has
+// no `on_conflict_*()`, and the one `primary_key(...)` has puts the clause before the column list,
+// which SQLite refuses. Should upstream start writing it after the list, this case goes red and asks
+// for the clause to be generated.
+TEST_CASE("codegen: sqlite_orm cannot write the conflict clause of a table-level PRIMARY KEY") {
+    REQUIRE(
+        syncedTableSql(
+            R"(make_column("a", &T::a), make_column("b", &T::b), primary_key(&T::a, &T::b).on_conflict_replace())") ==
+        "threw SQL logic error");
+}
+
+TEST_CASE("codegen: CREATE TABLE - ON CONFLICT of a table-level PRIMARY KEY is not generated") {
+    const auto result = generateFull("CREATE TABLE t (a INTEGER, b TEXT, PRIMARY KEY (a, b) ON CONFLICT REPLACE)");
+    REQUIRE(result.code == "struct T {\n"
+                           "    std::optional<int64_t> a;\n"
+                           "    std::optional<std::string> b;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_table(\"t\",\n"
+                           "        make_column(\"a\", &T::a),\n"
+                           "        make_column(\"b\", &T::b),\n"
+                           "        primary_key(&T::a, &T::b)));");
+    REQUIRE(result.warnings ==
+            std::vector<CodegenWarning>{"ON CONFLICT REPLACE of a table-level PRIMARY KEY is not supported in "
+                                        "sqlite_orm — ignored in codegen"});
+}
+
+TEST_CASE("codegen: CREATE TABLE - ON CONFLICT of a table-level UNIQUE is not generated") {
+    const auto result = generateFull("CREATE TABLE t (a INTEGER, b TEXT, UNIQUE (a, b) ON CONFLICT IGNORE)");
+    REQUIRE(result.code == "struct T {\n"
+                           "    std::optional<int64_t> a;\n"
+                           "    std::optional<std::string> b;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_table(\"t\",\n"
+                           "        make_column(\"a\", &T::a),\n"
+                           "        make_column(\"b\", &T::b),\n"
+                           "        sqlite_orm::unique(&T::a, &T::b)));");
+    REQUIRE(result.warnings ==
+            std::vector<CodegenWarning>{"ON CONFLICT IGNORE of a table-level UNIQUE is not supported in "
+                                        "sqlite_orm — ignored in codegen"});
+}
+
+// The clause is told about after the spelling of the key columns, in the order SQLite spells them.
+TEST_CASE("codegen: CREATE TABLE - DESC and ON CONFLICT of a table-level PRIMARY KEY are both told about") {
+    const auto result = generateFull("CREATE TABLE t (a INTEGER, b TEXT, PRIMARY KEY (a DESC, b) ON CONFLICT ABORT)");
+    REQUIRE(result.code == "struct T {\n"
+                           "    std::optional<int64_t> a;\n"
+                           "    std::optional<std::string> b;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_table(\"t\",\n"
+                           "        make_column(\"a\", &T::a),\n"
+                           "        make_column(\"b\", &T::b),\n"
+                           "        primary_key(&T::a, &T::b)));");
+    REQUIRE(result.warnings ==
+            std::vector<CodegenWarning>{
+                "DESC on column 'a' of a table-level PRIMARY KEY is not supported in sqlite_orm — ignored in codegen",
+                "ON CONFLICT ABORT of a table-level PRIMARY KEY is not supported in sqlite_orm — ignored in codegen"});
+}
+
 // An ASC is the direction SQLite takes anyway, so dropping it costs nothing and is worth no warning.
 TEST_CASE("codegen: CREATE TABLE - an ASC in a table-level PRIMARY KEY is silent") {
     const auto result = generateFull("CREATE TABLE t (a INTEGER, b TEXT, PRIMARY KEY (a ASC, b))");

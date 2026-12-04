@@ -28,6 +28,19 @@ namespace sqlite2orm {
     };
 
     /**
+     *  `AS x` of the UPDATE or DELETE being generated: the alias as written, the table it names and
+     *  the struct of that table. sqlite_orm takes no alias in `update_all` and `remove_all`, so
+     *  `x.col` is written a member of the table's struct, and every subquery of the statement reaches
+     *  the alias as SQLite resolves it there — `DELETE FROM users AS u WHERE EXISTS (SELECT 1 FROM
+     *  users AS v WHERE v.id = u.id)` compares the inner row with the row being deleted.
+     */
+    struct StatementTableAlias {
+        std::string alias;
+        std::string tableName;
+        std::string structName;
+    };
+
+    /**
      *  A source of a select's FROM as a column naming no table is written a member of it: the
      *  struct the member is taken from, and the alias it is read through where the source carries
      *  one. A CTE is a source of its own columns, which are written columns of the CTE: the
@@ -289,6 +302,7 @@ namespace sqlite2orm {
         std::map<std::string, std::string> columnTypes;
         SqlNameMap<std::string> fromTableAliasToStructName;
         SqlNameMap<TableAliasInfo> activeTableAliases;
+        std::optional<StatementTableAlias> statementTableAlias;
         int nextAliasLetter = 0;
         std::map<std::string, std::string> activeCteTypedefByTableKey;
         std::map<std::string, std::string> cteBaseStructByKey;
@@ -567,6 +581,14 @@ namespace sqlite2orm {
         /** Records a recordset the emitter has just named in the code of the select being generated. */
         void recordEmittedTableType(std::string typeName);
 
+        /**
+         *  Records a recordset named by a correlated reference to the row an enclosing statement is
+         *  at — `u.id` of `DELETE FROM users AS u` inside a subquery. sqlite_orm still sees it and
+         *  would widen an inferred FROM with it, so it goes into `emittedTableTypes`; but it is no
+         *  source of the select at hand, which then writes its own `from<...>()` out.
+         */
+        void recordCorrelatedTableType(std::string typeName);
+
         /** User-defined / extension functions used in the current statement (deduplicated by struct name). */
         std::vector<CustomFunctionUse> customFunctions;
 
@@ -843,6 +865,21 @@ namespace sqlite2orm {
          *  `isWrittenWithoutAlias`: such a column is the plain table's, `&T::x`.
          */
         const TableAliasInfo* qualifierAlias(std::string_view tableName) const;
+
+        /**
+         *  The struct a column qualified with `tableName` is a member of when the qualifier is the
+         *  `statementTableAlias` and no source of the query at hand takes the name first; null
+         *  otherwise.
+         */
+        const std::string* statementTableAliasStruct(std::string_view tableName) const;
+
+        /**
+         *  Whether the query at hand or a query around it, inside the UPDATE or DELETE, reads the
+         *  table of `statementTableAlias` with no alias written. sqlite_orm writes a member of its
+         *  struct `"users"."id"`, and there SQLite reads that name as the column of the subquery's
+         *  own row rather than of the row the statement changes.
+         */
+        bool statementTableReadUnaliased() const;
 
         /**
          *  The enclosing query a column naming no table is a correlated reference to: the one

@@ -283,6 +283,9 @@ namespace sqlite2orm {
                 fromIterator != this->fromTableAliasToStructName.end()) {
                 return this->findStructColumn(fromIterator->second, qualifiedRef->columnName);
             }
+            if (const std::string* statementStruct = this->statementTableAliasStruct(tableKey)) {
+                return this->findStructColumn(*statementStruct, qualifiedRef->columnName);
+            }
             // Whatever the qualifier is, the reference comes out a member of the struct that name
             // maps to: a view of the batch answers nothing here, since the schema this reads
             // holds the CREATE TABLEs alone and not the fields a view's struct is built with.
@@ -384,6 +387,32 @@ namespace sqlite2orm {
             return nullptr;
         }
         return &aliasIt->second;
+    }
+
+    const std::string* CodeGeneratorContext::statementTableAliasStruct(std::string_view tableName) const {
+        if (!this->statementTableAlias ||
+            normalizeSqlIdentifier(tableName) != normalizeSqlIdentifier(this->statementTableAlias->alias) ||
+            this->fromTableAliasToStructName.find(tableName) != this->fromTableAliasToStructName.end()) {
+            return nullptr;
+        }
+        return &this->statementTableAlias->structName;
+    }
+
+    bool CodeGeneratorContext::statementTableReadUnaliased() const {
+        if (!this->statementTableAlias) {
+            return false;
+        }
+        auto readsUnaliased = [this](const std::optional<std::vector<ColumnSource>>& sources) {
+            return sources && std::any_of(sources->begin(), sources->end(), [this](const ColumnSource& source) {
+                       return source.structName == this->statementTableAlias->structName && !source.cteTableKey &&
+                              (!source.alias || this->isWrittenWithoutAlias(*source.alias));
+                   });
+        };
+        return readsUnaliased(this->selectColumnSources) || std::any_of(this->enclosingColumnNameScopes.begin(),
+                                                                        this->enclosingColumnNameScopes.end(),
+                                                                        [&](const ColumnNameScope& scope) {
+                                                                            return readsUnaliased(scope.columnSources);
+                                                                        });
     }
 
     const ColumnNameScope* CodeGeneratorContext::correlatedColumnNameScope(std::string_view columnName) const {
@@ -765,6 +794,13 @@ namespace sqlite2orm {
         }
         this->ownEmittedTableTypes.insert(typeName);
         this->ownVisibleEmittedTableTypes.insert(typeName);
+        this->emittedTableTypes.insert(std::move(typeName));
+    }
+
+    void CodeGeneratorContext::recordCorrelatedTableType(std::string typeName) {
+        if (typeName.empty() || this->emittingMatchField) {
+            return;
+        }
         this->emittedTableTypes.insert(std::move(typeName));
     }
 

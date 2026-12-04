@@ -130,6 +130,47 @@ TEST_CASE("codegen: a DML table alias answers to every spelling of its name") {
             "storage.update_all(set(c(&Users::name) = &Users::nick), where(c(&Users::id) == 1));");
 }
 
+// A subquery of an UPDATE or a DELETE reads the alias of the statement's table as the row being
+// changed. The subquery's own alias map does not hold it, so it used to come out `&U::id`. sqlite_orm
+// takes no alias for the statement's table, and `&Users::id` there is `"users"."id"`: the subquery
+// then writes its own `from<...>()` out, or sqlite_orm would add `"users"` to its FROM.
+TEST_CASE("codegen: a subquery of a DML statement reads the statement's table alias") {
+    REQUIRE(generate("DELETE FROM users AS U WHERE EXISTS (SELECT 1 FROM users AS v WHERE v.id = u.id)") ==
+            "storage.remove_all<Users>(where(exists(select(1, from<alias_a<Users>>(), "
+            "where(alias_column<alias_a<Users>>(&Users::id) == &Users::id)))));");
+    REQUIRE(generate("DELETE FROM users AS \"u\" WHERE EXISTS (SELECT 1 FROM orders AS o WHERE o.user_id = u.id)") ==
+            "storage.remove_all<Users>(where(exists(select(1, from<alias_a<Orders>>(), "
+            "where(alias_column<alias_a<Orders>>(&Orders::user_id) == &Users::id)))));");
+    REQUIRE(generate("UPDATE users AS u SET name = (SELECT max(title) FROM orders WHERE user_id = u.id)") ==
+            "storage.update_all(set(c(&Users::name) = select(max(&Orders::title), from<Orders>(), "
+            "where(c(&Orders::user_id) == &Users::id))));");
+}
+
+// Where the subquery reads the statement's table with no alias, `"users"."id"` is the subquery's
+// own row to SQLite, and no form of sqlite_orm names the row being deleted: the code says so.
+// A table given an alias answers to the alias alone — sqlite3 3.51.0 refuses
+// `DELETE FROM users AS u WHERE users.id = 1` with "no such column: users.id".
+TEST_CASE("codegen: a DML table alias the generated code cannot keep warns") {
+    const auto shadowed = generateFull("DELETE FROM users AS u WHERE id IN (SELECT id FROM users WHERE id = u.id)");
+    REQUIRE(
+        shadowed.code ==
+        "storage.remove_all<Users>(where(in(&Users::id, select(&Users::id, where(c(&Users::id) == &Users::id)))));");
+    REQUIRE(shadowed.warnings ==
+            std::vector<CodegenWarning>{CodegenWarning{"u.id is a column of the row the statement changes, but "
+                                                       "sqlite_orm takes no alias for it and writes the column as one "
+                                                       "of table users, which a subquery reading that table without "
+                                                       "an alias resolves to its own row",
+                                                       SourceLocation{1, 69},
+                                                       4}});
+    const auto tableName = generateFull("DELETE FROM users AS u WHERE users.id = 1");
+    REQUIRE(tableName.code == "storage.remove_all<Users>(where(c(&Users::id) == 1));");
+    REQUIRE(tableName.warnings ==
+            std::vector<CodegenWarning>{CodegenWarning{
+                "SQLite reports no such column: users.id — the statement names table users by its alias u only",
+                SourceLocation{1, 30},
+                8}});
+}
+
 TEST_CASE("codegen: UPDATE OR IGNORE warns") {
     REQUIRE(generateFull("UPDATE OR IGNORE users SET a = 1") ==
             CodeGenResult{"storage.update_all(set(c(&Users::a) = 1));",

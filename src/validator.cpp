@@ -180,6 +180,29 @@ namespace sqlite2orm {
                                                      createTable->location,
                                                      "CreateTableNode"});
                 }
+                // SQLite takes AUTOINCREMENT only on the key it can make the rowid alias of: the
+                // declared type INTEGER and nothing else (`INT`, `INTEGER(5)`, `UNSIGNED INTEGER`
+                // and no type at all are refused, any quoting of INTEGER is not) and no DESC spelled
+                // on the column. A WITHOUT ROWID table has no rowid to count from, and SQLite reports
+                // it after the type, so a table refused for both is refused for the type. STRICT
+                // changes nothing. sqlite_orm would take `primary_key().autoincrement()` for any of
+                // them and fail on `sync_schema()`, so the statement is refused as sqlite3 refuses it.
+                if (col.autoincrement && col.primaryKey) {
+                    const SourceLocation location =
+                        col.nameSpan.text.empty() ? createTable->location : col.nameSpan.location;
+                    if (normalizeSqlName(col.typeName) != "integer" ||
+                        col.primaryKeySortDirection == SortDirection::desc) {
+                        errors.push_back(
+                            ValidationError{"AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY: " + col.name,
+                                            location,
+                                            "CreateTableNode"});
+                    } else if (createTable->withoutRowid) {
+                        errors.push_back(
+                            ValidationError{"AUTOINCREMENT not allowed on WITHOUT ROWID tables: " + col.name,
+                                            location,
+                                            "CreateTableNode"});
+                    }
+                }
             }
             // STRICT is not an error: codegen converts the table as non-strict and warns.
         } else if (auto* compoundNode = dynamic_cast<const CompoundSelectNode*>(&astNode)) {

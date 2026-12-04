@@ -809,6 +809,39 @@ TEST_CASE("parser: keyword as function - if") {
                                                                     makeNode<IntegerLiteralNode>("2")));
 }
 
+// SQLite looks a function up by the name a call stands for, not by how the call spells it: sqlite3
+// 3.51.0 answers `SELECT "abs"(-1), [abs](-2), `abs`(-3), "if"(1, 2, 3)` with 1|2|3|2. So the
+// call's name comes without its quotes, a quote doubled inside it collapsed, while the name as
+// written stays in nameSpan for a warning to underline. It used to be the name as written.
+TEST_CASE("parser: function call - quoted name") {
+    auto parseResult = parse("\"abs\"(a)");
+    const auto& call = requireNode<FunctionCallNode>(parseResult);
+    REQUIRE(call == *makeFunc("abs", false, false, makeNode<ColumnRefNode>("a")));
+    REQUIRE(call.nameSpan == SourceSpan{SourceLocation{1, 1}, "\"abs\""});
+    REQUIRE(call.writtenName() == "\"abs\"");
+
+    auto bracketed = parse("[count](*)");
+    REQUIRE(requireNode<FunctionCallNode>(bracketed) == *makeFunc("count", false, true));
+
+    auto backticked = parse("`if`(a, 1, 2)");
+    REQUIRE(requireNode<FunctionCallNode>(backticked) == *makeFunc("if",
+                                                                   false,
+                                                                   false,
+                                                                   makeNode<ColumnRefNode>("a"),
+                                                                   makeNode<IntegerLiteralNode>("1"),
+                                                                   makeNode<IntegerLiteralNode>("2")));
+
+    auto doubled = parse("\"my\"\"f\"(a)");
+    REQUIRE(requireNode<FunctionCallNode>(doubled) == *makeFunc("my\"f", false, false, makeNode<ColumnRefNode>("a")));
+}
+
+TEST_CASE("parser: function call - unquoted name is written as is") {
+    auto parseResult = parse("Abs(a)");
+    const auto& call = requireNode<FunctionCallNode>(parseResult);
+    REQUIRE(call.nameSpan == SourceSpan{SourceLocation{1, 1}, "Abs"});
+    REQUIRE(call.writtenName() == "Abs");
+}
+
 TEST_CASE("parser: keyword as function - case insensitive", "[function]") {
     auto funcName = GENERATE("ABS", "Abs", "abs");
     CAPTURE(funcName);

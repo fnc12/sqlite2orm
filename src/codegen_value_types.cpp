@@ -340,6 +340,11 @@ namespace sqlite2orm {
         std::size_t foldedSigns = 0;
         const AstNode* value = withoutFoldedSigns(generatedOperandNode(astNode), foldedSigns);
         if (auto* integerLiteral = dynamic_cast<const IntegerLiteralNode*>(value)) {
+            // Except for the int64 minimum, which the one folded sign makes an INTEGER and which
+            // is spelled as one. A second sign takes it out of the range again.
+            if (foldedSigns == 1 && decimalLiteralIsInt64MinMagnitude(integerLiteral->value)) {
+                return GeneratedValueCppType::integer64Literal;
+            }
             return integerLiteralCppType(integerLiteral->value);
         }
         if (dynamic_cast<const RealLiteralNode*>(value)) {

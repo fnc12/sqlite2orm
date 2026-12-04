@@ -882,6 +882,26 @@ TEST_CASE("runtime: generated negative literals keep their value") {
     REQUIRE(selectedValues(statements) == std::vector<std::string>{"-2", "-50", "1", "3", "-3", "-2.5", "-14"});
 }
 
+// The int64 minimum reaches the caller as the INTEGER SQLite reads it as, both on its own and from
+// a CASE that sits next to a REAL branch, and a second sign as the REAL it leaves. sqlite3 3.51
+// answers -9223372036854775808 (integer), -9223372036854775808 (integer) and 9.22337203685478e+18
+// (real) for these with a = 7.
+TEST_CASE("runtime: the int64 minimum keeps its value") {
+    const std::vector<std::string> statements{
+        generate("SELECT -9223372036854775808;"),
+        generate("SELECT CASE WHEN a < 0 THEN 1.5 ELSE -9223372036854775808 END;"),
+        generate("SELECT -(-9223372036854775808) = 9223372036854775808;"),
+    };
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select((-9223372036854775807 - 1));",
+                              "auto rows = storage.select(case_<std::string>().when(c(&User::a) < 0, then(1.5))"
+                              ".else_((-9223372036854775807 - 1)).end());",
+                              "auto rows = storage.select(c(-(-9223372036854775808.0)) == 9223372036854775808.0);",
+                          });
+    REQUIRE(selectedValues(statements) ==
+            std::vector<std::string>{"-9223372036854775808", "-9223372036854775808", "1"});
+}
+
 // A negation over anything but a numeric constant is generated as a subtraction from zero, which
 // SQLite computes exactly like the negation. Expected values checked against sqlite3 3.51 (the
 // single row holds a = 7), where the unary form these replace reads every one of them back as 0
@@ -974,7 +994,7 @@ TEST_CASE("runtime: an INSERT value out of reach of its column field keeps the v
             std::vector<std::string>{
                 "storage.insert(into<T>(), columns(&T::x), values(std::make_tuple(99999999999999999999.0)));",
                 "storage.insert(into<T>(), columns(&T::x), values(std::make_tuple(1.5)));",
-                "storage.insert(T{-9223372036854775808.0});",
+                "storage.insert(T{(-9223372036854775807 - 1)});",
             });
     REQUIRE(insertedColumnRows(statements, "int64_t") ==
             std::vector<std::string>{"real|1.0e+20", "real|1.5", "integer|-9223372036854775808"});

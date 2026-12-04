@@ -367,7 +367,7 @@ TEST_CASE("codegen: CREATE TRIGGER - a WHEN clause sqlite_orm can default-constr
     }
     SECTION("MATCH in its function spelling, the same match_t as the operator one") {
         const auto result =
-            generateFull("CREATE TRIGGER tr AFTER INSERT ON t WHEN match(NEW.y, 'x') BEGIN DELETE FROM t; END");
+            generateFull("CREATE TRIGGER tr AFTER INSERT ON t WHEN match('x', NEW.y) BEGIN DELETE FROM t; END");
         REQUIRE(result.code == "make_trigger(\"tr\", after().insert().on<T>().when(match(new_(&T::y), "
                                "\"x\")).begin(remove_all<T>()));");
         REQUIRE(result.warnings.empty());

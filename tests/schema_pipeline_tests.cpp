@@ -2599,7 +2599,7 @@ TEST_CASE("processMultiSql: the WHEN clauses codegen does not warn about compile
         "BEGIN DELETE FROM t; END;\n"
         "CREATE TRIGGER tr_lag AFTER INSERT ON t WHEN NEW.a = (SELECT lag(a, 1, 0) OVER (PARTITION BY b) FROM t) "
         "BEGIN DELETE FROM t; END;\n"
-        "CREATE TRIGGER tr_match AFTER INSERT ON t WHEN match(NEW.b, 'x') BEGIN DELETE FROM t; END;");
+        "CREATE TRIGGER tr_match AFTER INSERT ON t WHEN match('x', NEW.b) BEGIN DELETE FROM t; END;");
 
     for (const auto& result: results) {
         REQUIRE(result.codegen.warnings.empty());
@@ -2624,7 +2624,7 @@ TEST_CASE("processMultiSql: the WHEN clauses codegen does not warn about compile
 TEST_CASE("processMultiSql: the WHEN clauses over operands sqlite_orm does not recognize compile") {
     const auto results = processMultiSql(
         "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT);\n"
-        "CREATE TRIGGER tr_match_or AFTER INSERT ON t WHEN match(NEW.b, 'x') OR match(NEW.b, 'y') "
+        "CREATE TRIGGER tr_match_or AFTER INSERT ON t WHEN match('x', NEW.b) OR match('y', NEW.b) "
         "BEGIN DELETE FROM t; END;\n"
         "CREATE TRIGGER tr_match_and AFTER INSERT ON t WHEN NEW.b MATCH 'x' AND NEW.b MATCH 'y' "
         "BEGIN DELETE FROM t; END;\n"

@@ -58,12 +58,17 @@ namespace sqlite2orm {
                 customUse.structName = toStructName(funcCall->name);
             }
             SpannedCode argList;
-            for (size_t argIndex = 0; argIndex < funcCall->arguments.size(); ++argIndex) {
+            // SQLite calls `X MATCH Y` as `match(Y, X)`: the function names its pattern first and
+            // its field second, while sqlite_orm's `match(field, pattern)` is the operator. The
+            // two arguments of a function-spelled MATCH are generated the other way around.
+            const bool swapsMatchArguments = matchFunction && funcCall->arguments.size() == 2;
+            for (size_t emittedIndex = 0; emittedIndex < funcCall->arguments.size(); ++emittedIndex) {
+                const size_t argIndex = swapsMatchArguments ? 1 - emittedIndex : emittedIndex;
                 const AstNode& argNode = *funcCall->arguments.at(argIndex);
-                // `match(body, 'x')` is the same `match_t` as `body MATCH 'x'`: its field is
+                // `match('x', body)` is the same `match_t` as `body MATCH 'x'`: its field is
                 // hidden from the FROM sqlite_orm infers just the same.
                 std::optional<MatchFieldScope> matchField;
-                if (matchFunction && argIndex == 0) {
+                if (swapsMatchArguments && argIndex == 1) {
                     matchField.emplace(&this->context);
                 }
                 auto argResult = this->coordinator.generateNode(argNode);
@@ -74,7 +79,7 @@ namespace sqlite2orm {
                 funcWarnings.insert(funcWarnings.end(),
                                     std::make_move_iterator(argResult.warnings.begin()),
                                     std::make_move_iterator(argResult.warnings.end()));
-                if (argIndex > 0)
+                if (emittedIndex > 0)
                     argList += ", ";
                 argList += SpannedCode::takenFrom(argResult);
                 if (customFunction) {

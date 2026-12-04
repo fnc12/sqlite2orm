@@ -28,6 +28,18 @@ namespace sqlite2orm {
     };
 
     /**
+     *  An aliased source of the FROM at hand: the source itself, its alias as written and the
+     *  recordset it is read through. Every source keeps its own, even where its alias names the
+     *  same as one before it in another spelling — `FROM users AS u, orders AS U` reads two
+     *  recordsets, `alias_a<Users>` and `alias_b<Orders>`, and SQLite takes that FROM.
+     */
+    struct FromSourceAlias {
+        const FromTableClause* source = nullptr;
+        std::string alias;
+        TableAliasInfo info;
+    };
+
+    /**
      *  `AS x` of the UPDATE or DELETE being generated: the alias as written, the table it names and
      *  the struct of that table. sqlite_orm takes no alias in `update_all` and `remove_all`, so
      *  `x.col` is written a member of the table's struct, and every subquery of the statement reaches
@@ -302,6 +314,8 @@ namespace sqlite2orm {
         std::map<std::string, std::string> columnTypes;
         SqlNameMap<std::string> fromTableAliasToStructName;
         SqlNameMap<TableAliasInfo> activeTableAliases;
+        /** The aliased sources of the FROM at hand in the order it lists them, one entry each. */
+        std::vector<FromSourceAlias> fromSourceAliases;
         std::optional<StatementTableAlias> statementTableAlias;
         int nextAliasLetter = 0;
         std::map<std::string, std::string> activeCteTypedefByTableKey;
@@ -864,7 +878,26 @@ namespace sqlite2orm {
          *  `a->*&T::x` — or null where the qualifier names no alias, or the alias of a source that
          *  `isWrittenWithoutAlias`: such a column is the plain table's, `&T::x`.
          */
-        const TableAliasInfo* qualifierAlias(std::string_view tableName) const;
+        const TableAliasInfo* qualifierAlias(const QualifiedColumnRefNode& reference) const;
+
+        /**
+         *  Registers the aliased `source` of the FROM at hand, read through `info`. The alias goes
+         *  into `activeTableAliases` — and the table name too where `tableNameNamesAlias` — unless
+         *  a source before it already took that name in some spelling: then the first one keeps
+         *  it, and a column qualified with it is resolved by `qualifierAlias` among them all.
+         *  Returns whether the alias is new to the FROM.
+         */
+        bool registerFromSourceAlias(const FromTableClause& source, TableAliasInfo info, bool tableNameNamesAlias);
+
+        /** The alias the aliased `source` of the FROM at hand is read through, or null. */
+        const TableAliasInfo* fromSourceAlias(const FromTableClause& source) const;
+
+        /**
+         *  Whether SQLite refuses `reference` as an ambiguous column: its qualifier names more than
+         *  one source of the FROM at hand — `u.id` over `FROM users AS u, orders AS U` — and the
+         *  column is not one that just one of them declares.
+         */
+        bool qualifierIsAmbiguous(const QualifiedColumnRefNode& reference) const;
 
         /**
          *  The struct a column qualified with `tableName` is a member of when the qualifier is the

@@ -99,6 +99,41 @@ TEST_CASE("codegen: SELECT column via a FROM alias spelled otherwise than its qu
             "auto rows = storage.select(u->*&Users::name);");
 }
 
+// Two sources whose aliases differ only in case or quotes are two sources to SQLite: sqlite3 3.51.0
+// takes `FROM users AS u, orders AS U` (count(*) over two users and one order is 2) as long as no
+// column they both have is qualified with the name. Each source keeps its own alias; a qualified
+// column is the one source's that declares it (`u.name` reads users), and one both declare is what
+// SQLite refuses — "ambiguous column name: u.id" — so the code says so.
+TEST_CASE("codegen: FROM sources whose aliases name each other keep an alias each") {
+    const std::string schema = "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT); "
+                               "CREATE TABLE orders(id INTEGER PRIMARY KEY, user_id INTEGER, amount INTEGER);\n";
+    const auto comma = generateLastOfBatch(schema + "SELECT count(*) FROM users AS u, orders AS U");
+    REQUIRE(comma.code ==
+            "auto rows = storage.select(count<alias_a<Users>>(), from<alias_a<Users>, alias_b<Orders>>());");
+    REQUIRE(comma.warnings.empty());
+    const auto join = generateLastOfBatch(schema + "SELECT count(*) FROM users AS u JOIN orders AS \"U\" ON 1");
+    REQUIRE(join.code == "auto rows = storage.select(count<alias_a<Users>>(), from<alias_a<Users>>(), "
+                         "join<alias_b<Orders>>(on(1)));");
+    REQUIRE(join.warnings.empty());
+    const auto unqualified = generateLastOfBatch(schema + "SELECT name FROM users AS u, orders AS U");
+    REQUIRE(unqualified.code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::name), "
+                                "from<alias_a<Users>, alias_b<Orders>>());");
+    REQUIRE(unqualified.warnings.empty());
+    const auto declaredByOne = generateLastOfBatch(schema + "SELECT u.name, U.amount FROM users AS u, orders AS 'U'");
+    REQUIRE(declaredByOne.code ==
+            "auto rows = storage.select(columns(alias_column<alias_a<Users>>(&Users::name), "
+            "alias_column<alias_b<Orders>>(&Orders::amount)), from<alias_a<Users>, alias_b<Orders>>());");
+    REQUIRE(declaredByOne.warnings.empty());
+    const auto ambiguous = generateLastOfBatch(schema + "SELECT u.id FROM users AS u, orders AS U");
+    REQUIRE(ambiguous.code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::id), "
+                              "from<alias_a<Users>, alias_b<Orders>>());");
+    REQUIRE(ambiguous.warnings == std::vector<CodegenWarning>{CodegenWarning{
+                                      "SQLite reports ambiguous column name: u.id — more than one source of the FROM "
+                                      "is named u",
+                                      SourceLocation{2, 8},
+                                      4}});
+}
+
 TEST_CASE("codegen: SELECT t.* FROM alias C++20 style") {
     CodeGenPolicy pol;
     pol.chosenAlternativeValueByCategory["table_alias_style"] = "cpp20";

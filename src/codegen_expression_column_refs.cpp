@@ -259,11 +259,21 @@ namespace sqlite2orm {
             return CodeGenResult{"column<" + cteIt->second + ">(" + colLit + ")", {}, std::move(qualWarnings), {}, {}};
         }
         std::string tableKey = std::string(qualifiedRef->tableName);
+        // Two sources of the FROM may take one name in different spellings — SQLite takes such a
+        // FROM — and each is read through its own alias; a column both of them could answer for
+        // is written as the first one's, but SQLite refuses the reference.
+        if (this->context.qualifierIsAmbiguous(*qualifiedRef)) {
+            qualWarnings.push_back(sourceSpanWarning(
+                "SQLite reports ambiguous column name: " + std::string(qualifiedRef->tableName) + "." +
+                    std::string(qualifiedRef->columnName) + " — more than one source of the FROM is named " +
+                    stripIdentifierQuotes(qualifiedRef->tableName),
+                *qualifiedRef));
+        }
         // The alias of a source sqlite_orm gets with no alias written is no name the statement
         // has: `get_all<Users>(...)` over `FROM users a` writes a plain `"users"`, so `a.id` is
         // that table's column, `"users"."id"`, and not an `"a"."id"` SQLite answers with
         // "no such column".
-        if (const TableAliasInfo* alias = this->context.qualifierAlias(tableKey)) {
+        if (const TableAliasInfo* alias = this->context.qualifierAlias(*qualifiedRef)) {
             const auto& info = *alias;
             const std::string colCpp = this->context.structColumnMember(info.baseStructName, qualifiedRef->columnName);
             this->context.registerPrefixColumn(colCpp, this->context.syntheticColumnCppType(colCpp));

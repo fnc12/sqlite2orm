@@ -3498,9 +3498,10 @@ TEST_CASE("codegen: a compound SELECT widens the result column in every arm") {
     REQUIRE(generate("WITH q AS (SELECT 1 AS a) SELECT a + 1 FROM q UNION SELECT a * 2 FROM q;") ==
             "using namespace sqlite_orm::literals;\n"
             "using cte_0 = decltype(1_ctealias);\n"
-            "auto rows = storage.with(cte<cte_0>().as(select(1)), "
-            "select(union_(select(as_optional(column<cte_0>(\"a\") + 1)), "
-            "select(as_optional(column<cte_0>(\"a\") * 2)))));");
+            "constexpr auto q__a = colalias_a{};\n"
+            "auto rows = storage.with(cte<cte_0>(\"a\").as(select(1 >>= q__a)), "
+            "select(union_(select(as_optional(column<cte_0>(q__a) + 1)), "
+            "select(as_optional(column<cte_0>(q__a) * 2)))));");
     // Every column of a multi-column compound is decided on its own, and the second one here —
     // a column reference, read back through its field's type — is left as written beside a first
     // one that is widened.
@@ -3729,9 +3730,10 @@ TEST_CASE("codegen: a compound SELECT casts a bitwise result column in every arm
     REQUIRE(generate("WITH q AS (SELECT 1 AS a) SELECT a & 1 FROM q UNION SELECT a | 2 FROM q;") ==
             "using namespace sqlite_orm::literals;\n"
             "using cte_0 = decltype(1_ctealias);\n"
-            "auto rows = storage.with(cte<cte_0>().as(select(1)), "
-            "select(union_(select(as_optional(cast<int64_t>(column<cte_0>(\"a\") & 1))), "
-            "select(as_optional(cast<int64_t>(column<cte_0>(\"a\") | 2))))));");
+            "constexpr auto q__a = colalias_a{};\n"
+            "auto rows = storage.with(cte<cte_0>(\"a\").as(select(1 >>= q__a)), "
+            "select(union_(select(as_optional(cast<int64_t>(column<cte_0>(q__a) & 1))), "
+            "select(as_optional(cast<int64_t>(column<cte_0>(q__a) | 2))))));");
     // A bitwise arm beside one whose type is not `int` too keeps the type it comes out as: casting
     // it alone is exactly the partial widening the common type may not survive.
     REQUIRE(generate("SELECT a | 0 UNION SELECT a;") ==

@@ -12,7 +12,8 @@ TEST_CASE("codegen: WITH … SELECT single CTE FROM uses column<cte_0> for bare 
     REQUIRE(generate("WITH c AS (SELECT 1 AS a) SELECT a FROM c;") ==
             "using namespace sqlite_orm::literals;\n"
             "using cte_0 = decltype(1_ctealias);\n"
-            "auto rows = storage.with(cte<cte_0>().as(select(1)), select(column<cte_0>(\"a\")));");
+            "constexpr auto c__a = colalias_a{};\n"
+            "auto rows = storage.with(cte<cte_0>(\"a\").as(select(1 >>= c__a)), select(column<cte_0>(c__a)));");
 }
 
 TEST_CASE("codegen: WITH RECURSIVE … UNION ALL arm with LIMIT still uses with_recursive") {
@@ -1164,6 +1165,54 @@ TEST_CASE("codegen: WITH cpp20_monikers refers to a CTE column named by AS throu
     REQUIRE(result.code == "using namespace sqlite_orm::literals;\n"
                            "constexpr orm_cte_moniker auto c_cte = \"c\"_cte;\n"
                            "auto rows = storage.with(c_cte().as(select(&Users::id)), select(c_cte->*&Users::id));");
+}
+
+// An expression a CTE names by `AS` is read through no member at all, so sqlite_orm can refer to it
+// only by an alias the CTE declares: the CTE is generated with the column list its driving SELECT
+// gives it, as `WITH c(k) AS (...)` is. Before, the outer reference named `&Users::k`, which
+// `Users` does not declare, and did not compile (card 474). An expression with no alias beside it
+// takes the name SQLite gives it, its text as written.
+TEST_CASE("codegen: WITH declares the column list of a CTE that names an expression by AS") {
+    const std::string prologue = "using namespace sqlite_orm::literals;\n"
+                                 "using cte_0 = decltype(1_ctealias);\n";
+    REQUIRE(generate("WITH c AS (SELECT id + 0 AS k FROM users) SELECT k FROM c;") ==
+            prologue + "constexpr auto c__k = colalias_a{};\n"
+                       "auto rows = storage.with(cte<cte_0>(\"k\").as(select(c(&Users::id) + 0 >>= c__k)), "
+                       "select(column<cte_0>(c__k)));");
+    REQUIRE(generate("WITH c AS (SELECT upper(name) AS nm, id AS k FROM users) SELECT nm, k FROM c;") ==
+            prologue + "constexpr auto c__nm = colalias_a{};\n"
+                       "constexpr auto c__k = colalias_b{};\n"
+                       "auto rows = storage.with(cte<cte_0>(\"nm\", \"k\").as(select(columns(upper(&Users::name) "
+                       ">>= c__nm, &Users::id >>= c__k))), select(columns(column<cte_0>(c__nm), "
+                       "column<cte_0>(c__k))));");
+    REQUIRE(generate("WITH c AS (SELECT upper(name) AS nm, lower( name ) FROM users) SELECT c.nm FROM c;") ==
+            prologue + "constexpr auto c__nm = colalias_a{};\n"
+                       "constexpr auto c__lower__name__ = colalias_b{};\n"
+                       "auto rows = storage.with(cte<cte_0>(\"nm\", \"lower( name )\").as(select(columns("
+                       "upper(&Users::name) >>= c__nm, lower(&Users::name) >>= c__lower__name__))), "
+                       "select(column<cte_0>(c__nm)));");
+    // A recursive CTE takes the names of its first SELECT, which its recursive arm then reads.
+    REQUIRE(
+        generate("WITH RECURSIVE c AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM c WHERE n < 5) SELECT n FROM c;") ==
+        prologue + "constexpr auto c__n = colalias_a{};\n"
+                   "auto rows = storage.with_recursive(cte<cte_0>(\"n\").as(union_all(select(1 >>= c__n), "
+                   "select(column<cte_0>(c__n) + 1, where(column<cte_0>(c__n) < 5)))), "
+                   "select(column<cte_0>(c__n)));");
+    // A CTE naming columns by AS alone keeps referring to them through the members they read.
+    REQUIRE(generate("WITH c AS (SELECT id AS cid FROM users) SELECT cid FROM c WHERE cid > 1;") ==
+            prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
+                       "select(column<cte_0>(&Users::id), where(column<cte_0>(&Users::id) > 1)));");
+}
+
+// The `>>=` name of a column list belongs to the result column of the driving SELECT, not to a
+// subquery inside it, which came first and took it as `abs(select(&Users::id >>= c__y))`.
+TEST_CASE("codegen: WITH names the result column of a CTE, not a subquery inside it") {
+    REQUIRE(generate("WITH c(y) AS (SELECT abs((SELECT max(id) FROM users)) FROM users) SELECT y FROM c;") ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "constexpr auto c__y = colalias_a{};\n"
+            "auto rows = storage.with(cte<cte_0>(\"y\").as(select(sqlite_orm::abs(select(max(&Users::id))) >>= c__y, "
+            "from<Users>())), select(column<cte_0>(c__y)));");
 }
 
 TEST_CASE("codegen: WITH legacy_colalias over a CTE read through a table alias names its member as indexed_typedef") {

@@ -894,19 +894,24 @@ TEST_CASE("codegen: a subquery as a whole column of a CTE leaves the statement o
     REQUIRE(generate("WITH c AS (SELECT abs((SELECT b FROM u)) AS y FROM t) SELECT * FROM c") ==
             "using namespace sqlite_orm::literals;\n"
             "using cte_0 = decltype(1_ctealias);\n"
-            "auto rows = storage.with(cte<cte_0>().as(select(sqlite_orm::abs(select(&U::b)), from<T>())), "
+            "constexpr auto c__y = colalias_a{};\n"
+            "auto rows = storage.with(cte<cte_0>(\"y\").as(select(sqlite_orm::abs(select(&U::b)) >>= c__y, "
+            "from<T>())), "
             "select(asterisk<cte_0>()));");
     REQUIRE(generate("WITH c AS (SELECT CAST((SELECT b FROM u) AS TEXT) AS y FROM t) SELECT * FROM c") ==
             "using namespace sqlite_orm::literals;\n"
             "using cte_0 = decltype(1_ctealias);\n"
-            "auto rows = storage.with(cte<cte_0>().as(select(cast<std::string>(select(&U::b)), from<T>())), "
+            "constexpr auto c__y = colalias_a{};\n"
+            "auto rows = storage.with(cte<cte_0>(\"y\").as(select(cast<std::string>(select(&U::b)) >>= c__y, "
+            "from<T>())), "
             "select(asterisk<cte_0>()));");
     // Under an operator it is generated too, quoted with `c()` as the left operand of an operator is.
     REQUIRE(generate("WITH c AS (SELECT (SELECT b FROM u) + 1 AS y FROM t) SELECT y FROM c") ==
             "using namespace sqlite_orm::literals;\n"
             "using cte_0 = decltype(1_ctealias);\n"
-            "auto rows = storage.with(cte<cte_0>().as(select(c(select(&U::b)) + 1, from<T>())), "
-            "select(column<cte_0>(&T::y)));");
+            "constexpr auto c__y = colalias_a{};\n"
+            "auto rows = storage.with(cte<cte_0>(\"y\").as(select(c(select(&U::b)) + 1 >>= c__y, from<T>())), "
+            "select(column<cte_0>(c__y)));");
     REQUIRE(generate("WITH c AS (SELECT a FROM t WHERE a > (SELECT b FROM u)) SELECT a FROM c") ==
             "using namespace sqlite_orm::literals;\n"
             "using cte_0 = decltype(1_ctealias);\n"

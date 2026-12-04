@@ -287,6 +287,12 @@ namespace {
                    "    value ? printValue(*value) : void(std::cout << \"NULL\");\n"
                    "}\n"
                    "\n"
+                   // `abs(...)`, `max(...)` and their kind answer through a `std::unique_ptr`.
+                   "template<class T>\n"
+                   "void printValue(const std::unique_ptr<T>& value) {\n"
+                   "    value ? printValue(*value) : void(std::cout << \"NULL\");\n"
+                   "}\n"
+                   "\n"
                    "int main() {\n"
                    "    using namespace sqlite_orm;\n"
                    "    auto storage = make_storage(\"\", make_table(\"users\", make_column(\"a\", &Users::a)));\n"
@@ -2906,6 +2912,50 @@ TEST_CASE("runtime: a CTE column named by AS returns SQLite's rows") {
             "select(column<cte_0>(&T::Name), where(column<cte_0>(&T::Name) != \"orig2\")));",
         });
     REQUIRE(correlatedRowValues(statements) == std::vector<std::string>{"100,200", "2,3", "1,2,3", "orig1,orig3"});
+}
+
+// An expression a CTE names by `AS` is read through no member, so the outer reference to it named
+// `&Users::m`, a member `Users` does not declare, and the statement did not compile (card 474); the
+// CTE now declares its column list. sqlite3 3.51 answers 20,30 / 1,2,3 / 10,20,30 / 1,2,3 / 3,3,3.
+TEST_CASE("runtime: a CTE column naming an expression by AS returns SQLite's rows") {
+    const std::vector<std::string> statements{
+        generate("WITH c AS (SELECT a * 10 AS m, a AS k FROM users) SELECT m FROM c WHERE k > 1;"),
+        generate("WITH c AS (SELECT a + 0 AS k FROM users) SELECT k FROM c;"),
+        generate("WITH c AS (SELECT a * 10 AS m, a + 1 FROM users) SELECT m FROM c;"),
+        generate("WITH RECURSIVE c AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM c WHERE n < 3) SELECT n FROM c;"),
+        generate("WITH c(y) AS (SELECT abs((SELECT max(a) FROM users)) FROM users) SELECT y FROM c;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "constexpr auto c__m = colalias_a{};\n"
+                "constexpr auto c__k = colalias_b{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"m\", \"k\").as(select(columns(c(&Users::a) * 10 >>= c__m, "
+                "&Users::a >>= c__k))), select(column<cte_0>(c__m), where(column<cte_0>(c__k) > 1)));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "constexpr auto c__k = colalias_a{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"k\").as(select(c(&Users::a) + 0 >>= c__k)), "
+                "select(column<cte_0>(c__k)));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "constexpr auto c__m = colalias_a{};\n"
+                "constexpr auto c__a___1 = colalias_b{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"m\", \"a + 1\").as(select(columns(c(&Users::a) * 10 >>= "
+                "c__m, c(&Users::a) + 1 >>= c__a___1))), select(column<cte_0>(c__m)));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "constexpr auto c__n = colalias_a{};\n"
+                "auto rows = storage.with_recursive(cte<cte_0>(\"n\").as(union_all(select(1 >>= c__n), "
+                "select(column<cte_0>(c__n) + 1, where(column<cte_0>(c__n) < 3)))), select(column<cte_0>(c__n)));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "constexpr auto c__y = colalias_a{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"y\").as(select(sqlite_orm::abs(select(max(&Users::a))) >>= "
+                "c__y, from<Users>())), select(column<cte_0>(c__y)));",
+            });
+    REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"20,30", "1,2,3", "10,20,30", "1,2,3", "3,3,3"});
 }
 
 // `match_t` holds the field it compares, and sqlite_orm walks only the pattern argument of it, so

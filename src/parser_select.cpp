@@ -542,9 +542,11 @@ namespace sqlite2orm {
                 // written. That is what SQLite answers when the group comes first, since joins
                 // group to the left anyway, and when every join in and before it is an inner one.
                 // Anywhere else, `a LEFT JOIN (b JOIN c ON …) ON …` for one, dropping the
-                // parentheses would change the rows, so the group is refused instead.
+                // parentheses would change the rows, so the group is refused instead. Parentheses
+                // around a single source, `t LEFT JOIN ((u)) ON …`, group nothing and are dropped
+                // whatever join comes before them.
                 const bool groupIsLeading = leadingJoin == JoinKind::none && !expectConstraint;
-                if (!groupIsLeading && !innerItems.empty()) {
+                if (!groupIsLeading && innerItems.size() > 1) {
                     bool regroups = joinKindRegroups(leadingJoin) && !check(TokenType::kwUsing);
                     for (size_t i = 1; regroups && i < innerItems.size(); ++i) {
                         regroups =
@@ -552,8 +554,9 @@ namespace sqlite2orm {
                     }
                     if (!regroups) {
                         this->parser.reportError(
-                            ParseError{"a parenthesized join after the first source is supported only when it and "
-                                       "the join before it are inner, comma or CROSS joins without USING",
+                            ParseError{"a parenthesized join group after the first source is supported only when "
+                                       "its joins and the join before it are inner, comma or CROSS joins "
+                                       "without NATURAL or USING",
                                        groupLocation});
                         return;
                     }

@@ -295,6 +295,34 @@ TEST_CASE("codegen: integer literal beyond int64 becomes a double") {
     REQUIRE(generate("SELECT 9223372036854775808;") == "auto rows = storage.select(9223372036854775808.0);");
 }
 
+// The one exception is the int64 minimum: SQLite folds the minus into the literal and
+// `typeof(-9223372036854775808)` is integer, while C++ has no signed literal for the magnitude, so
+// the constant is spelled as an integer expression rather than as the `.0` of its magnitude. A
+// second sign takes it out of the range again — `typeof(-(-9223372036854775808))` is real — and
+// one past the minimum stays a REAL as well. Checked against sqlite3 3.51.
+TEST_CASE("codegen: the int64 minimum stays an integer") {
+    REQUIRE(generate("-9223372036854775808") == "(-9223372036854775807 - 1)");
+    REQUIRE(generate("-+0009_223372036854775808") == "(-9223372036854775807 - 1)");
+    REQUIRE(generate("-(9223372036854775808)") == "(-9223372036854775807 - 1)");
+    REQUIRE(generate("-(-9223372036854775808)") == "-(-9223372036854775808.0)");
+    REQUIRE(generate("-(-(-9223372036854775808))") == "-(-(-9223372036854775808.0))");
+    REQUIRE(generate("-9223372036854775809") == "-9223372036854775809.0");
+    REQUIRE(generate("-9223372036854775807") == "-9223372036854775807");
+    REQUIRE(generate("SELECT -9223372036854775808;") == "auto rows = storage.select((-9223372036854775807 - 1));");
+}
+
+// The CASE is typed over the branches as generated, and an integer branch next to a REAL one needs
+// the text that keeps both — as it already did for `9223372036854775807`. The int64 minimum used to
+// be spelled `-9223372036854775808.0` while its type was inferred as int64_t.
+TEST_CASE("codegen: a CASE branch holding the int64 minimum is an integer branch") {
+    REQUIRE(generate("SELECT CASE WHEN a < 0 THEN 1.5 ELSE -9223372036854775808 END;") ==
+            "auto rows = storage.select(case_<std::string>().when(c(&User::a) < 0, then(1.5))"
+            ".else_((-9223372036854775807 - 1)).end());");
+    REQUIRE(generate("SELECT CASE WHEN a < 0 THEN 1.5 ELSE -(-9223372036854775808) END;") ==
+            "auto rows = storage.select(case_<double>().when(c(&User::a) < 0, then(1.5))"
+            ".else_(-(-9223372036854775808.0)).end());");
+}
+
 // A literal past the range of a double is an Inf to SQLite — `SELECT 9e999` answers Inf — while
 // [lex.fcon] makes the same spelling ill-formed in C++: g++ 13.3 warns `floating constant exceeds
 // range of 'double'` under `-Woverflow`, which a consumer building the generated code with

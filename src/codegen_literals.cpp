@@ -436,6 +436,11 @@ namespace sqlite2orm {
         return numericLiteralToCpp(significant);
     }
 
+    bool decimalLiteralIsInt64MinMagnitude(std::string_view integerLiteral) {
+        return !isHexadecimalIntegerLiteral(integerLiteral) &&
+               significantDigits(integerLiteral) == "9223372036854775808";
+    }
+
     std::optional<std::string> jsonArrowPathExpansion(const AstNode& pathOperand) {
         // A COLLATE and a unary plus stand for the value under them, which is the value the
         // operator expands.

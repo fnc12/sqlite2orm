@@ -466,6 +466,20 @@ namespace sqlite2orm {
             // A constant that already carries a sign needs the parentheses C++ has no `--` for.
             SpannedCode folded =
                 isNumericLiteral(withoutUnaryPluses(*unaryOp->operand)) ? "-" + operandCode : "-(" + operandCode + ")";
+            // The magnitude alone is a REAL, spelled with a `.0`, while the sign folded into it
+            // makes the INTEGER SQLite reads: `typeof(-9223372036854775808)` is integer. A second
+            // sign takes it out of the int64 range again — `typeof(-(-9223372036854775808))` is
+            // real — where C++ would overflow, so that one negates the REAL.
+            std::size_t foldedSigns = 0;
+            auto* integerLiteral =
+                dynamic_cast<const IntegerLiteralNode*>(withoutFoldedSigns(*unaryOp->operand, foldedSigns));
+            if (integerLiteral && decimalLiteralIsInt64MinMagnitude(integerLiteral->value)) {
+                if (foldedSigns == 0) {
+                    folded = SpannedCode(kInt64MinCppExpression);
+                } else if (foldedSigns == 1) {
+                    folded = "-(-" + integerLiteralToCpp(integerLiteral->value) + ")";
+                }
+            }
             return spannedResult(std::move(folded),
                                  std::move(decisionPoints),
                                  std::move(operandResult.warnings),

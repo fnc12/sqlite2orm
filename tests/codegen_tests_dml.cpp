@@ -910,7 +910,7 @@ TEST_CASE("codegen: INSERT VALUES - a third sign leaves a negated INT64_MIN past
 // `int64_t` field holds, so the object form stays.
 TEST_CASE("codegen: INSERT VALUES - INT64_MIN into an INTEGER column keeps the object form") {
     auto result = generateLastOfBatch("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (-9223372036854775808);");
-    REQUIRE(result.code == "storage.insert(T{-9223372036854775808.0});");
+    REQUIRE(result.code == "storage.insert(T{(-9223372036854775807 - 1)});");
     REQUIRE(result.warnings.empty());
     REQUIRE(result.errors.empty());
 }

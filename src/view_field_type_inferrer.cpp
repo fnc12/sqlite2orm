@@ -151,6 +151,13 @@ namespace sqlite2orm {
                 case UnaryOperator::minus:
                 case UnaryOperator::plus:
                     if (unaryOperator->operand) {
+                        // A sign folded into an integer literal moves the int64 limit by one:
+                        // `-9223372036854775808` is an INTEGER, `-(-9223372036854775808)` a REAL.
+                        std::size_t foldedSigns = 0;
+                        if (dynamic_cast<const IntegerLiteralNode*>(withoutFoldedSigns(node, foldedSigns))) {
+                            return InferredFieldType{isIntegerLiteralPastIntegerFieldRange(node) ? "double"
+                                                                                                 : "int64_t"};
+                        }
                         return this->infer(*unaryOperator->operand);
                     }
                     return std::nullopt;

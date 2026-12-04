@@ -646,6 +646,17 @@ namespace sqlite2orm {
     /** Same for an integer literal, whose leading zeros C++ would read as an octal prefix (`010` is 10 in SQLite, 8 in C++). */
     std::string integerLiteralToCpp(std::string_view integerLiteral);
     /**
+     *  The int64 minimum SQLite folds `-9223372036854775808` into, spelled so that it stays an
+     *  integer in C++: there `9223372036854775808` is no signed literal at all, so a minus in front
+     *  of it cannot make one.
+     */
+    inline constexpr std::string_view kInt64MinCppExpression = "(-9223372036854775807 - 1)";
+    /**
+     *  True for a decimal integer literal written with the magnitude of the int64 minimum,
+     *  `9223372036854775808`, which a folded minus turns into an INTEGER and nothing else does.
+     */
+    bool decimalLiteralIsInt64MinMagnitude(std::string_view integerLiteral);
+    /**
      *  True when SQLite reads a decimal integer literal as a REAL because an int64 cannot hold it.
      *  `negated` tells whether a minus sign is folded into the literal, which moves the limit by
      *  one: SQLite gives `-9223372036854775808` an INTEGER and `9223372036854775808` a REAL.

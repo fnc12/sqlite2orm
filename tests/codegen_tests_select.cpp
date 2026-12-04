@@ -170,6 +170,13 @@ TEST_CASE("codegen: joins nested in parentheses in FROM") {
             "join<T3>(on(c(&T3::id) == &T2::id)));");
 }
 
+TEST_CASE("codegen: parentheses around a single source after LEFT JOIN") {
+    REQUIRE(generate("SELECT * FROM t LEFT JOIN (u) ON t.a = u.a") ==
+            "auto rows = storage.get_all<T>(left_join<U>(on(c(&T::a) == &U::a)));");
+    REQUIRE(generate("SELECT * FROM t LEFT JOIN ((u)) ON t.a = u.a") ==
+            "auto rows = storage.get_all<T>(left_join<U>(on(c(&T::a) == &U::a)));");
+}
+
 TEST_CASE("codegen: LEFT OUTER JOIN CROSS JOIN NATURAL JOIN") {
     REQUIRE(generate("SELECT * FROM users LEFT OUTER JOIN posts ON users.id = posts.user_id") ==
             "auto rows = storage.get_all<Users>(left_outer_join<Posts>(on(c(&Users::id) == &Posts::user_id)));");

@@ -865,8 +865,15 @@ namespace {
         return expected;
     }
 
-    const std::string_view kRegroupRefusal = "a parenthesized join after the first source is supported only when it "
-                                             "and the join before it are inner, comma or CROSS joins without USING";
+    const std::string_view kRegroupRefusal =
+        "a parenthesized join group after the first source is supported only when its joins and the join "
+        "before it are inner, comma or CROSS joins without NATURAL or USING";
+
+    AstNodePointer columnsEqual(std::string_view leftTable, std::string_view rightTable, std::string_view column) {
+        return makeNode<BinaryOperatorNode>(BinaryOperator::equals,
+                                            makeNode<QualifiedColumnRefNode>(leftTable, column),
+                                            makeNode<QualifiedColumnRefNode>(rightTable, column));
+    }
 }
 
 TEST_CASE("parser: parenthesized join nested in parentheses") {
@@ -933,6 +940,35 @@ TEST_CASE("parser: an inner join group after the first source moves its ON to it
                                            makeNode<QualifiedColumnRefNode>("t1", "id"),
                                            makeNode<QualifiedColumnRefNode>("t2", "t1_id"));
     REQUIRE(requireNode<SelectNode>(parseResult) == expected);
+}
+
+TEST_CASE("parser: parentheses around a single source after an outer join are dropped") {
+    // Parentheses around one source group nothing, so sqlite3 3.51.0 answers the rows it would
+    // without them whatever join comes before, and they are read away like the ones around a
+    // leading source.
+    SECTION("LEFT JOIN ON") {
+        auto parseResult = parse("SELECT * FROM t LEFT JOIN (u) ON t.a = u.a");
+        auto expected = selectStarFrom({joinedTable(JoinKind::none, "t"), joinedTable(JoinKind::leftJoin, "u")});
+        expected.fromClause[1].onExpression = columnsEqual("t", "u", "a");
+        REQUIRE(requireNode<SelectNode>(parseResult) == expected);
+    }
+    SECTION("LEFT JOIN ON in two pairs") {
+        auto parseResult = parse("SELECT * FROM t LEFT JOIN ((u)) ON t.a = u.a");
+        auto expected = selectStarFrom({joinedTable(JoinKind::none, "t"), joinedTable(JoinKind::leftJoin, "u")});
+        expected.fromClause[1].onExpression = columnsEqual("t", "u", "a");
+        REQUIRE(requireNode<SelectNode>(parseResult) == expected);
+    }
+    SECTION("NATURAL JOIN") {
+        auto parseResult = parse("SELECT * FROM t NATURAL JOIN (u)");
+        REQUIRE(requireNode<SelectNode>(parseResult) ==
+                selectStarFrom({joinedTable(JoinKind::none, "t"), joinedTable(JoinKind::naturalInnerJoin, "u")}));
+    }
+    SECTION("JOIN USING in two pairs") {
+        auto parseResult = parse("SELECT * FROM t JOIN ((u)) USING (a)");
+        auto expected = selectStarFrom({joinedTable(JoinKind::none, "t"), joinedTable(JoinKind::joinPlain, "u")});
+        expected.fromClause[1].usingColumnNames = {"a"};
+        REQUIRE(requireNode<SelectNode>(parseResult) == expected);
+    }
 }
 
 TEST_CASE("parser: a join group that would change the rows without its parentheses is refused") {

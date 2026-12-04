@@ -11,12 +11,39 @@ namespace sqlite2orm {
         return isColumnNameToken() || (check(TokenType::leftParen) && peekToken(1).type == TokenType::kwSelect);
     }
 
+    namespace {
+        /**
+         *  Whether a join of this kind gives the same rows however its operands are grouped:
+         *  inner joins, a comma and CROSS JOIN only. A LEFT or NATURAL join does not, so neither
+         *  may be regrouped.
+         */
+        bool joinKindRegroups(JoinKind kind) {
+            switch (kind) {
+                case JoinKind::innerJoin:
+                case JoinKind::joinPlain:
+                case JoinKind::crossJoin:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+    }
+
     bool SelectParser::isFromTableItemStartOrParen() const {
         if (isFromTableItemStart())
             return true;
-        if (check(TokenType::leftParen) && isColumnNameTokenAt(1))
+        // A join group opens with as many parentheses as are written in a row, `((t))` and
+        // `((a JOIN b) JOIN c)` included, the way sqlite3 3.51.0 reads them; what follows the
+        // last one is a source, a table or a subquery.
+        size_t offset = 0;
+        while (peekToken(offset).type == TokenType::leftParen) {
+            ++offset;
+        }
+        if (offset == 0)
+            return false;
+        if (isColumnNameTokenAt(offset))
             return true;
-        return false;
+        return offset > 1 && peekToken(offset).type == TokenType::kwSelect;
     }
 
     AstNodePointer SelectParser::parseSelectCore() {
@@ -498,6 +525,7 @@ namespace sqlite2orm {
                                 bool writtenAsComma = false,
                                 bool writtenWithCross = false) {
             if (check(TokenType::leftParen) && !isFromTableItemStart()) {
+                const SourceLocation groupLocation = current().location;
                 advanceToken();
                 // A parenthesized join group nests the way a subquery does and is walked the same
                 // way afterwards, so it takes a level of its own; the levels a group holds are
@@ -510,6 +538,26 @@ namespace sqlite2orm {
                 auto innerItems = parseFromClause();
                 this->queryDepth = enclosingDepth;
                 match(TokenType::rightParen);
+                // The group is read into the items around it, as if its parentheses were not
+                // written. That is what SQLite answers when the group comes first, since joins
+                // group to the left anyway, and when every join in and before it is an inner one.
+                // Anywhere else, `a LEFT JOIN (b JOIN c ON …) ON …` for one, dropping the
+                // parentheses would change the rows, so the group is refused instead.
+                const bool groupIsLeading = leadingJoin == JoinKind::none && !expectConstraint;
+                if (!groupIsLeading && !innerItems.empty()) {
+                    bool regroups = joinKindRegroups(leadingJoin) && !check(TokenType::kwUsing);
+                    for (size_t i = 1; regroups && i < innerItems.size(); ++i) {
+                        regroups =
+                            joinKindRegroups(innerItems[i].leadingJoin) && innerItems[i].usingColumnNames.empty();
+                    }
+                    if (!regroups) {
+                        this->parser.reportError(
+                            ParseError{"a parenthesized join after the first source is supported only when it and "
+                                       "the join before it are inner, comma or CROSS joins without USING",
+                                       groupLocation});
+                        return;
+                    }
+                }
                 if (!innerItems.empty()) {
                     innerItems[0].leadingJoin = leadingJoin;
                     innerItems[0].leadingJoinWrittenAsComma = writtenAsComma;

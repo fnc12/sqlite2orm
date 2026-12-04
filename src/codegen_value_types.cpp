@@ -626,17 +626,6 @@ namespace sqlite2orm {
         }
 
         /**
-         *  The call `argument` comes out as where sqlite_orm declares that call `std::unique_ptr`:
-         *  `abs`, `max`, `min`, `median`, the three `percentile` aggregates, `sqlite_offset`,
-         *  `sqlite_compileoption_get` and `sum`, written plainly, with a FILTER or with an OVER —
-         *  the `filtered_aggregate_function_t` and the `over_t` are typed as the call they wrap —
-         *  and a scalar subquery whose one result column is such a call, typed as that column.
-         *  Checked against the pinned headers: `coalesce(sum(&U::b).over(), 1)`,
-         *  `coalesce(max(&U::b), 1)` and `coalesce(select(max(&U::b).over()), 1)` do not compile,
-         *  while `count`, `avg`, `total`, `group_concat` and the window functions proper
-         *  (`row_number`, `lag`, `first_value`, …) are declared a plain value and do.
-         */
-        /**
          *  The call `argument` comes out as — written plainly, with a FILTER or with an OVER, or as
          *  the one result column of a scalar subquery, which sqlite_orm types as that column — and
          *  null for every other argument.
@@ -653,6 +642,17 @@ namespace sqlite2orm {
             return dynamic_cast<const FunctionCallNode*>(&generatedNode);
         }
 
+        /**
+         *  The call `argument` comes out as where sqlite_orm declares that call `std::unique_ptr`:
+         *  `abs`, `max`, `min`, `median`, the three `percentile` aggregates, `sqlite_offset`,
+         *  `sqlite_compileoption_get` and `sum`, written plainly, with a FILTER or with an OVER —
+         *  the `filtered_aggregate_function_t` and the `over_t` are typed as the call they wrap —
+         *  and a scalar subquery whose one result column is such a call, typed as that column.
+         *  Checked against the pinned headers: `coalesce(sum(&U::b).over(), 1)`,
+         *  `coalesce(max(&U::b), 1)` and `coalesce(select(max(&U::b).over()), 1)` do not compile,
+         *  while `count`, `avg`, `total`, `group_concat` and the window functions proper
+         *  (`row_number`, `lag`, `first_value`, …) are declared a plain value and do.
+         */
         const FunctionCallNode* generatedUniquePointerCall(const AstNode& argument) {
             const FunctionCallNode* functionCall = generatedResultCall(argument);
             if (!functionCall || functionCall->star) {
@@ -908,11 +908,11 @@ namespace sqlite2orm {
              *  The one number every reduced argument that carries a value fits in, where there is
              *  one, and empty where a text, a BLOB, an argument of an unknown type or a pair with
              *  no number above it — an `int64_t` next to a `double`, unless an `std::unique_ptr`
-             *  takes part — takes part. A NULL carries
-             *  no value type — SQLite's answer for such a call is always another argument — so it
-             *  does not take part in this, and neither does the `std::optional` wrapper a nullable
-             *  column arrives in: the value read back is the number either way. Where this is set
-             *  the call is read back as that very number, and nothing about it is worth reporting.
+             *  takes part — takes part. A NULL carries no value type — SQLite's answer for such a
+             *  call is always another argument — so it does not take part in this, and neither
+             *  does the `std::optional` wrapper a nullable column arrives in: the value read back
+             *  is the number either way. Where this is set the call is read back as that very
+             *  number, and nothing about it is worth reporting.
              */
             std::string narrowedResultType;
         };

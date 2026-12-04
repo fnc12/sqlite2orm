@@ -1632,6 +1632,27 @@ TEST_CASE("codegen: a call over an std::unique_ptr aggregate spells the type it 
             "`std::optional<std::string>` has none, so the call is generated as `coalesce<std::string>(…)` — a "
             "number comes back as its digits. Spell the result type the call answers with where it is known");
 
+    // The pointer makes the call spell its type, but the type spelled is the common one of the values
+    // the arguments hold, as sqlite_orm reduces them without a pointer: an `int64_t` next to a
+    // `double` is the `double`, and an `avg` next to a `sum` is typed by the `double` `avg` declares.
+    const std::string realSchema = "CREATE TABLE u(b INTEGER, c TEXT, r REAL); ";
+    result = generateLastOfBatch(realSchema + "SELECT coalesce(sum(b), 1.5) FROM u;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<double>(sum(&U::b), 1.5)));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch(realSchema + "SELECT coalesce(max(b), max(r)) FROM u;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<double>(max(&U::b), max(&U::r))));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch(realSchema + "SELECT coalesce(sum(b), sum(c)) FROM u;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<double>(sum(&U::b), sum(&U::c))));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch(realSchema + "SELECT nullif(avg(b) OVER (), sum(b) OVER ()) FROM u;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(nullif<double>(avg(&U::b).over(), sum(&U::b).over())));");
+    REQUIRE(result.warnings.empty());
+
     // The window functions proper and `count`, `avg`, `total` are declared a plain value and reduce.
     result =
         generateLastOfBatch(schema + "SELECT coalesce(row_number() OVER (), 1), coalesce(count(b) OVER (), 1) FROM u;");

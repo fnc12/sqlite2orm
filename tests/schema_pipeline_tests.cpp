@@ -4820,10 +4820,13 @@ TEST_CASE("processMultiSql: a subquery in a slot sqlite_orm has no form for comp
 // named 'type' in column_result_t<…over_t…>`, and so did the plain `coalesce(max(&U::b), 1)`.
 TEST_CASE("processMultiSql: a call over an std::unique_ptr aggregate compiles") {
     const std::string schema = "CREATE TABLE t(a INTEGER, b TEXT);"
-                               "CREATE TABLE u(b INTEGER, c TEXT);"
+                               "CREATE TABLE u(b INTEGER, c TEXT, r REAL);"
                                "CREATE TABLE w(b INTEGER);";
     const std::vector<std::string> statements{
         "SELECT coalesce(sum(b) OVER (ORDER BY b), 1) FROM u;",
+        "SELECT coalesce(sum(b), 1.5) FROM u;",
+        "SELECT coalesce(max(b), max(r)) FROM u;",
+        "SELECT coalesce(sum(b), sum(c)) FROM u;",
         "SELECT coalesce((SELECT sum(b) OVER (ORDER BY b) FROM u), 1) FROM u;",
         "SELECT coalesce(max(b), 1) FROM u;",
         "SELECT coalesce(min(b) OVER (), b) FROM u;",

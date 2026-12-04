@@ -31,6 +31,11 @@ namespace sqlite2orm {
         const SelectNode& selectNode,
         const std::vector<ResultColumnWidening>& widenedResultColumns,
         bool cteBodySelect) {
+        // The `>>=` names of a CTE's column list belong to the result columns of its driving
+        // SELECT, the first select entered, and not to a subquery inside one of them:
+        // `abs((SELECT b FROM u)) >>= c__y`, not `abs(select(&U::b >>= c__y))`.
+        const std::vector<std::string> anchorCteBindings =
+            std::exchange(this->context.pendingAnchorCteBindings, std::vector<std::string>{});
         struct SubselectAliasRestore {
             CodeGeneratorContext* ctx;
             std::map<std::string, std::string> savedAliases;
@@ -234,9 +239,8 @@ namespace sqlite2orm {
         };
 
         auto colExprWithBinding = [&](size_t colIndex, const std::string& expr) -> std::string {
-            if (colIndex < this->context.pendingAnchorCteBindings.size() &&
-                !this->context.pendingAnchorCteBindings[colIndex].empty()) {
-                return expr + " >>= " + this->context.pendingAnchorCteBindings[colIndex];
+            if (colIndex < anchorCteBindings.size() && !anchorCteBindings[colIndex].empty()) {
+                return expr + " >>= " + anchorCteBindings[colIndex];
             }
             return expr;
         };
@@ -405,7 +409,6 @@ namespace sqlite2orm {
                 columnPart += ")";
             }
         }
-        this->context.pendingAnchorCteBindings.clear();
         if (collectsAliasColumnMembers) {
             this->context.collectingAnchorCteAliasColumnMembers = false;
             // The CTE's column is named by the alias, or else by the column the result reads, and

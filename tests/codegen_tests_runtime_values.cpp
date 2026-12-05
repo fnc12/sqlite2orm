@@ -3502,6 +3502,57 @@ TEST_CASE("runtime: a column a subquery's alias does not declare reads the enclo
     REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"2", "2", "1,1", "1"});
 }
 
+// A CTE the subquery reads under the name of the enclosing alias, without the qualified column:
+// sqlite3 3.51.0 resolves `u.n` to the enclosing `t AS u`, answers 2 for each SELECT over the
+// fixture and leaves 1 after the DELETE. The reference came out `column<cte_0>("n")` (card 620).
+TEST_CASE("runtime: a column a subquery's CTE does not declare reads the enclosing alias of that name") {
+    const std::string schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, n TEXT); CREATE TABLE u(m TEXT); ";
+    const std::vector<std::string> statements{
+        generateLastOfBatch(schema + "WITH c(z) AS (SELECT 'bye') SELECT id FROM t AS u WHERE EXISTS (SELECT 1 FROM "
+                                     "c AS U WHERE U.z = u.n);")
+            .code,
+        generateLastOfBatch(schema + "WITH c(z) AS (SELECT 'bye') SELECT id FROM t AS u WHERE EXISTS (SELECT 1 FROM "
+                                     "c AS u WHERE u.z = u.n);")
+            .code,
+        generateLastOfBatch(schema + "WITH c AS (SELECT 'bye' AS z) SELECT id FROM t AS u WHERE EXISTS (SELECT 1 "
+                                     "FROM c AS U WHERE U.z = u.n);")
+            .code,
+        generateLastOfBatch(schema + "WITH u(z) AS (SELECT 'bye') SELECT id FROM t AS u WHERE EXISTS (SELECT 1 FROM "
+                                     "u WHERE u.z = u.n);")
+            .code,
+        generateLastOfBatch(schema + "WITH c(z) AS (SELECT 'bye') DELETE FROM t AS u WHERE EXISTS (SELECT 1 FROM c "
+                                     "AS U WHERE U.z = u.n);")
+                .code +
+            " " + generate("SELECT id FROM t;"),
+    };
+    const std::string enclosingN =
+        "using namespace sqlite_orm::literals;\n"
+        "using cte_0 = decltype(1_ctealias);\n"
+        "constexpr auto c__z = colalias_a{};\n"
+        "auto rows = storage.with(cte<cte_0>(\"z\").as(select(\"bye\" >>= c__z)), "
+        "select(alias_column<alias_a<T>>(&T::id), from<alias_a<T>>(), where(exists(select(1, "
+        "from<cte_0>(), where(column<cte_0>(c__z) == alias_column<alias_a<T>>(&T::n)))))));";
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                enclosingN,
+                enclosingN,
+                enclosingN,
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "constexpr auto u__z = colalias_a{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"z\").as(select(\"bye\" >>= u__z)), "
+                "select(alias_column<alias_a<T>>(&T::id), from<alias_a<T>>(), where(exists(select(1, "
+                "from<cte_0>(), where(column<cte_0>(u__z) == alias_column<alias_a<T>>(&T::n)))))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "constexpr auto c__z = colalias_a{};\n"
+                "storage.with(cte<cte_0>(\"z\").as(select(\"bye\" >>= c__z)), "
+                "remove_all<T>(where(exists(select(1, from<cte_0>(), where(column<cte_0>(c__z) == &T::n)))))); "
+                "auto rows = storage.select(&T::id);",
+            });
+    REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"2", "2", "2", "2", "1"});
+}
+
 // A correlated column compared with a constant is wrapped in `c()` as any plain member pointer
 // is: the alias a subquery reads the table under used to answer for the qualifier when the code
 // decided on the wrap, and `&T::id > 1` compares a member pointer with an int (card 620).

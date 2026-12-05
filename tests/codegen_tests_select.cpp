@@ -3562,6 +3562,45 @@ TEST_CASE("codegen: a column a subquery's alias does not declare qualifies the e
                          "alias_column<alias_b<Orders>>(&Orders::id)))))))));");
 }
 
+// A CTE a subquery reads under the qualifier's name answers only for the columns it has: sqlite3
+// 3.51.0 resolves `u.nick` under `FROM c AS U`, `FROM c AS u` and a CTE named `u` itself to the
+// enclosing `users AS u`. The reference came out `column<cte_0>("nick")` (card 620).
+TEST_CASE("codegen: a column a subquery's CTE does not declare qualifies the enclosing alias of that name") {
+    const std::string schema = "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT, nick TEXT);\n";
+    const std::vector<CodegenWarning> withWarning{
+        {"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using namespace "
+         "sqlite_orm::literals` scope for `_ctealias`"}};
+    const std::string enclosingNick =
+        "using namespace sqlite_orm::literals;\n"
+        "using cte_0 = decltype(1_ctealias);\n"
+        "constexpr auto c__z = colalias_a{};\n"
+        "auto rows = storage.with(cte<cte_0>(\"z\").as(select(\"x\" >>= c__z)), "
+        "select(alias_column<alias_a<Users>>(&Users::id), from<alias_a<Users>>(), where(exists(select(1, "
+        "from<cte_0>(), where(column<cte_0>(c__z) == alias_column<alias_a<Users>>(&Users::nick)))))));";
+    const auto caseApart = generateLastOfBatch(schema + "WITH c(z) AS (SELECT 'x') SELECT id FROM users AS u WHERE "
+                                                        "EXISTS (SELECT 1 FROM c AS U WHERE U.z = u.nick)");
+    REQUIRE(caseApart.code == enclosingNick);
+    REQUIRE(caseApart.warnings == withWarning);
+    const auto sameSpelling = generateLastOfBatch(schema + "WITH c(z) AS (SELECT 'x') SELECT id FROM users AS u "
+                                                           "WHERE EXISTS (SELECT 1 FROM c AS u WHERE u.z = u.nick)");
+    REQUIRE(sameSpelling.code == enclosingNick);
+    REQUIRE(sameSpelling.warnings == withWarning);
+    const auto namedByAs = generateLastOfBatch(schema + "WITH c AS (SELECT 'x' AS z) SELECT id FROM users AS u "
+                                                        "WHERE EXISTS (SELECT 1 FROM c AS U WHERE U.z = u.nick)");
+    REQUIRE(namedByAs.code == enclosingNick);
+    REQUIRE(namedByAs.warnings == withWarning);
+    const auto cteNamedAlike = generateLastOfBatch(schema + "WITH u(z) AS (SELECT 'x') SELECT id FROM users AS u "
+                                                            "WHERE EXISTS (SELECT 1 FROM u WHERE u.z = u.nick)");
+    REQUIRE(cteNamedAlike.code ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "constexpr auto u__z = colalias_a{};\n"
+            "auto rows = storage.with(cte<cte_0>(\"z\").as(select(\"x\" >>= u__z)), "
+            "select(alias_column<alias_a<Users>>(&Users::id), from<alias_a<Users>>(), where(exists(select(1, "
+            "from<cte_0>(), where(column<cte_0>(u__z) == alias_column<alias_a<Users>>(&Users::nick)))))));");
+    REQUIRE(cteNamedAlike.warnings == withWarning);
+}
+
 // SQLite reads a name of the row id qualified by two sources of the FROM from each of them that
 // has a row id: sqlite3 3.51.0 refuses `u.rowid` over `FROM users AS u, orders AS U` as ambiguous
 // and takes it as `users`'s where the other source is a WITHOUT ROWID table or a view (card 620).

@@ -2521,6 +2521,77 @@ TEST_CASE("codegen: an EXISTS under an operator carries its comment") {
     REQUIRE(generateFull("SELECT EXISTS (SELECT b FROM orders) = 1 FROM users;").comments.empty());
 }
 
+// sqlite_orm deduces the result type of COALESCE, IFNULL, NULLIF, IIF, MAX, MIN, LIKELY, UNLIKELY
+// and LIKELIHOOD from some of their arguments, and `exists_t` has no result type, so
+// `coalesce(exists(…), 2)` did not compile while codegen reported nothing (card 623). An EXISTS in
+// such a position is generated as `cast<bool>(exists(…))`. Values checked in "runtime: an EXISTS
+// argument of a function typed by its arguments reads back the value SQLite answers".
+TEST_CASE("codegen: an EXISTS argument a function is typed by is cast to a bool") {
+    REQUIRE(generate("SELECT coalesce(EXISTS (SELECT b FROM orders), 2) FROM users;") ==
+            "auto rows = storage.select(coalesce(cast<bool>(exists(select(&Orders::b))), 2), from<Users>());");
+    REQUIRE(generate("SELECT coalesce(a, EXISTS (SELECT b FROM orders), 2) FROM users;") ==
+            "auto rows = storage.select(coalesce(&Users::a, cast<bool>(exists(select(&Orders::b))), 2), "
+            "from<Users>());");
+    REQUIRE(generate("SELECT ifnull(EXISTS (SELECT b FROM orders), EXISTS (SELECT c FROM orders)) FROM users;") ==
+            "auto rows = storage.select(ifnull(cast<bool>(exists(select(&Orders::b))), "
+            "cast<bool>(exists(select(&Orders::c)))), from<Users>());");
+    REQUIRE(generate("SELECT nullif(a, EXISTS (SELECT b FROM orders)) FROM users;") ==
+            "auto rows = storage.select(nullif(&Users::a, cast<bool>(exists(select(&Orders::b)))), from<Users>());");
+    REQUIRE(generate("SELECT iif(a, 1, EXISTS (SELECT b FROM orders)) FROM users;") ==
+            "auto rows = storage.select(iif(&Users::a, 1, cast<bool>(exists(select(&Orders::b)))), from<Users>());");
+    REQUIRE(generate("SELECT max(EXISTS (SELECT b FROM orders), 2) FROM users;") ==
+            "auto rows = storage.select(max(cast<int64_t>(exists(select(&Orders::b))), 2), from<Users>());");
+    REQUIRE(generate("SELECT max(EXISTS (SELECT b FROM orders)) FROM users;") ==
+            "auto rows = storage.select(max(cast<bool>(exists(select(&Orders::b)))), from<Users>());");
+    REQUIRE(generate("SELECT unlikely(EXISTS (SELECT b FROM orders)) FROM users;") ==
+            "auto rows = storage.select(unlikely(cast<bool>(exists(select(&Orders::b)))), from<Users>());");
+    REQUIRE(generate("SELECT likelihood(EXISTS (SELECT b FROM orders), 0.5) FROM users;") ==
+            "auto rows = storage.select(likelihood(cast<bool>(exists(select(&Orders::b))), 0.5), from<Users>());");
+    REQUIRE(generate("SELECT a FROM users WHERE coalesce(EXISTS (SELECT b FROM orders), 0);") ==
+            "auto rows = storage.select(&Users::a, from<Users>(), "
+            "where(coalesce(cast<bool>(exists(select(&Orders::b))), 0)));");
+    // A call around a MAX over an EXISTS reads its type off the CAST.
+    REQUIRE(generate("SELECT coalesce(max(EXISTS (SELECT b FROM orders), a), 1) FROM users;") ==
+            "auto rows = storage.select(as_optional(coalesce<int64_t>(max(cast<int64_t>(exists(select(&Orders::b))), "
+            "&Users::a), 1)), from<Users>());");
+    REQUIRE(generate("SELECT coalesce(max(EXISTS (SELECT b FROM orders)), 2.5) FROM users;") ==
+            "auto rows = storage.select(as_optional(coalesce<double>(max(cast<bool>(exists(select(&Orders::b)))), "
+            "2.5)), from<Users>());");
+    // Parentheses generate their operand's code, so the operand is what carries the CAST.
+    REQUIRE(generate("SELECT coalesce((EXISTS (SELECT b FROM orders)), 2) FROM users;") ==
+            "auto rows = storage.select(coalesce(cast<bool>(exists(select(&Orders::b))), 2), from<Users>());");
+    // An argument the result type is not read from keeps the bare EXISTS: the condition of an IIF,
+    // the second argument of a scalar MIN, and the argument of a function declaring its own type.
+    REQUIRE(generate("SELECT iif(EXISTS (SELECT b FROM orders), 1, 2) FROM users;") ==
+            "auto rows = storage.select(iif(exists(select(&Orders::b)), 1, 2), from<Users>());");
+    REQUIRE(generate("SELECT min(a, EXISTS (SELECT b FROM orders)) FROM users;") ==
+            "auto rows = storage.select(min(&Users::a, exists(select(&Orders::b))), from<Users>());");
+    REQUIRE(generate("SELECT sum(EXISTS (SELECT b FROM orders)) FROM users;") ==
+            "auto rows = storage.select(sum(exists(select(&Orders::b))), from<Users>());");
+    REQUIRE(generate("SELECT typeof(EXISTS (SELECT b FROM orders)) FROM users;") ==
+            "auto rows = storage.select(typeof_(exists(select(&Orders::b))), from<Users>());");
+    // A NOT EXISTS is a `negated_condition_t`, which is typed `bool` already.
+    REQUIRE(generate("SELECT coalesce(NOT EXISTS (SELECT b FROM orders), 2) FROM users;") ==
+            "auto rows = storage.select(coalesce(not (exists(select(&Orders::b))), 2), from<Users>());");
+}
+
+TEST_CASE("codegen: an EXISTS argument a function is typed by carries its comment") {
+    const std::string comment =
+        "An EXISTS argument of a function sqlite_orm types by its arguments is generated as "
+        "`cast<bool>(exists(…))`, or `cast<int64_t>(exists(…))` as the first argument of a scalar "
+        "MAX or MIN, which is typed by it alone: `exists_t` has no result type, so "
+        "`coalesce(exists(…), 2)` does not compile. SQLite answers EXISTS with the INTEGER 0 or 1, "
+        "and the CAST to INTEGER sqlite_orm writes for either type keeps both, typeof included.";
+    REQUIRE(generateFull("SELECT coalesce(EXISTS (SELECT b FROM orders), 2) FROM users;").comments ==
+            std::vector<CodegenComment>{CodegenComment{comment, SourceLocation{1, 17}, 29}});
+    // With both arguments cast the comment is one, standing at the first.
+    REQUIRE(generateFull("SELECT ifnull(EXISTS (SELECT b FROM orders), EXISTS (SELECT c FROM orders)) FROM users;")
+                .comments == std::vector<CodegenComment>{CodegenComment{comment, SourceLocation{1, 15}, 29}});
+    REQUIRE(generateFull("SELECT coalesce((EXISTS (SELECT b FROM orders)), 2) FROM users;").comments ==
+            std::vector<CodegenComment>{CodegenComment{comment, SourceLocation{1, 17}, 31}});
+    REQUIRE(generateFull("SELECT iif(EXISTS (SELECT b FROM orders), 1, 2) FROM users;").comments.empty());
+}
+
 // The CAST is what a result column is read back with, so an expression nobody reads back — a
 // WHERE, an ORDER BY, a GROUP BY — keeps the code the expression generator gives it.
 TEST_CASE("codegen: the int64 cast is confined to the result columns of a select") {

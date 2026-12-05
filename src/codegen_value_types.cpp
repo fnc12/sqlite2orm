@@ -722,6 +722,14 @@ namespace sqlite2orm {
                 const AstNode* first = functionCall.arguments.empty() ? nullptr : functionCall.arguments.front().get();
                 std::optional<ArgumentCppType> firstType =
                     first ? generatedArgumentCppType(*first, resolveColumn) : std::nullopt;
+                if (first && generatesExists(*first)) {
+                    // Typed by the CAST the EXISTS is generated with (`existsArgumentCastType`).
+                    firstType = ArgumentCppType{
+                        ArgumentTypeKind::arithmetic,
+                        {},
+                        std::string(existsArgumentCastType(functionLower, functionCall.arguments.size(), 0)),
+                        {}};
+                }
                 if (!firstType) {
                     type.kind = ArgumentTypeKind::text;
                     type.description = "a `" + functionLower + "` call typed `std::unique_ptr` of its argument";
@@ -1127,6 +1135,25 @@ namespace sqlite2orm {
         }
 
     }  // namespace
+
+    std::string_view
+    existsArgumentCastType(std::string_view lowerFunctionName, size_t argumentCount, size_t argumentIndex) {
+        // MAX and MIN, the aggregate and the scalar alike, are declared
+        // `std::unique_ptr<argument<0>>`, and LIKELY, UNLIKELY and LIKELIHOOD `argument<0>`.
+        const bool maxOrMin = lowerFunctionName == "max" || lowerFunctionName == "min";
+        if (argumentIndex == 0 && maxOrMin && argumentCount >= 2) {
+            return "int64_t";
+        }
+        if (argumentIndex == 0 && (maxOrMin || lowerFunctionName == "likely" || lowerFunctionName == "unlikely" ||
+                                   lowerFunctionName == "likelihood")) {
+            return "bool";
+        }
+        const std::vector<size_t> indexes = commonArgumentTypeIndexes(lowerFunctionName, argumentCount);
+        if (std::find(indexes.begin(), indexes.end(), argumentIndex) != indexes.end()) {
+            return "bool";
+        }
+        return {};
+    }
 
     std::string functionCallSpelledResultType(const FunctionCallNode& functionCall,
                                               const ReferencedColumnResolver& resolveColumn) {

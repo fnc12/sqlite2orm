@@ -60,6 +60,7 @@ namespace sqlite2orm {
             // its field second, while sqlite_orm's `match(field, pattern)` is the operator. The
             // two arguments of a function-spelled MATCH are generated the other way around.
             const bool swapsMatchArguments = matchFunction && funcCall->arguments.size() == 2;
+            const AstNode* castExistsArgument = nullptr;
             for (size_t emittedIndex = 0; emittedIndex < funcCall->arguments.size(); ++emittedIndex) {
                 const size_t argIndex = swapsMatchArguments ? 1 - emittedIndex : emittedIndex;
                 const AstNode& argNode = *funcCall->arguments.at(argIndex);
@@ -79,7 +80,22 @@ namespace sqlite2orm {
                                     std::make_move_iterator(argResult.warnings.end()));
                 if (emittedIndex > 0)
                     argList += ", ";
-                argList += SpannedCode::takenFrom(argResult);
+                // `exists_t` has no result type, so a call sqlite_orm types by this argument —
+                // `coalesce(exists(…), 2)`, `max(exists(…))` — has none either and does not compile.
+                // A CAST, like the one the operators get (`kCommentExistsOperandCast`), gives it one
+                // and leaves the INTEGER 0 or 1 SQLite answers alone.
+                const std::string_view existsCastType =
+                    customFunction || !generatesExists(argNode)
+                        ? std::string_view{}
+                        : existsArgumentCastType(funcName, funcCall->arguments.size(), argIndex);
+                if (!existsCastType.empty()) {
+                    argList += "cast<" + std::string(existsCastType) + ">(" + SpannedCode::takenFrom(argResult) + ")";
+                    if (!castExistsArgument) {
+                        castExistsArgument = &argNode;
+                    }
+                } else {
+                    argList += SpannedCode::takenFrom(argResult);
+                }
                 if (customFunction) {
                     customUse.argTypes.push_back(this->context.customFunctionArgType(argNode));
                     if (auto* col = dynamic_cast<const ColumnRefNode*>(&generatedOperandNode(argNode))) {
@@ -93,6 +109,9 @@ namespace sqlite2orm {
                 if (auto* col = dynamic_cast<const ColumnRefNode*>(&generatedOperandNode(*funcCall->arguments.at(0)))) {
                     this->context.registerPrefixColumn(toCppIdentifier(col->columnName), "std::string");
                 }
+            }
+            if (castExistsArgument) {
+                this->context.recordComment(sourceSpanComment(kCommentExistsArgumentCast, *castExistsArgument));
             }
             if (customFunction) {
                 this->context.registerCustomFunction(std::move(customUse));

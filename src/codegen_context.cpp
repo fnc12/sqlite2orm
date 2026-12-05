@@ -269,8 +269,7 @@ namespace sqlite2orm {
         // names it a member of, so what is asked here is which struct that form names — and not
         // which table of the batch happens to declare a column of that name.
         if (auto* qualifiedRef = dynamic_cast<const QualifiedColumnRefNode*>(&valueNode)) {
-            const std::string tableKeyNorm = normalizeSqlIdentifier(qualifiedRef->tableName);
-            if (this->activeCteTypedefByTableKey.find(tableKeyNorm) != this->activeCteTypedefByTableKey.end()) {
+            if (this->qualifierCteTableKey(*qualifiedRef)) {
                 // The form names the CTE — `column<cte_0>(…)` — and sqlite_orm types it out of
                 // the SELECT the CTE was built from, which the schema of the batch does not say.
                 return nullptr;
@@ -425,6 +424,49 @@ namespace sqlite2orm {
             return nullptr;
         }
         return alias;
+    }
+
+    std::optional<std::string>
+    CodeGeneratorContext::qualifierCteTableKey(const QualifiedColumnRefNode& reference) const {
+        const std::string qualifier = normalizeSqlIdentifier(reference.tableName);
+        // The source of a FROM the qualifier names: its alias where it has one, else its own name.
+        auto namedSource = [&](const std::optional<std::vector<std::string>>& sourceTables,
+                               const std::optional<std::vector<ColumnSource>>& columnSources) -> const ColumnSource* {
+            if (!sourceTables || !columnSources || sourceTables->size() != columnSources->size()) {
+                return nullptr;
+            }
+            for (size_t sourceIndex = 0; sourceIndex < columnSources->size(); ++sourceIndex) {
+                const ColumnSource& source = (*columnSources)[sourceIndex];
+                const std::string writtenName = source.sqlAlias      ? *source.sqlAlias
+                                                : source.cteTableKey ? *source.cteTableKey
+                                                                     : (*sourceTables)[sourceIndex];
+                if (!writtenName.empty() && normalizeSqlIdentifier(writtenName) == qualifier) {
+                    return &source;
+                }
+            }
+            return nullptr;
+        };
+        const auto cteOfName = [&]() -> std::optional<std::string> {
+            if (this->activeCteTypedefByTableKey.find(qualifier) != this->activeCteTypedefByTableKey.end()) {
+                return qualifier;
+            }
+            return std::nullopt;
+        };
+        if (const ColumnSource* source = namedSource(this->selectSourceTables, this->selectColumnSources)) {
+            return source->cteTableKey;
+        }
+        // Another name of the FROM at hand — a table name reaching its aliased source — keeps
+        // the query from looking further out.
+        if (this->fromTableAliasToStructName.find(reference.tableName) != this->fromTableAliasToStructName.end()) {
+            return cteOfName();
+        }
+        for (auto scope = this->enclosingColumnNameScopes.rbegin(); scope != this->enclosingColumnNameScopes.rend();
+             ++scope) {
+            if (const ColumnSource* source = namedSource(scope->sourceTables, scope->columnSources)) {
+                return source->cteTableKey;
+            }
+        }
+        return cteOfName();
     }
 
     bool CodeGeneratorContext::registerFromSourceAlias(const FromTableClause& source,

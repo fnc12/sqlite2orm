@@ -195,68 +195,19 @@ namespace sqlite2orm {
                 " is not represented in sqlite_orm mapping; generated column reference uses table `" +
                 std::string(qualifiedRef->tableName) + "` only");
         }
-        std::string tableKeyNorm = normalizeSqlIdentifier(qualifiedRef->tableName);
-        auto cteIt = this->context.activeCteTypedefByTableKey.find(tableKeyNorm);
-        if (cteIt != this->context.activeCteTypedefByTableKey.end()) {
-            // Every form below this point names that CTE, whichever of them the column takes.
-            this->context.recordEmittedTableType(cteIt->second);
-            const std::string colKey = normalizeSqlIdentifier(qualifiedRef->columnName);
-            const std::string pipe = tableKeyNorm + "|" + colKey;
-            if (this->context.withCteCpp20Monikers()) {
-                auto monIt = this->context.withCteCpp20MonikerVarByCteKey.find(tableKeyNorm);
-                auto colIt = this->context.withCteCpp20ColVarByPipeKey.find(pipe);
-                if (monIt != this->context.withCteCpp20MonikerVarByCteKey.end() &&
-                    colIt != this->context.withCteCpp20ColVarByPipeKey.end()) {
-                    return CodeGenResult{monIt->second + "->*" + colIt->second, {}, std::move(qualWarnings), {}, {}};
-                }
-                if (monIt != this->context.withCteCpp20MonikerVarByCteKey.end()) {
-                    if (!this->context.isExplicitCteColumn(tableKeyNorm, qualifiedRef->columnName)) {
-                        const std::string member =
-                            this->context.cteColumnMemberPointer(tableKeyNorm, qualifiedRef->columnName);
-                        if (!member.empty()) {
-                            return CodeGenResult{monIt->second + "->*" + member, {}, std::move(qualWarnings), {}, {}};
-                        }
-                    }
-                }
-            }
-            if (this->context.withCteLegacyColalias()) {
-                auto colIt = this->context.withCteLegacyColVarByPipeKey.find(pipe);
-                if (colIt != this->context.withCteLegacyColVarByPipeKey.end()) {
-                    return CodeGenResult{"column<" + cteIt->second + ">(" + colIt->second + ")",
-                                         {},
-                                         std::move(qualWarnings),
-                                         {},
-                                         {}};
-                }
-            }
-            {
-                auto indexedIt = this->context.withCteIndexedColVarByPipeKey.find(pipe);
-                if (indexedIt != this->context.withCteIndexedColVarByPipeKey.end()) {
-                    return CodeGenResult{"column<" + cteIt->second + ">(" + indexedIt->second + ")",
-                                         {},
-                                         std::move(qualWarnings),
-                                         {},
-                                         {}};
-                }
-            }
-            if (this->context.isExplicitCteColumn(tableKeyNorm, qualifiedRef->columnName)) {
-                std::string colLit = identifierToCppStringLiteral(qualifiedRef->columnName);
-                return CodeGenResult{"column<" + cteIt->second + ">(" + colLit + ")",
-                                     {},
-                                     std::move(qualWarnings),
-                                     {},
-                                     {}};
-            }
-            const std::string member = this->context.cteColumnMemberPointer(tableKeyNorm, qualifiedRef->columnName);
-            if (!member.empty()) {
-                return CodeGenResult{"column<" + cteIt->second + ">(" + member + ")",
-                                     {},
-                                     std::move(qualWarnings),
-                                     {},
-                                     {}};
-            }
-            std::string colLit = identifierToCppStringLiteral(qualifiedRef->columnName);
-            return CodeGenResult{"column<" + cteIt->second + ">(" + colLit + ")", {}, std::move(qualWarnings), {}, {}};
+        // The qualifier names a CTE — itself, or the alias a FROM reads it under: `x.nm` of
+        // `FROM c AS x` is `c`'s column. sqlite_orm takes no alias for a CTE, so the column is
+        // written the way it is with no qualifier, and the struct behind the CTE's typedef has
+        // no member of it to name.
+        if (const std::optional<std::string> cteTableKey = this->context.qualifierCteTableKey(*qualifiedRef)) {
+            CodeGenResult cteColumn =
+                this->generateCteColumnRef(qualifiedRef->columnName,
+                                           this->context.activeCteTypedefByTableKey.at(*cteTableKey),
+                                           cteTableKey);
+            cteColumn.warnings.insert(cteColumn.warnings.begin(),
+                                      std::make_move_iterator(qualWarnings.begin()),
+                                      std::make_move_iterator(qualWarnings.end()));
+            return cteColumn;
         }
         std::string tableKey = std::string(qualifiedRef->tableName);
         // Two sources of the FROM may take one name in different spellings — SQLite takes such a

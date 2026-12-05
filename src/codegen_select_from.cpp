@@ -519,21 +519,25 @@ namespace sqlite2orm {
                 std::string cteKey = normalizeSqlIdentifier(fromTable.tableName);
                 if (const auto cteIterator = context.activeCteTypedefByTableKey.find(cteKey);
                     cteIterator != context.activeCteTypedefByTableKey.end()) {
-                    columnSources.push_back(ColumnSource{cteIterator->second, std::nullopt, std::move(cteKey)});
+                    columnSources.push_back(
+                        ColumnSource{cteIterator->second, std::nullopt, std::move(cteKey), fromTable.alias});
                     continue;
                 }
             }
             if (opaque) {
-                columnSources.emplace_back();
+                columnSources.push_back(ColumnSource{{}, std::nullopt, std::nullopt, fromTable.alias});
                 continue;
             }
             if (fromTable.alias) {
                 if (const TableAliasInfo* alias = context.fromSourceAlias(fromTable)) {
-                    columnSources.push_back(ColumnSource{alias->baseStructName, *alias});
+                    columnSources.push_back(ColumnSource{alias->baseStructName, *alias, std::nullopt, fromTable.alias});
                     continue;
                 }
             }
-            columnSources.push_back(ColumnSource{context.structNameForTable(fromTable.tableName), std::nullopt});
+            columnSources.push_back(ColumnSource{context.structNameForTable(fromTable.tableName),
+                                                 std::nullopt,
+                                                 std::nullopt,
+                                                 fromTable.alias});
         }
         return columnSources;
     }

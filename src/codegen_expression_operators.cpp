@@ -71,12 +71,8 @@ namespace sqlite2orm {
             if (auto* qr = dynamic_cast<const QualifiedColumnRefNode*>(node)) {
                 if (this->context.qualifierAlias(*qr))
                     return true;
-                if (this->context.withCteCpp20Monikers()) {
-                    auto key = normalizeSqlIdentifier(qr->tableName);
-                    if (this->context.activeCteTypedefByTableKey.find(key) !=
-                        this->context.activeCteTypedefByTableKey.end())
-                        return true;
-                }
+                if (this->context.withCteCpp20Monikers() && this->context.qualifierCteTableKey(*qr))
+                    return true;
             }
             if (dynamic_cast<const ColumnRefNode*>(node)) {
                 if (this->context.withCteCpp20Monikers() && this->context.implicitSingleSourceCteTypedef)
@@ -521,12 +517,8 @@ namespace sqlite2orm {
             if (this->context.qualifierAlias(*opQCol)) {
                 operandNoWrap = true;
             }
-            if (this->context.withCteCpp20Monikers()) {
-                auto key = normalizeSqlIdentifier(opQCol->tableName);
-                if (this->context.activeCteTypedefByTableKey.find(key) !=
-                    this->context.activeCteTypedefByTableKey.end()) {
-                    operandNoWrap = true;
-                }
+            if (this->context.withCteCpp20Monikers() && this->context.qualifierCteTableKey(*opQCol)) {
+                operandNoWrap = true;
             }
         }
         // sqlite_orm classifies `negated_condition_t` — what a NOT and the `!predicate` spelling

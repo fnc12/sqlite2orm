@@ -195,68 +195,31 @@ namespace sqlite2orm {
                 " is not represented in sqlite_orm mapping; generated column reference uses table `" +
                 std::string(qualifiedRef->tableName) + "` only");
         }
-        std::string tableKeyNorm = normalizeSqlIdentifier(qualifiedRef->tableName);
-        auto cteIt = this->context.activeCteTypedefByTableKey.find(tableKeyNorm);
-        if (cteIt != this->context.activeCteTypedefByTableKey.end()) {
-            // Every form below this point names that CTE, whichever of them the column takes.
-            this->context.recordEmittedTableType(cteIt->second);
-            const std::string colKey = normalizeSqlIdentifier(qualifiedRef->columnName);
-            const std::string pipe = tableKeyNorm + "|" + colKey;
-            if (this->context.withCteCpp20Monikers()) {
-                auto monIt = this->context.withCteCpp20MonikerVarByCteKey.find(tableKeyNorm);
-                auto colIt = this->context.withCteCpp20ColVarByPipeKey.find(pipe);
-                if (monIt != this->context.withCteCpp20MonikerVarByCteKey.end() &&
-                    colIt != this->context.withCteCpp20ColVarByPipeKey.end()) {
-                    return CodeGenResult{monIt->second + "->*" + colIt->second, {}, std::move(qualWarnings), {}, {}};
-                }
-                if (monIt != this->context.withCteCpp20MonikerVarByCteKey.end()) {
-                    if (!this->context.isExplicitCteColumn(tableKeyNorm, qualifiedRef->columnName)) {
-                        const std::string member =
-                            this->context.cteColumnMemberPointer(tableKeyNorm, qualifiedRef->columnName);
-                        if (!member.empty()) {
-                            return CodeGenResult{monIt->second + "->*" + member, {}, std::move(qualWarnings), {}, {}};
-                        }
-                    }
-                }
+        // The qualifier names a CTE — itself, or the alias a FROM reads it under: `x.nm` of
+        // `FROM c AS x` is `c`'s column. Generated code writes no alias for a CTE source (sqlite_orm
+        // has `alias_column<alias_a<cte_0>>`, the FROM does not write it yet), so the column is
+        // written the way it is with no qualifier — the struct behind the CTE's typedef has no
+        // member of it to name. A FROM reading one CTE under two names is warned of where the FROM is
+        // generated (`cteReadUnderSeveralNamesWarnings`); a subquery reading the CTE of an
+        // enclosing query it names a column of, here.
+        if (const std::optional<std::string> cteTableKey = this->context.qualifierCteTableKey(*qualifiedRef)) {
+            if (this->context.qualifierCteIsReadByNearerFrom(*qualifiedRef)) {
+                qualWarnings.push_back(sourceSpanWarning(
+                    std::string(qualifiedRef->tableName) + "." + std::string(qualifiedRef->columnName) +
+                        " is a column of CTE `" + *cteTableKey +
+                        "` of an enclosing query, and the subquery's FROM reads that CTE as well; generated code "
+                        "writes no alias for a CTE source, so sqlite_orm reads them as one and the query answers "
+                        "other rows than SQLite's",
+                    *qualifiedRef));
             }
-            if (this->context.withCteLegacyColalias()) {
-                auto colIt = this->context.withCteLegacyColVarByPipeKey.find(pipe);
-                if (colIt != this->context.withCteLegacyColVarByPipeKey.end()) {
-                    return CodeGenResult{"column<" + cteIt->second + ">(" + colIt->second + ")",
-                                         {},
-                                         std::move(qualWarnings),
-                                         {},
-                                         {}};
-                }
-            }
-            {
-                auto indexedIt = this->context.withCteIndexedColVarByPipeKey.find(pipe);
-                if (indexedIt != this->context.withCteIndexedColVarByPipeKey.end()) {
-                    return CodeGenResult{"column<" + cteIt->second + ">(" + indexedIt->second + ")",
-                                         {},
-                                         std::move(qualWarnings),
-                                         {},
-                                         {}};
-                }
-            }
-            if (this->context.isExplicitCteColumn(tableKeyNorm, qualifiedRef->columnName)) {
-                std::string colLit = identifierToCppStringLiteral(qualifiedRef->columnName);
-                return CodeGenResult{"column<" + cteIt->second + ">(" + colLit + ")",
-                                     {},
-                                     std::move(qualWarnings),
-                                     {},
-                                     {}};
-            }
-            const std::string member = this->context.cteColumnMemberPointer(tableKeyNorm, qualifiedRef->columnName);
-            if (!member.empty()) {
-                return CodeGenResult{"column<" + cteIt->second + ">(" + member + ")",
-                                     {},
-                                     std::move(qualWarnings),
-                                     {},
-                                     {}};
-            }
-            std::string colLit = identifierToCppStringLiteral(qualifiedRef->columnName);
-            return CodeGenResult{"column<" + cteIt->second + ">(" + colLit + ")", {}, std::move(qualWarnings), {}, {}};
+            CodeGenResult cteColumn =
+                this->generateCteColumnRef(qualifiedRef->columnName,
+                                           this->context.activeCteTypedefByTableKey.at(*cteTableKey),
+                                           cteTableKey);
+            cteColumn.warnings.insert(cteColumn.warnings.begin(),
+                                      std::make_move_iterator(qualWarnings.begin()),
+                                      std::make_move_iterator(qualWarnings.end()));
+            return cteColumn;
         }
         std::string tableKey = std::string(qualifiedRef->tableName);
         // Two sources of the FROM may take one name in different spellings — SQLite takes such a

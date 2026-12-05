@@ -1204,6 +1204,138 @@ TEST_CASE("codegen: WITH declares the column list of a CTE that names an express
                        "select(column<cte_0>(&Users::id), where(column<cte_0>(&Users::id) > 1)));");
 }
 
+// A column qualified with the alias a FROM reads a CTE under is that CTE's column, written as it is
+// with no qualifier, since generated code writes no alias for a CTE source. Before, `x.nm` of `FROM c AS x` came out
+// `&cte_0::nm`, a member the CTE typedef does not have, and did not compile (card 615). A FROM alias
+// shadows a CTE of the same name, as SQLite resolves it.
+TEST_CASE("codegen: WITH resolves a column qualified with the alias of a CTE source to that CTE") {
+    const std::string prologue = "using namespace sqlite_orm::literals;\n"
+                                 "using cte_0 = decltype(1_ctealias);\n";
+    REQUIRE(generate("WITH c AS (SELECT upper(name) AS nm FROM users) SELECT x.nm FROM c AS x;") ==
+            prologue + "constexpr auto c__nm = colalias_a{};\n"
+                       "auto rows = storage.with(cte<cte_0>(\"nm\").as(select(upper(&Users::name) >>= c__nm)), "
+                       "select(column<cte_0>(c__nm)));");
+    REQUIRE(generate("WITH c AS (SELECT upper(name) AS nm FROM users) SELECT x.nm FROM c x JOIN users u ON u.name = "
+                     "x.nm;") ==
+            prologue + "constexpr auto c__nm = colalias_a{};\n"
+                       "auto rows = storage.with(cte<cte_0>(\"nm\").as(select(upper(&Users::name) >>= c__nm)), "
+                       "select(column<cte_0>(c__nm), join<alias_a<Users>>(on(alias_column<alias_a<Users>>(&Users::"
+                       "name) == column<cte_0>(c__nm)))));");
+    // A subquery reaches the alias of the query around it.
+    REQUIRE(generate("WITH c AS (SELECT id FROM users) SELECT x.id FROM c AS x WHERE EXISTS (SELECT 1 FROM users "
+                     "WHERE users.id = x.id);") ==
+            prologue +
+                "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), select(column<cte_0>(&Users::id), "
+                "from<cte_0>(), where(exists(select(1, from<Users>(), where(c(&Users::id) == "
+                "column<cte_0>(&Users::id)))))));");
+    REQUIRE(generate("WITH x AS (SELECT name FROM users) SELECT x.name FROM users AS x;") ==
+            prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::name)), "
+                       "select(alias_column<alias_a<Users>>(&Users::name)));");
+}
+
+// A FROM that reads one CTE under several names has them all come out as the one plain CTE, since
+// generated code writes no alias for a CTE source: `x.id = y.id + 1` compares a row with itself and
+// the query answers no rows where SQLite answers some. That is reported, once for each such CTE, in
+// the outer query, a JOIN and a subquery alike, and at a column of the CTE of an enclosing query a
+// correlated subquery reads as well (card 615; the aliases themselves are card 627).
+TEST_CASE("codegen: WITH reports a FROM that reads one CTE under several names") {
+    const std::string prologue = "using namespace sqlite_orm::literals;\n"
+                                 "using cte_0 = decltype(1_ctealias);\n";
+    const CodegenWarning withWarning{"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and "
+                                     "`using namespace sqlite_orm::literals` scope for `_ctealias`"};
+    const std::string twoNames = "the FROM reads CTE `c` as `x` and `y`; generated code writes no alias for a CTE "
+                                 "source, so sqlite_orm reads them as one and the query answers other rows than "
+                                 "SQLite's";
+    {
+        const auto result =
+            generateFull("WITH c AS (SELECT id FROM users) SELECT x.id FROM c AS x, c AS y WHERE x.id = y.id + 1;");
+        REQUIRE(result.code == prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
+                                          "select(column<cte_0>(&Users::id), where(column<cte_0>(&Users::id) == "
+                                          "column<cte_0>(&Users::id) + 1)));");
+        REQUIRE(result.warnings == std::vector<CodegenWarning>{{twoNames}, withWarning});
+    }
+    {
+        const auto result = generateFull(
+            "WITH c AS (SELECT upper(name) AS nm FROM users) SELECT x.nm FROM c AS x JOIN c AS y ON x.nm < y.nm;");
+        REQUIRE(result.code == prologue + "constexpr auto c__nm = colalias_a{};\n"
+                                          "auto rows = storage.with(cte<cte_0>(\"nm\").as(select(upper(&Users::name) "
+                                          ">>= c__nm)), select(column<cte_0>(c__nm), join<cte_0>(on(column<cte_0>("
+                                          "c__nm) < column<cte_0>(c__nm)))));");
+        REQUIRE(result.warnings == std::vector<CodegenWarning>{{twoNames}, withWarning});
+    }
+    {
+        const auto result = generateFull("WITH c AS (SELECT id FROM users) SELECT count(*) FROM c, c AS y, c AS z;");
+        REQUIRE(result.code == prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
+                                          "select(count<cte_0>()));");
+        REQUIRE(result.warnings ==
+                std::vector<CodegenWarning>{{"the FROM reads CTE `c` as `c`, `y` and `z`; generated code writes no "
+                                             "alias for a CTE source, so sqlite_orm reads them as one and the query "
+                                             "answers other rows than SQLite's"},
+                                            withWarning});
+    }
+    {
+        const auto result = generateFull("WITH c AS (SELECT id FROM users) SELECT id FROM users WHERE id IN (SELECT "
+                                         "x.id FROM c x, c y WHERE x.id < y.id);");
+        REQUIRE(result.code == prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
+                                          "select(&Users::id, from<Users>(), where(in(&Users::id, "
+                                          "select(column<cte_0>(&Users::id), where(column<cte_0>(&Users::id) < "
+                                          "column<cte_0>(&Users::id)))))));");
+        REQUIRE(result.warnings == std::vector<CodegenWarning>{{twoNames}, withWarning});
+    }
+    // A correlated subquery reading the CTE of the enclosing query is such a FROM too: the column
+    // of the enclosing query is written as one of the subquery's CTE, which SQL shadows.
+    const auto enclosingCte = [](const std::string& column) {
+        return column + " is a column of CTE `c` of an enclosing query, and the subquery's FROM reads that CTE as "
+                        "well; generated code writes no alias for a CTE source, so sqlite_orm reads them as one and "
+                        "the query answers other rows than SQLite's";
+    };
+    {
+        const auto result = generateFull("WITH c AS (SELECT id FROM users) SELECT x.id FROM c AS x WHERE EXISTS "
+                                         "(SELECT 1 FROM c AS y WHERE y.id > x.id);");
+        REQUIRE(result.code == prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
+                                          "select(column<cte_0>(&Users::id), where(exists(select(1, "
+                                          "where(column<cte_0>(&Users::id) > column<cte_0>(&Users::id)))))));");
+        REQUIRE(result.warnings ==
+                std::vector<CodegenWarning>{{enclosingCte("x.id"), SourceLocation{1, 106}, 4}, withWarning});
+    }
+    {
+        const auto result = generateFull("WITH c AS (SELECT id FROM users) SELECT c.id FROM c WHERE EXISTS "
+                                         "(SELECT 1 FROM c AS y WHERE y.id > c.id);");
+        REQUIRE(result.code == prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
+                                          "select(column<cte_0>(&Users::id), where(exists(select(1, "
+                                          "where(column<cte_0>(&Users::id) > column<cte_0>(&Users::id)))))));");
+        REQUIRE(result.warnings ==
+                std::vector<CodegenWarning>{{enclosingCte("c.id"), SourceLocation{1, 101}, 4}, withWarning});
+    }
+    // The subquery reading the CTE may stand deeper, under one that does not read it.
+    {
+        const auto result =
+            generateFull("WITH c AS (SELECT id FROM users) SELECT x.id FROM c AS x WHERE EXISTS (SELECT 1 FROM users "
+                         "WHERE EXISTS (SELECT 1 FROM c AS z WHERE z.id > x.id));");
+        REQUIRE(result.code == prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
+                                          "select(column<cte_0>(&Users::id), from<cte_0>(), where(exists(select(1, "
+                                          "from<Users>(), where(exists(select(1, where(column<cte_0>(&Users::id) > "
+                                          "column<cte_0>(&Users::id))))))))));");
+        REQUIRE(result.warnings ==
+                std::vector<CodegenWarning>{{enclosingCte("x.id"), SourceLocation{1, 140}, 4}, withWarning});
+    }
+    // An uncorrelated subquery reads its own rows only.
+    {
+        const auto result = generateFull(
+            "WITH c AS (SELECT id FROM users) SELECT x.id FROM c AS x WHERE x.id IN (SELECT y.id FROM c AS y);");
+        REQUIRE(result.code == prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
+                                          "select(column<cte_0>(&Users::id), where(in(column<cte_0>(&Users::id), "
+                                          "select(column<cte_0>(&Users::id))))));");
+        REQUIRE(result.warnings == std::vector<CodegenWarning>{withWarning});
+    }
+    // One CTE under one name each, and two CTEs, are no such FROM.
+    REQUIRE(generateFull("WITH c AS (SELECT upper(name) AS nm FROM users) SELECT x.nm FROM c AS x;").warnings ==
+            std::vector<CodegenWarning>{withWarning});
+    REQUIRE(
+        generateFull("WITH c AS (SELECT id FROM users), d AS (SELECT id FROM users) SELECT c.id FROM c, d;").warnings ==
+        std::vector<CodegenWarning>{withWarning});
+}
+
 // The `>>=` name of a column list belongs to the result column of the driving SELECT, not to a
 // subquery inside it, which came first and took it as `abs(select(&Users::id >>= c__y))`.
 TEST_CASE("codegen: WITH names the result column of a CTE, not a subquery inside it") {

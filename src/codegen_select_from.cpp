@@ -506,6 +506,50 @@ namespace sqlite2orm {
     }
 
     /**
+     *  The warnings of a FROM that reads one CTE more than once, one for each such CTE, read off
+     *  the `columnSources` of the FROM. Generated code writes no alias for a CTE source, so
+     *  sqlite_orm reads every such source as the one plain CTE: `FROM c AS x, c AS y` comes out
+     *  as a single `"cte_0"` — or as two of them nothing tells apart — and `x.id = y.id + 1`
+     *  compares a row with itself. The FROM names its sources with no node of their own, so the
+     *  warning goes out with no anchor.
+     */
+    std::vector<CodegenWarning> cteReadUnderSeveralNamesWarnings(const SelectNode& selectNode,
+                                                                 const std::vector<ColumnSource>& columnSources) {
+        std::vector<CodegenWarning> warnings;
+        if (columnSources.size() != selectNode.fromClause.size()) {
+            return warnings;
+        }
+        std::vector<std::string> reported;
+        for (size_t sourceIndex = 0; sourceIndex < columnSources.size(); ++sourceIndex) {
+            const std::optional<std::string>& cteTableKey = columnSources[sourceIndex].cteTableKey;
+            if (!cteTableKey || std::find(reported.begin(), reported.end(), *cteTableKey) != reported.end()) {
+                continue;
+            }
+            std::vector<std::string> names;
+            for (size_t otherIndex = sourceIndex; otherIndex < columnSources.size(); ++otherIndex) {
+                if (columnSources[otherIndex].cteTableKey == cteTableKey) {
+                    const FromTableClause& table = selectNode.fromClause[otherIndex].table;
+                    names.push_back("`" + (table.alias ? *table.alias : table.tableName) + "`");
+                }
+            }
+            if (names.size() < 2u) {
+                continue;
+            }
+            reported.push_back(*cteTableKey);
+            std::string listed;
+            for (size_t nameIndex = 0; nameIndex < names.size(); ++nameIndex) {
+                listed += nameIndex == 0u ? "" : nameIndex + 1u == names.size() ? " and " : ", ";
+                listed += names[nameIndex];
+            }
+            warnings.push_back(CodegenWarning{
+                "the FROM reads CTE `" + selectNode.fromClause[sourceIndex].table.tableName + "` as " + listed +
+                "; generated code writes no alias for a CTE source, so sqlite_orm reads them as one and "
+                "the query answers other rows than SQLite's"});
+        }
+        return warnings;
+    }
+
+    /**
      *  The sources of `selectNode`'s FROM as `ColumnSource`s, one for each of `fromSourceTables`.
      *  Read once the aliases of the select are registered, since an aliased source is its alias.
      *  A CTE is the source of the columns it carries, however the CTE's name stands there.
@@ -519,21 +563,25 @@ namespace sqlite2orm {
                 std::string cteKey = normalizeSqlIdentifier(fromTable.tableName);
                 if (const auto cteIterator = context.activeCteTypedefByTableKey.find(cteKey);
                     cteIterator != context.activeCteTypedefByTableKey.end()) {
-                    columnSources.push_back(ColumnSource{cteIterator->second, std::nullopt, std::move(cteKey)});
+                    columnSources.push_back(
+                        ColumnSource{cteIterator->second, std::nullopt, std::move(cteKey), fromTable.alias});
                     continue;
                 }
             }
             if (opaque) {
-                columnSources.emplace_back();
+                columnSources.push_back(ColumnSource{{}, std::nullopt, std::nullopt, fromTable.alias});
                 continue;
             }
             if (fromTable.alias) {
                 if (const TableAliasInfo* alias = context.fromSourceAlias(fromTable)) {
-                    columnSources.push_back(ColumnSource{alias->baseStructName, *alias});
+                    columnSources.push_back(ColumnSource{alias->baseStructName, *alias, std::nullopt, fromTable.alias});
                     continue;
                 }
             }
-            columnSources.push_back(ColumnSource{context.structNameForTable(fromTable.tableName), std::nullopt});
+            columnSources.push_back(ColumnSource{context.structNameForTable(fromTable.tableName),
+                                                 std::nullopt,
+                                                 std::nullopt,
+                                                 fromTable.alias});
         }
         return columnSources;
     }

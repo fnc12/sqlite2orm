@@ -320,9 +320,7 @@ namespace sqlite2orm {
 
     bool ExpressionCodeGenerator::nodeGeneratesColumnPointer(const AstNode* node) const {
         if (auto* qualifiedColumnRefNode = dynamic_cast<const QualifiedColumnRefNode*>(node)) {
-            std::string tableKey = normalizeSqlIdentifier(qualifiedColumnRefNode->tableName);
-            if (this->context.activeCteTypedefByTableKey.find(tableKey) !=
-                this->context.activeCteTypedefByTableKey.end())
+            if (this->context.qualifierCteTableKey(*qualifiedColumnRefNode))
                 return true;
             if (this->context.qualifierAlias(*qualifiedColumnRefNode))
                 return true;

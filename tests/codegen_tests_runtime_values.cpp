@@ -372,6 +372,13 @@ namespace {
                    "    std::optional<int64_t> TId;\n"
                    "};\n"
                    "\n"
+                   // A column of a CTE over an expression is read back as the expression's
+                   // type, with no optional around it.
+                   "template<class V>\n"
+                   "void printValue(const V& value) {\n"
+                   "    std::cout << value;\n"
+                   "}\n"
+                   "\n"
                    "template<class V>\n"
                    "void printValue(const std::optional<V>& value) {\n"
                    "    if(value) {\n"
@@ -3059,6 +3066,51 @@ TEST_CASE("runtime: a CTE column naming an expression by AS returns SQLite's row
                 "c__y, from<Users>())), select(column<cte_0>(c__y)));",
             });
     REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"20,30", "1,2,3", "10,20,30", "1,2,3", "3,3,3"});
+}
+
+// A column qualified with the alias a FROM reads a CTE under came out a member of the CTE typedef,
+// `&cte_0::nm`, and the statement did not compile (card 615). Over `correlatedSchema` sqlite3 3.51
+// answers the statements below with ORIG1,ORIG3 / 100,200 / 100,200,300 / orig2,orig3.
+TEST_CASE("runtime: a CTE column qualified with the alias of its source returns SQLite's rows") {
+    const std::string schema(correlatedSchema);
+    const std::vector<std::string> statements{
+        generateLastOfBatch(schema + "WITH c AS (SELECT upper(Name) AS nm FROM t) SELECT x.nm FROM c AS x WHERE x.nm "
+                                     "<> 'ORIG2';")
+            .code,
+        generateLastOfBatch(schema + "WITH c AS (SELECT Id + 0 AS k FROM t) SELECT u.uid FROM c AS x JOIN u ON u.TId "
+                                     "= x.k;")
+            .code,
+        generateLastOfBatch(schema + "WITH c AS (SELECT Id * 100 AS k FROM t) SELECT x.k FROM c AS x WHERE EXISTS "
+                                     "(SELECT 1 FROM u WHERE u.uid = x.k);")
+            .code,
+        generateLastOfBatch(schema + "WITH c AS (SELECT Name FROM t) SELECT x.Name FROM c x WHERE x.Name > 'orig1';")
+            .code,
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "constexpr auto c__nm = colalias_a{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"nm\").as(select(upper(&T::Name) >>= c__nm)), "
+                "select(column<cte_0>(c__nm), where(column<cte_0>(c__nm) != \"ORIG2\")));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "constexpr auto c__k = colalias_a{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"k\").as(select(c(&T::Id) + 0 >>= c__k)), select(&U::uid, "
+                "join<U>(on(c(&U::TId) == column<cte_0>(c__k)))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "constexpr auto c__k = colalias_a{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"k\").as(select(c(&T::Id) * 100 >>= c__k)), "
+                "select(column<cte_0>(c__k), from<cte_0>(), where(exists(select(1, from<U>(), where(c(&U::uid) == "
+                "column<cte_0>(c__k)))))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>().as(select(&T::Name)), select(column<cte_0>(&T::Name), "
+                "where(column<cte_0>(&T::Name) > \"orig1\")));",
+            });
+    REQUIRE(correlatedRowValues(statements) ==
+            std::vector<std::string>{"ORIG1,ORIG3", "100,200", "100,200,300", "orig2,orig3"});
 }
 
 // `match_t` holds the field it compares, and sqlite_orm walks only the pattern argument of it, so

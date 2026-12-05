@@ -58,12 +58,14 @@ namespace sqlite2orm {
      *  one. A CTE is a source of its own columns, which are written columns of the CTE: the
      *  struct name is the CTE's typedef then, and `cteTableKey` the CTE's normalized name. A
      *  derived table and a table-valued function are no such source and stand here with an empty
-     *  struct name.
+     *  struct name. `sqlAlias` is the alias the FROM wrote for the source, the one name a column
+     *  qualified with it reaches the source by.
      */
     struct ColumnSource {
         std::string structName;
         std::optional<TableAliasInfo> alias;
         std::optional<std::string> cteTableKey;
+        std::optional<std::string> sqlAlias;
     };
 
     /**
@@ -879,6 +881,34 @@ namespace sqlite2orm {
          *  `isWrittenWithoutAlias`: such a column is the plain table's, `&T::x`.
          */
         const TableAliasInfo* qualifierAlias(const QualifiedColumnRefNode& reference) const;
+
+        /**
+         *  The normalized name of the CTE a column qualified with `reference.tableName` is a column
+         *  of, or nothing where the qualifier names no CTE. The qualifier names the source of the
+         *  innermost query whose FROM writes that name — an alias, or a source's own name where it
+         *  has none — so `x.nm` over `FROM c AS x` is `c`'s column, and `x.a` over `FROM users AS x`
+         *  is no CTE's even when the WITH declares an `x`. A name no FROM writes is the CTE of that
+         *  name, if there is one.
+         */
+        std::optional<std::string> qualifierCteTableKey(const QualifiedColumnRefNode& reference) const;
+
+        /**
+         *  Whether the CTE `qualifierCteTableKey` resolves `reference` to is the source of an
+         *  enclosing query that the FROM of the query at hand — or of one between the two — reads
+         *  as well: `x.id` in `FROM c AS x WHERE EXISTS (SELECT 1 FROM c AS y WHERE y.id > x.id)`.
+         *  Generated code writes no alias for a CTE source, so both are the one plain CTE and the
+         *  nearer one answers for the column.
+         */
+        bool qualifierCteIsReadByNearerFrom(const QualifiedColumnRefNode& reference) const;
+
+        /** The CTE a qualifier names, and whether a nearer FROM reads it as well. */
+        struct QualifierCteSource {
+            std::optional<std::string> cteTableKey;
+            bool readByNearerFrom = false;
+        };
+
+        /** What `qualifierCteTableKey` and `qualifierCteIsReadByNearerFrom` answer from. */
+        QualifierCteSource qualifierCteSource(const QualifiedColumnRefNode& reference) const;
 
         /**
          *  Registers the aliased `source` of the FROM at hand, read through `info`. The alias goes

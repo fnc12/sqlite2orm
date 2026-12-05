@@ -209,6 +209,10 @@ namespace sqlite2orm {
                 }
             }
             this->context.selectColumnSources = fromColumnSources(selectNode, this->context);
+            for (CodegenWarning& warning:
+                 cteReadUnderSeveralNamesWarnings(selectNode, *this->context.selectColumnSources)) {
+                subWarnings.push_back(std::move(warning));
+            }
         }
         if (!selectNode.fromClause.empty()) {
             const auto& firstFrom = selectNode.fromClause.at(0).table;

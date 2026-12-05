@@ -3495,6 +3495,27 @@ TEST_CASE("codegen: a nested subquery names a column of the outermost query's al
             "alias_column<alias_a<Users>>(&Users::id)))))))));");
 }
 
+// A table a subquery reads under an alias only is no name of that source: SQLite resolves
+// `users.a` to the enclosing query's `users`. The subquery's alias took the qualifier, the
+// condition came out as `x.a > x.a` and the subquery lost its FROM (card 612). Where the
+// subquery reads the table unaliased as well, that source is the one the name qualifies.
+TEST_CASE("codegen: a subquery's aliased table name qualifies the enclosing query's source") {
+    REQUIRE(generate("SELECT EXISTS (SELECT a FROM users x WHERE x.a > users.a) FROM users;") ==
+            "auto rows = storage.select(cast<bool>(exists(select(alias_column<alias_a<Users>>(&Users::a), "
+            "from<alias_a<Users>>(), where(alias_column<alias_a<Users>>(&Users::a) > &Users::a)))), from<Users>());");
+    REQUIRE(generate("SELECT id FROM users WHERE EXISTS (SELECT 1 FROM users x WHERE x.id > users.id);") ==
+            "auto rows = storage.select(&Users::id, from<Users>(), where(exists(select(1, from<alias_a<Users>>(), "
+            "where(alias_column<alias_a<Users>>(&Users::id) > &Users::id)))));");
+    REQUIRE(generate("SELECT id FROM users WHERE EXISTS (SELECT 1 FROM posts WHERE EXISTS (SELECT 1 FROM users x "
+                     "WHERE x.id = posts.user_id AND x.id < users.id));") ==
+            "auto rows = storage.select(&Users::id, from<Users>(), where(exists(select(1, from<Posts>(), "
+            "where(exists(select(1, from<alias_a<Users>>(), where(alias_column<alias_a<Users>>(&Users::id) == "
+            "&Posts::user_id and alias_column<alias_a<Users>>(&Users::id) < &Users::id))))))));");
+    REQUIRE(generate("SELECT id FROM users WHERE EXISTS (SELECT 1 FROM users x, users WHERE x.id > users.id);") ==
+            "auto rows = storage.select(&Users::id, from<Users>(), where(exists(select(1, from<alias_a<Users>, "
+            "Users>(), where(alias_column<alias_a<Users>>(&Users::id) > &Users::id)))));");
+}
+
 // Under a bare `*` the aliased leading source is the plain `"users"`, and a subquery reading
 // `users` unaliased names its own row by that name: the generated `a.id` is the subquery's `id`,
 // and SQLite's is the outer row's. Warned of, anchored on the reference.

@@ -1491,3 +1491,28 @@ TEST_CASE("codegen: UPDATE - a backquoted or bracketed name the table does not d
     REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); UPDATE t SET v = [abc];").code ==
             "storage.update_all(set(c(&T::v) = &T::abc));");
 }
+
+// A table a subquery reads under an alias only is no name of that source: SQLite resolves
+// `users.a` to the row the UPDATE or DELETE of `users` changes. The subquery's alias took the
+// qualifier, the condition came out as `x.a = x.a` and the subquery lost its FROM (card 612).
+TEST_CASE("codegen: a subquery's aliased table name qualifies the row an UPDATE or a DELETE changes") {
+    REQUIRE(generate("DELETE FROM users WHERE EXISTS (SELECT 1 FROM users x WHERE x.a = users.a AND x.id < "
+                     "users.id);") ==
+            "storage.remove_all<Users>(where(exists(select(1, from<alias_a<Users>>(), "
+            "where(alias_column<alias_a<Users>>(&Users::a) == &Users::a and alias_column<alias_a<Users>>(&Users::id) "
+            "< &Users::id)))));");
+    REQUIRE(generate("DELETE FROM \"Users\" WHERE EXISTS (SELECT 1 FROM users x WHERE x.id > USERS.id);") ==
+            "storage.remove_all<Users>(where(exists(select(1, from<alias_a<Users>>(), "
+            "where(alias_column<alias_a<Users>>(&Users::id) > &Users::id)))));");
+    REQUIRE(generate("UPDATE users SET a = 1 WHERE EXISTS (SELECT 1 FROM users x WHERE x.id > users.id);") ==
+            "storage.update_all(set(c(&Users::a) = 1), where(exists(select(1, from<alias_a<Users>>(), "
+            "where(alias_column<alias_a<Users>>(&Users::id) > &Users::id)))));");
+    REQUIRE(generate("UPDATE users SET a = (SELECT count(*) FROM users x WHERE x.id < users.id);") ==
+            "storage.update_all(set(c(&Users::a) = select(count<alias_a<Users>>(), from<alias_a<Users>>(), "
+            "where(alias_column<alias_a<Users>>(&Users::id) < &Users::id))));");
+    REQUIRE(generate("DELETE FROM users WHERE EXISTS (SELECT 1 FROM posts WHERE EXISTS (SELECT 1 FROM users x "
+                     "WHERE x.id = posts.user_id AND x.id < users.id));") ==
+            "storage.remove_all<Users>(where(exists(select(1, from<Posts>(), where(exists(select(1, "
+            "from<alias_a<Users>>(), where(alias_column<alias_a<Users>>(&Users::id) == &Posts::user_id and "
+            "alias_column<alias_a<Users>>(&Users::id) < &Users::id))))))));");
+}

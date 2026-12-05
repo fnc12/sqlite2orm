@@ -328,6 +328,12 @@ namespace sqlite2orm {
         /** The aliased sources of the FROM at hand in the order it lists them, one entry each. */
         std::vector<FromSourceAlias> fromSourceAliases;
         std::optional<StatementTableAlias> statementTableAlias;
+        /**
+         *  The table the UPDATE or DELETE being generated writes, as the statement names it. A
+         *  subquery reading that table under an alias only reaches the row being changed by this
+         *  name where the statement writes no alias of its own.
+         */
+        std::optional<std::string> statementTableName;
         int nextAliasLetter = 0;
         std::map<std::string, std::string> activeCteTypedefByTableKey;
         std::map<std::string, std::string> cteBaseStructByKey;
@@ -993,6 +999,10 @@ namespace sqlite2orm {
          *  p.user_id = a.id)`. The column is written the way it is in that query, through its
          *  alias or as its plain table. Nothing where the query at hand names the qualifier, where
          *  no query around it does, and where the innermost one that does is an UPDATE or a DELETE.
+         *  A table the query at hand reads under an alias only is no name of its own here: `users.a`
+         *  in `FROM users x` is the enclosing query's where one names a source `users`, or else the
+         *  row an UPDATE or a DELETE of `users` with no alias of its own changes — `DELETE FROM users
+         *  WHERE EXISTS (SELECT 1 FROM users x WHERE x.a = users.a)`.
          */
         const ColumnNameScope* qualifierEnclosingScope(const QualifiedColumnRefNode& reference) const;
 

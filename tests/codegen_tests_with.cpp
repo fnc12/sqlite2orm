@@ -1473,3 +1473,33 @@ TEST_CASE("codegen: a WITH in the body of a view leaves the view ungenerated") {
                 {"CREATE VIEW v: SELECT is not supported for sqlite_orm code generation"}});
     REQUIRE(result.errors.empty());
 }
+
+// Single quotes inside a double-quoted name are part of the name: SQLite names this CTE `'a'` and
+// its column `'x'`, and the literals addressing them keep the quotes.
+TEST_CASE("codegen: WITH name and column whose single quotes are part of the name - indexed_typedef") {
+    REQUIRE(generate("WITH \"'a'\"(\"'x'\") AS (SELECT 1) SELECT \"'x'\" FROM \"'a'\";") ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "constexpr auto _a____x_ = colalias_a{};\n"
+            "auto rows = storage.with(cte<cte_0>(\"'x'\").as(select(1 >>= _a____x_)), "
+            "select(column<cte_0>(_a____x_)));");
+}
+
+TEST_CASE("codegen: WITH name and column whose single quotes are part of the name - cpp20_monikers") {
+    CodeGenPolicy pol;
+    pol.chosenAlternativeValueByCategory["with_cte_style"] = "cpp20_monikers";
+    REQUIRE(generateWithPolicy("WITH \"'a'\"(\"'x'\") AS (SELECT 1) SELECT \"'a'\".\"'x'\" FROM \"'a'\";", pol).code ==
+            "using namespace sqlite_orm::literals;\n"
+            "constexpr orm_cte_moniker auto _a__cte = \"'a'\"_cte;\n"
+            "constexpr orm_column_alias auto _a____x_ = \"'x'\"_col;\n"
+            "auto rows = storage.with(_a__cte(_a____x_).as(select(1)), select(_a__cte->*_a____x_));");
+}
+
+// A CTE whose columns sqlite2orm cannot see: the reference is written as a column<cte> literal.
+TEST_CASE("codegen: WITH column whose single quotes are part of the name - column<cte> literal") {
+    REQUIRE(generate("WITH c AS (VALUES(1)) SELECT \"'x'\", c.\"'y'\" FROM c;") ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "auto rows = storage.with(cte<cte_0>().as(select(1)), "
+            "select(columns(column<cte_0>(\"'x'\"), column<cte_0>(\"'y'\"))));");
+}

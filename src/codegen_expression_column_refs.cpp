@@ -171,7 +171,7 @@ namespace sqlite2orm {
                 return CodeGenResult{std::move(cteCol), {}, {}, {}};
             }
             if (this->context.isExplicitCteColumn(*cteTableKey, columnName)) {
-                std::string colLit = identifierToCppStringLiteral(stripIdentifierQuotes(columnName));
+                std::string colLit = identifierToCppStringLiteral(columnName);
                 std::string cteCol = "column<" + cteTypedef + ">(" + colLit + ")";
                 return CodeGenResult{std::move(cteCol), {}, {}, {}};
             }
@@ -181,7 +181,7 @@ namespace sqlite2orm {
                 return CodeGenResult{std::move(cteCol), {}, {}, {}};
             }
         }
-        std::string colLit = identifierToCppStringLiteral(stripIdentifierQuotes(columnName));
+        std::string colLit = identifierToCppStringLiteral(columnName);
         std::string cteCol = "column<" + cteTypedef + ">(" + colLit + ")";
         return CodeGenResult{std::move(cteCol), {}, {}, {}};
     }
@@ -240,7 +240,7 @@ namespace sqlite2orm {
                 }
             }
             if (this->context.isExplicitCteColumn(tableKeyNorm, qualifiedRef->columnName)) {
-                std::string colLit = identifierToCppStringLiteral(stripIdentifierQuotes(qualifiedRef->columnName));
+                std::string colLit = identifierToCppStringLiteral(qualifiedRef->columnName);
                 return CodeGenResult{"column<" + cteIt->second + ">(" + colLit + ")",
                                      {},
                                      std::move(qualWarnings),
@@ -255,7 +255,7 @@ namespace sqlite2orm {
                                      {},
                                      {}};
             }
-            std::string colLit = identifierToCppStringLiteral(stripIdentifierQuotes(qualifiedRef->columnName));
+            std::string colLit = identifierToCppStringLiteral(qualifiedRef->columnName);
             return CodeGenResult{"column<" + cteIt->second + ">(" + colLit + ")", {}, std::move(qualWarnings), {}, {}};
         }
         std::string tableKey = std::string(qualifiedRef->tableName);

@@ -4108,3 +4108,11 @@ TEST_CASE("codegen: SELECT - a backquoted or bracketed name no source declares s
     REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); SELECT [abc] FROM t;").code ==
             "auto rows = storage.select(&T::abc);");
 }
+
+TEST_CASE("codegen: column_alias_style cpp20_literal keeps single quotes that are part of the alias") {
+    CodeGenPolicy policy;
+    policy.chosenAlternativeValueByCategory["column_alias_style"] = "cpp20_literal";
+    REQUIRE(generateWithPolicy("SELECT 1 AS \"'b'\"", policy).code ==
+            "constexpr orm_column_alias auto b = \"'b'\"_col;\n"
+            "auto rows = storage.select(as<b>(1));");
+}

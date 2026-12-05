@@ -469,15 +469,13 @@ namespace sqlite2orm {
                     return "column<" + cteIt->second + ">(" + cpp20It->second + ")";
                 }
                 if (this->context.isExplicitCteColumn(tableKey, std::string(colSql))) {
-                    return "column<" + cteIt->second + ">(" +
-                           identifierToCppStringLiteral(stripIdentifierQuotes(colSql)) + ")";
+                    return "column<" + cteIt->second + ">(" + identifierToCppStringLiteral(colSql) + ")";
                 }
                 const std::string member = this->context.cteColumnMemberPointer(tableKey, colSql);
                 if (!member.empty()) {
                     return "column<" + cteIt->second + ">(" + member + ")";
                 }
-                return "column<" + cteIt->second + ">(" + identifierToCppStringLiteral(stripIdentifierQuotes(colSql)) +
-                       ")";
+                return "column<" + cteIt->second + ">(" + identifierToCppStringLiteral(colSql) + ")";
             }
             const std::string tableStruct = structForFromTable(tableName);
             return "&" + tableStruct + "::" + this->context.structColumnMember(tableStruct, colSql);

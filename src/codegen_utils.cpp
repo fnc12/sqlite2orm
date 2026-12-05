@@ -424,7 +424,7 @@ namespace sqlite2orm {
             if (already)
                 continue;
             emittedVars.push_back(variableName);
-            std::string literal = identifierToCppStringLiteral(stripColumnAliasQuotes(column.alias));
+            std::string literal = identifierToCppStringLiteral(column.alias);
             body += "constexpr orm_column_alias auto " + variableName + " = " + literal + "_col;\n";
         }
         return body;

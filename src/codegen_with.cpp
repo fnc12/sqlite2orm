@@ -370,16 +370,15 @@ namespace sqlite2orm {
                 const std::string normalizedCteTableKey = normalizeSqlIdentifier(ctes[cteIndex].cteName);
                 const std::string& monVar = this->context.withCteCpp20MonikerVarByCteKey[normalizedCteTableKey];
                 prelude += "constexpr orm_cte_moniker auto " + monVar + " = " +
-                           identifierToCppStringLiteral(stripIdentifierQuotes(ctes[cteIndex].cteName)) + "_cte;\n";
+                           identifierToCppStringLiteral(ctes[cteIndex].cteName) + "_cte;\n";
             }
             for (size_t cteIndex = 0; cteIndex < ctes.size(); ++cteIndex) {
                 for (size_t columnNameIndex = 0; columnNameIndex < cteColumnLists[cteIndex].names.size();
                      ++columnNameIndex) {
                     const std::string& cvar = columnVariables[cteIndex][columnNameIndex];
-                    const std::string columnSqlName =
-                        stripIdentifierQuotes(cteColumnLists[cteIndex].names[columnNameIndex]);
                     prelude += "constexpr orm_column_alias auto " + cvar + " = " +
-                               identifierToCppStringLiteral(columnSqlName) + "_col;\n";
+                               identifierToCppStringLiteral(cteColumnLists[cteIndex].names[columnNameIndex]) +
+                               "_col;\n";
                 }
             }
             warnings.push_back(

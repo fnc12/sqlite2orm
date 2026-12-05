@@ -19,8 +19,8 @@ namespace sqlite2orm {
             const bool named = !fromItem.table.derivedSelect && fromItem.table.tableFunctionArgs.empty();
             const std::string sourceName = named ? stripIdentifierQuotes(fromItem.table.tableName) : std::string();
             const std::string sourceKey = normalizeSqlIdentifier(sourceName);
-            const bool cte = named && context.activeCteTypedefByTableKey.find(sourceKey) !=
-                                          context.activeCteTypedefByTableKey.end();
+            const bool cte =
+                named && context.activeCteTypedefByTableKey.find(sourceKey) != context.activeCteTypedefByTableKey.end();
             const bool opaque = !named || cte;
             if (fromItem.table.alias) {
                 const std::string aliasKey = normalizeSqlIdentifier(*fromItem.table.alias);

@@ -893,6 +893,24 @@ namespace sqlite2orm {
         std::optional<std::string> qualifierCteTableKey(const QualifiedColumnRefNode& reference) const;
 
         /**
+         *  Whether the CTE `qualifierCteTableKey` resolves `reference` to is the source of an
+         *  enclosing query that the FROM of the query at hand — or of one between the two — reads
+         *  as well: `x.id` in `FROM c AS x WHERE EXISTS (SELECT 1 FROM c AS y WHERE y.id > x.id)`.
+         *  Generated code writes no alias for a CTE source, so both are the one plain CTE and the
+         *  nearer one answers for the column.
+         */
+        bool qualifierCteIsReadByNearerFrom(const QualifiedColumnRefNode& reference) const;
+
+        /** The CTE a qualifier names, and whether a nearer FROM reads it as well. */
+        struct QualifierCteSource {
+            std::optional<std::string> cteTableKey;
+            bool readByNearerFrom = false;
+        };
+
+        /** What `qualifierCteTableKey` and `qualifierCteIsReadByNearerFrom` answer from. */
+        QualifierCteSource qualifierCteSource(const QualifiedColumnRefNode& reference) const;
+
+        /**
          *  Registers the aliased `source` of the FROM at hand, read through `info`. The alias goes
          *  into `activeTableAliases` — and the table name too where `tableNameNamesAlias` — unless
          *  a source before it already took that name in some spelling: then the first one keeps

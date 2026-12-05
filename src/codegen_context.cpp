@@ -428,6 +428,15 @@ namespace sqlite2orm {
 
     std::optional<std::string>
     CodeGeneratorContext::qualifierCteTableKey(const QualifiedColumnRefNode& reference) const {
+        return this->qualifierCteSource(reference).cteTableKey;
+    }
+
+    bool CodeGeneratorContext::qualifierCteIsReadByNearerFrom(const QualifiedColumnRefNode& reference) const {
+        return this->qualifierCteSource(reference).readByNearerFrom;
+    }
+
+    CodeGeneratorContext::QualifierCteSource
+    CodeGeneratorContext::qualifierCteSource(const QualifiedColumnRefNode& reference) const {
         const std::string qualifier = normalizeSqlIdentifier(reference.tableName);
         // The source of a FROM the qualifier names: its alias where it has one, else its own name.
         auto namedSource = [&](const std::optional<std::vector<std::string>>& sourceTables,
@@ -453,20 +462,40 @@ namespace sqlite2orm {
             return std::nullopt;
         };
         if (const ColumnSource* source = namedSource(this->selectSourceTables, this->selectColumnSources)) {
-            return source->cteTableKey;
+            return QualifierCteSource{source->cteTableKey, false};
         }
+        auto readsCte = [](const std::optional<std::vector<ColumnSource>>& columnSources,
+                           const std::string& cteTableKey) {
+            return columnSources &&
+                   std::any_of(columnSources->begin(), columnSources->end(), [&](const ColumnSource& source) {
+                       return source.cteTableKey == cteTableKey;
+                   });
+        };
         // Another name of the FROM at hand — a table name reaching its aliased source — keeps
-        // the query from looking further out.
-        if (this->fromTableAliasToStructName.find(reference.tableName) != this->fromTableAliasToStructName.end()) {
-            return cteOfName();
+        // the query from looking further out. The name of a CTE the FROM reads under an alias
+        // does not: SQLite resolves `c.id` under `FROM c AS y` to a `c` of an enclosing query.
+        if (this->fromTableAliasToStructName.find(reference.tableName) != this->fromTableAliasToStructName.end() &&
+            !readsCte(this->selectColumnSources, qualifier)) {
+            return QualifierCteSource{cteOfName(), false};
         }
+        // The CTEs the FROMs nearer than the scope the qualifier names read: one of them read
+        // there too is written as the same plain CTE, and the nearer one shadows it in the SQL.
         for (auto scope = this->enclosingColumnNameScopes.rbegin(); scope != this->enclosingColumnNameScopes.rend();
              ++scope) {
             if (const ColumnSource* source = namedSource(scope->sourceTables, scope->columnSources)) {
-                return source->cteTableKey;
+                bool readByNearerFrom = false;
+                if (source->cteTableKey) {
+                    readByNearerFrom = readsCte(this->selectColumnSources, *source->cteTableKey) ||
+                                       std::any_of(this->enclosingColumnNameScopes.rbegin(),
+                                                   scope,
+                                                   [&](const ColumnNameScope& nearer) {
+                                                       return readsCte(nearer.columnSources, *source->cteTableKey);
+                                                   });
+                }
+                return QualifierCteSource{source->cteTableKey, readByNearerFrom};
             }
         }
-        return cteOfName();
+        return QualifierCteSource{cteOfName(), false};
     }
 
     bool CodeGeneratorContext::registerFromSourceAlias(const FromTableClause& source,

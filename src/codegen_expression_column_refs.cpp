@@ -200,8 +200,18 @@ namespace sqlite2orm {
         // has `alias_column<alias_a<cte_0>>`, the FROM does not write it yet), so the column is
         // written the way it is with no qualifier — the struct behind the CTE's typedef has no
         // member of it to name. A FROM reading one CTE under two names is warned of where the FROM is
-        // generated (`cteReadUnderSeveralNamesWarnings`).
+        // generated (`cteReadUnderSeveralNamesWarnings`); a subquery reading the CTE of an
+        // enclosing query it names a column of, here.
         if (const std::optional<std::string> cteTableKey = this->context.qualifierCteTableKey(*qualifiedRef)) {
+            if (this->context.qualifierCteIsReadByNearerFrom(*qualifiedRef)) {
+                qualWarnings.push_back(sourceSpanWarning(
+                    std::string(qualifiedRef->tableName) + "." + std::string(qualifiedRef->columnName) +
+                        " is a column of CTE `" + *cteTableKey +
+                        "` of an enclosing query, and the subquery's FROM reads that CTE as well; generated code "
+                        "writes no alias for a CTE source, so sqlite_orm reads them as one and the query answers "
+                        "other rows than SQLite's",
+                    *qualifiedRef));
+            }
             CodeGenResult cteColumn =
                 this->generateCteColumnRef(qualifiedRef->columnName,
                                            this->context.activeCteTypedefByTableKey.at(*cteTableKey),

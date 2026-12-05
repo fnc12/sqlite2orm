@@ -3747,6 +3747,54 @@ TEST_CASE("runtime: an EXISTS under an operator reads back the value SQLite answ
             std::vector<std::string>{"2,2,2", "1,1,1", "2,3", "4,4,4", "-2,-2,-2", "1,1,1", "3,2,1"});
 }
 
+// `coalesce(exists(…), 5)` did not compile: sqlite_orm types COALESCE, IFNULL, NULLIF, IIF, MAX,
+// MIN and LIKELY by their arguments, and `exists_t` has no result type (card 623). The `cast<bool>`
+// the argument is generated with leaves the value alone, typeof included. Expected rows checked
+// against sqlite3 3.45.1 and 3.51.0 over the same three rows.
+TEST_CASE("runtime: an EXISTS argument of a function typed by its arguments reads back the value SQLite answers") {
+    const std::vector<std::string> statements{
+        generate("SELECT coalesce(EXISTS (SELECT a FROM users WHERE a > 2), 5) FROM users;"),
+        generate("SELECT ifnull(EXISTS (SELECT a FROM users WHERE a > 3), 5) FROM users;"),
+        generate("SELECT nullif(EXISTS (SELECT a FROM users WHERE a > 2), a) FROM users;"),
+        generate("SELECT iif(a > 1, EXISTS (SELECT a FROM users WHERE a > 3), a) FROM users;"),
+        generate("SELECT max(EXISTS (SELECT a FROM users WHERE a > 2), a) FROM users;"),
+        generate("SELECT min(EXISTS (SELECT a FROM users WHERE a > 2)) FROM users;"),
+        generate("SELECT likely(EXISTS (SELECT a FROM users WHERE a > 3)) FROM users;"),
+        generate("SELECT typeof(coalesce(EXISTS (SELECT a FROM users WHERE a > 2), 5)) FROM users;"),
+        generate("SELECT a FROM users WHERE ifnull(EXISTS (SELECT a FROM users WHERE a > 2), 0) = a;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(coalesce(cast<bool>(exists(select(&Users::a, where(c(&Users::a) > 2)))), "
+                "5), from<Users>());",
+                "auto rows = storage.select(ifnull(cast<bool>(exists(select(&Users::a, where(c(&Users::a) > 3)))), 5), "
+                "from<Users>());",
+                "auto rows = storage.select(nullif(cast<bool>(exists(select(&Users::a, where(c(&Users::a) > 2)))), "
+                "&Users::a));",
+                "auto rows = storage.select(iif(c(&Users::a) > 1, cast<bool>(exists(select(&Users::a, "
+                "where(c(&Users::a) > 3)))), &Users::a));",
+                "auto rows = storage.select(max(cast<int64_t>(exists(select(&Users::a, where(c(&Users::a) > 2)))), "
+                "&Users::a));",
+                "auto rows = storage.select(min(cast<bool>(exists(select(&Users::a, where(c(&Users::a) > 2))))), "
+                "from<Users>());",
+                "auto rows = storage.select(likely(cast<bool>(exists(select(&Users::a, where(c(&Users::a) > 3))))), "
+                "from<Users>());",
+                "auto rows = storage.select(typeof_(coalesce(cast<bool>(exists(select(&Users::a, where(c(&Users::a) > "
+                "2)))), 5)), from<Users>());",
+                "auto rows = storage.select(&Users::a, where(ifnull(cast<bool>(exists(select(&Users::a, "
+                "where(c(&Users::a) > 2)))), 0) == &Users::a));",
+            });
+    REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"1,1,1",
+                                                                      "0,0,0",
+                                                                      "NULL,1,1",
+                                                                      "1,0,0",
+                                                                      "1,2,3",
+                                                                      "1",
+                                                                      "0,0,0",
+                                                                      "integer,integer,integer",
+                                                                      "1"});
+}
+
 // The same shape with a column mention inside the subquery: sqlite_orm collected that mention into
 // the outer FROM and the rows came out right by accident. Writing the FROM out is what stops the
 // outer level from leaning on what a subquery named.

@@ -51,7 +51,6 @@ namespace sqlite2orm {
             return names;
         }
 
-        /** The names of the virtual tables the batch creates, normalized. */
         /** The WITHOUT ROWID tables of the batch, keyed as `collectSourceTables` keys their columns. */
         std::set<std::string> collectTablesWithoutRowid(const std::vector<ParseResult>& parseResults) {
             std::set<std::string> names;
@@ -64,6 +63,7 @@ namespace sqlite2orm {
             return names;
         }
 
+        /** The names of the virtual tables the batch creates, normalized. */
         std::set<std::string> collectVirtualTableNames(const std::vector<ParseResult>& parseResults) {
             std::set<std::string> names;
             for (const ParseResult& parseResult: parseResults) {

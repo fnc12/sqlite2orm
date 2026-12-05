@@ -967,16 +967,16 @@ namespace sqlite2orm {
                                         const std::optional<std::vector<ColumnSource>>& columnSources,
                                         const QualifiedColumnRefNode& reference) const;
 
-        /**
-         *  Of the aliased sources a qualifier names, the ones SQLite reads the column from: those
-         *  declaring it, or else, for a name of the row id, those that have one.
-         */
         /** `qualifierAlias` among the aliases of one query, the one at hand or one around it. */
         const TableAliasInfo* qualifierAliasIn(const SqlNameMap<TableAliasInfo>& activeAliases,
                                                const std::vector<FromSourceAlias>& sourceAliases,
                                                const std::vector<std::string>& writtenWithoutAlias,
                                                const QualifiedColumnRefNode& reference) const;
 
+        /**
+         *  Of the aliased sources a qualifier names, the ones SQLite reads the column from: those
+         *  declaring it, or else, for a name of the row id, those that have one.
+         */
         std::vector<const TableAliasInfo*> sourcesAnsweringFor(const std::vector<const TableAliasInfo*>& sources,
                                                                std::string_view columnName) const;
 

@@ -3522,14 +3522,15 @@ TEST_CASE("codegen: a FROM named for a HAVING stands before the clauses that fol
 
 // A subquery in the HAVING answers for its own sources, and the outer select still answers for
 // its own: left unnamed, the outer FROM took in the source of the subquery and gave two sources
-// the one alias `"a"`, which SQLite refuses.
+// the one alias `"a"`, which SQLite refuses. The subquery's alias takes the letter after the
+// outer one's.
 TEST_CASE("codegen: a subquery in HAVING leaves the outer FROM named") {
     REQUIRE(generate("SELECT uid FROM orders o GROUP BY uid HAVING COUNT(*) > "
                      "(SELECT COUNT(*) FROM users u WHERE u.id > 2);") ==
             "auto rows = storage.select(alias_column<alias_a<Orders>>(&Orders::uid), from<alias_a<Orders>>(), "
             "group_by(alias_column<alias_a<Orders>>(&Orders::uid)).having(count<alias_a<Orders>>() > "
-            "select(count<alias_a<Users>>(), from<alias_a<Users>>(), "
-            "where(alias_column<alias_a<Users>>(&Users::id) > 2))));");
+            "select(count<alias_b<Users>>(), from<alias_b<Users>>(), "
+            "where(alias_column<alias_b<Users>>(&Users::id) > 2))));");
 }
 
 // A join carrying an ON writes its own alias out, so only the source the `count(*)` stands for is

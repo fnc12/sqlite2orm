@@ -4259,6 +4259,43 @@ TEST_CASE("codegen: SELECT - a double-quoted name SQLite resolves stays a column
     REQUIRE(generateLastOfBatch("SELECT \"abc\" FROM nowhere;").code == "auto rows = storage.select(&Nowhere::abc);");
 }
 
+// A CTE carries the columns its definition names, so a double-quoted name none of them is the
+// string SQLite reads it as too — and a CTE has no row id: sqlite3 3.51.0 answers 'abc', 'rowid'
+// and 'v' below. The name used to be written `column<cte_0>(&T::abc)`, a member no struct declares
+// (card 608). Where a table joins the CTE its row id stays a column, and so does a name the CTE
+// declares, by its column list too.
+TEST_CASE("codegen: SELECT - a double-quoted name no CTE source declares is a string") {
+    constexpr std::string_view schema = "CREATE TABLE t (v INTEGER); ";
+    constexpr std::string_view prefix = "using namespace sqlite_orm::literals;\n"
+                                        "using cte_0 = decltype(1_ctealias);\n";
+    REQUIRE(generateLastOfBatch(std::string(schema) + "WITH c AS (SELECT v FROM t) SELECT \"abc\" FROM c;").code ==
+            std::string(prefix) +
+                "auto rows = storage.with(cte<cte_0>().as(select(&T::v)), select(\"abc\", from<cte_0>()));");
+    REQUIRE(generateLastOfBatch(std::string(schema) + "WITH c AS (SELECT v FROM t) SELECT \"rowid\" FROM c;").code ==
+            std::string(prefix) +
+                "auto rows = storage.with(cte<cte_0>().as(select(&T::v)), select(\"rowid\", from<cte_0>()));");
+    REQUIRE(generateLastOfBatch(std::string(schema) + "WITH c(x) AS (SELECT v FROM t) SELECT \"v\" FROM c;").code ==
+            std::string(prefix) + "constexpr auto c__x = colalias_a{};\n"
+                                  "auto rows = storage.with(cte<cte_0>(\"x\").as(select(&T::v >>= c__x)), "
+                                  "select(\"v\", from<cte_0>()));");
+    REQUIRE(generateLastOfBatch(std::string(schema) +
+                                "WITH c AS (SELECT v FROM t) SELECT v FROM t WHERE v = (SELECT \"abc\" FROM c);")
+                .code == std::string(prefix) + "auto rows = storage.with(cte<cte_0>().as(select(&T::v)), "
+                                               "select(&T::v, from<T>(), where(c(&T::v) == select(\"abc\", "
+                                               "from<cte_0>()))));");
+
+    REQUIRE(generateLastOfBatch(std::string(schema) + "WITH c AS (SELECT v FROM t) SELECT \"v\" FROM c;").code ==
+            std::string(prefix) +
+                "auto rows = storage.with(cte<cte_0>().as(select(&T::v)), select(column<cte_0>(&T::v)));");
+    REQUIRE(generateLastOfBatch(std::string(schema) + "WITH c(x) AS (SELECT v FROM t) SELECT \"x\" FROM c;").code ==
+            std::string(prefix) + "constexpr auto c__x = colalias_a{};\n"
+                                  "auto rows = storage.with(cte<cte_0>(\"x\").as(select(&T::v >>= c__x)), "
+                                  "select(column<cte_0>(c__x)));");
+    REQUIRE(generateLastOfBatch(std::string(schema) + "WITH c AS (SELECT v FROM t) SELECT \"rowid\" FROM c, t;").code ==
+            std::string(prefix) +
+                "auto rows = storage.with(cte<cte_0>().as(select(&T::v)), select(&T::rowid, from<cte_0, T>()));");
+}
+
 // Only the double quote carries the misfeature: sqlite3 3.51.0 refuses the same name in backticks
 // or in brackets ("no such column: abc"), so the spelling decides and not the lookup alone.
 TEST_CASE("codegen: SELECT - a backquoted or bracketed name no source declares stays a column") {

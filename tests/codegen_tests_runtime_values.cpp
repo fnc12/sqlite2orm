@@ -4219,6 +4219,37 @@ TEST_CASE("runtime: a view field over a double-quoted string reads the string ba
             std::vector<std::string>{"abc"});
 }
 
+// A double-quoted name no column of a CTE answers is the string SQLite reads it as (card 608):
+// over a = 1, 2, 3 sqlite3 3.51.0 answers abc,abc,abc / rowid,rowid,rowid / 1,2,3 / a,a,a below.
+// The name used to be written a member `Users` does not declare, and nothing compiled.
+TEST_CASE("runtime: a double-quoted name over a CTE reads what sqlite3 reads") {
+    const std::vector<std::string> statements{
+        generate("WITH c AS (SELECT a FROM users) SELECT \"abc\" FROM c;"),
+        generate("WITH c AS (SELECT a FROM users) SELECT \"rowid\" FROM c;"),
+        generate("WITH c AS (SELECT a FROM users) SELECT \"a\" FROM c;"),
+        generate("WITH c(x) AS (SELECT a FROM users) SELECT \"a\" FROM c;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>().as(select(&Users::a)), select(\"abc\", from<cte_0>()));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>().as(select(&Users::a)), select(\"rowid\", from<cte_0>()));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>().as(select(&Users::a)), select(column<cte_0>(&Users::a)));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "constexpr auto c__x = colalias_a{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"x\").as(select(&Users::a >>= c__x)), select(\"a\", "
+                "from<cte_0>()));",
+            });
+    REQUIRE(selectedRowValues(statements) ==
+            std::vector<std::string>{"abc,abc,abc", "rowid,rowid,rowid", "1,2,3", "a,a,a"});
+}
+
 // A built-in called by a quoted name is the built-in: over a = 1, 2, 3 sqlite3 3.51.0 answers
 // `SELECT "abs"(a - 2)` with 1,0,1, `SELECT "count"(*)` with 3 and `SELECT "iif"(a > 1, a, 0)`
 // with 0,2,3. The calls used to be generated as user-defined function stubs registered under the

@@ -924,7 +924,8 @@ namespace sqlite2orm {
         /**
          *  The alias a column qualified with `tableName` is written through — `alias_column<…>` or
          *  `a->*&T::x` — or null where the qualifier names no alias, or the alias of a source that
-         *  `isWrittenWithoutAlias`: such a column is the plain table's, `&T::x`.
+         *  `isWrittenWithoutAlias`: such a column is the plain table's, `&T::x`. A correlated column
+         *  of an enclosing query (`qualifierEnclosingScope`) is answered in that query's aliases.
          */
         const TableAliasInfo* qualifierAlias(const QualifiedColumnRefNode& reference) const;
 
@@ -970,6 +971,12 @@ namespace sqlite2orm {
          *  Of the aliased sources a qualifier names, the ones SQLite reads the column from: those
          *  declaring it, or else, for a name of the row id, those that have one.
          */
+        /** `qualifierAlias` among the aliases of one query, the one at hand or one around it. */
+        const TableAliasInfo* qualifierAliasIn(const SqlNameMap<TableAliasInfo>& activeAliases,
+                                               const std::vector<FromSourceAlias>& sourceAliases,
+                                               const std::vector<std::string>& writtenWithoutAlias,
+                                               const QualifiedColumnRefNode& reference) const;
+
         std::vector<const TableAliasInfo*> sourcesAnsweringFor(const std::vector<const TableAliasInfo*>& sources,
                                                                std::string_view columnName) const;
 

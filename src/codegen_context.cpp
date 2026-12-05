@@ -296,6 +296,17 @@ namespace sqlite2orm {
                 return nullptr;
             }
             const std::string tableKey(qualifiedRef->tableName);
+            // A correlated column is a member of the struct the enclosing query names it by.
+            if (const ColumnNameScope* enclosing = this->qualifierEnclosingScope(*qualifiedRef)) {
+                if (const TableAliasInfo* alias = this->qualifierAlias(*qualifiedRef)) {
+                    return this->findStructColumn(alias->baseStructName, qualifiedRef->columnName);
+                }
+                const auto fromIterator = enclosing->fromTableAliasToStructName.find(tableKey);
+                return this->findStructColumn(fromIterator != enclosing->fromTableAliasToStructName.end()
+                                                  ? fromIterator->second
+                                                  : enclosing->structName,
+                                              qualifiedRef->columnName);
+            }
             if (const auto aliasIterator = this->activeTableAliases.find(tableKey);
                 aliasIterator != this->activeTableAliases.end()) {
                 const TableAliasInfo* alias = this->qualifierAlias(*qualifiedRef);
@@ -449,20 +460,38 @@ namespace sqlite2orm {
     }
 
     const TableAliasInfo* CodeGeneratorContext::qualifierAlias(const QualifiedColumnRefNode& reference) const {
-        const auto aliasIt = this->activeTableAliases.find(reference.tableName);
-        if (aliasIt == this->activeTableAliases.end()) {
+        // A correlated column is written in the names of the query it is a column of.
+        if (const ColumnNameScope* enclosing = this->qualifierEnclosingScope(reference)) {
+            return this->qualifierAliasIn(enclosing->activeTableAliases,
+                                          enclosing->fromSourceAliases,
+                                          enclosing->sourcesWrittenWithoutAlias,
+                                          reference);
+        }
+        return this->qualifierAliasIn(this->activeTableAliases,
+                                      this->fromSourceAliases,
+                                      this->sourcesWrittenWithoutAlias,
+                                      reference);
+    }
+
+    const TableAliasInfo* CodeGeneratorContext::qualifierAliasIn(const SqlNameMap<TableAliasInfo>& activeAliases,
+                                                                 const std::vector<FromSourceAlias>& sourceAliases,
+                                                                 const std::vector<std::string>& writtenWithoutAlias,
+                                                                 const QualifiedColumnRefNode& reference) const {
+        const auto aliasIt = activeAliases.find(reference.tableName);
+        if (aliasIt == activeAliases.end()) {
             return nullptr;
         }
         const TableAliasInfo* alias = &aliasIt->second;
         // Of the sources the qualifier names, SQLite takes the one declaring the column.
-        const auto sources = sourcesAliasedAs(this->fromSourceAliases, reference.tableName);
+        const auto sources = sourcesAliasedAs(sourceAliases, reference.tableName);
         if (sources.size() > 1u) {
             const auto declaring = this->sourcesAnsweringFor(sources, reference.columnName);
             if (declaring.size() == 1u) {
                 alias = declaring.front();
             }
         }
-        if (this->isWrittenWithoutAlias(*alias)) {
+        if (std::find(writtenWithoutAlias.begin(), writtenWithoutAlias.end(), alias->ormAliasType) !=
+            writtenWithoutAlias.end()) {
             return nullptr;
         }
         return alias;

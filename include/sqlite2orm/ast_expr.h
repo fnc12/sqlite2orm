@@ -392,6 +392,7 @@ namespace sqlite2orm {
     struct OverClause;
 
     struct FunctionCallNode : AstNode {
+        /** The name the call stands for, unquoted: SQLite reads `"abs"(1)` as a call of `abs`. */
         std::string name;
         std::vector<AstNodePointer> arguments;
         bool distinct = false;
@@ -399,6 +400,12 @@ namespace sqlite2orm {
         /** Optional `FILTER (WHERE expr)` before `OVER`. */
         AstNodePointer filterWhere;
         std::unique_ptr<OverClause> over;
+        /**
+         *  The name as the source spells it, quotes and all, so a warning about the call
+         *  underlines the name it is about. Empty for a call built by hand rather than parsed; it
+         *  takes no part in equality, exactly as `AstNode::sourceSpan` does not.
+         */
+        SourceSpan nameSpan;
 
         FunctionCallNode(std::string name,
                          std::vector<AstNodePointer> arguments,
@@ -406,6 +413,11 @@ namespace sqlite2orm {
                          bool star,
                          SourceLocation location) :
             AstNode(location), name(std::move(name)), arguments(std::move(arguments)), distinct(distinct), star(star) {}
+
+        /** The name as written when the call was parsed, else the name itself. */
+        std::string_view writtenName() const {
+            return this->nameSpan.text.empty() ? std::string_view(this->name) : std::string_view(this->nameSpan.text);
+        }
 
         bool operator==(const AstNode& other) const override;
     };

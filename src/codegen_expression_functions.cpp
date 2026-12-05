@@ -52,9 +52,7 @@ namespace sqlite2orm {
         } else {
             CustomFunctionUse customUse;
             if (customFunction) {
-                // SQLite looks the function up by the name the call stands for, not by its
-                // spelling: one registered as `"my agg"` answers no call to `"my agg"`.
-                customUse.sqlName = unquotedIdentifier(funcCall->name);
+                customUse.sqlName = funcCall->name;
                 customUse.structName = toStructName(funcCall->name);
             }
             SpannedCode argList;

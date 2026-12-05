@@ -4059,3 +4059,21 @@ TEST_CASE("runtime: a view field over a double-quoted string reads the string ba
     REQUIRE(viewFieldValues(std::string(schema) + " INSERT INTO t VALUES (1);", viewStruct) ==
             std::vector<std::string>{"abc"});
 }
+
+// A built-in called by a quoted name is the built-in: over a = 1, 2, 3 sqlite3 3.51.0 answers
+// `SELECT "abs"(a - 2)` with 1,0,1, `SELECT "count"(*)` with 3 and `SELECT "iif"(a > 1, a, 0)`
+// with 0,2,3. The calls used to be generated as user-defined function stubs registered under the
+// quoted spelling, which nothing calls.
+TEST_CASE("runtime: a built-in function called by a quoted name reads what sqlite3 reads") {
+    const std::vector<std::string> statements{
+        generate("SELECT \"abs\"(a - 2) FROM users;"),
+        generate("SELECT \"count\"(*) FROM users;"),
+        generate("SELECT \"iif\"(a > 1, a, 0) FROM users;"),
+    };
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select(sqlite_orm::abs(c(&Users::a) - 2));",
+                              "auto rows = storage.select(count<Users>());",
+                              "auto rows = storage.select(iif(c(&Users::a) > 1, &Users::a, 0));",
+                          });
+    REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"1,0,1", "3", "0,2,3"});
+}

@@ -7,6 +7,7 @@
 
 #include <cctype>
 #include <string_view>
+#include <utility>
 
 namespace sqlite2orm {
 
@@ -379,6 +380,7 @@ namespace sqlite2orm {
         const auto savedTableAliases = this->context.fromTableAliasToStructName;
         auto savedStatementTableAlias = std::move(this->context.statementTableAlias);
         this->context.statementTableAlias.reset();
+        auto savedStatementTableName = std::exchange(this->context.statementTableName, updateNode.tableName);
         if (updateNode.alias) {
             this->context.fromTableAliasToStructName[*updateNode.alias] = tableStruct;
             this->context.statementTableAlias =
@@ -417,6 +419,7 @@ namespace sqlite2orm {
         this->context.structName = savedStruct;
         this->context.fromTableAliasToStructName = savedTableAliases;
         this->context.statementTableAlias = std::move(savedStatementTableAlias);
+        this->context.statementTableName = std::move(savedStatementTableName);
         return spannedResult(std::move(code), std::move(dps), std::move(warnings));
     }
 
@@ -436,6 +439,7 @@ namespace sqlite2orm {
         const auto savedTableAliases = this->context.fromTableAliasToStructName;
         auto savedStatementTableAlias = std::move(this->context.statementTableAlias);
         this->context.statementTableAlias.reset();
+        auto savedStatementTableName = std::exchange(this->context.statementTableName, deleteNode.tableName);
         if (deleteNode.alias) {
             this->context.fromTableAliasToStructName[*deleteNode.alias] = tableStruct;
             this->context.statementTableAlias =
@@ -458,6 +462,7 @@ namespace sqlite2orm {
         this->context.structName = savedStruct;
         this->context.fromTableAliasToStructName = savedTableAliases;
         this->context.statementTableAlias = std::move(savedStatementTableAlias);
+        this->context.statementTableName = std::move(savedStatementTableName);
         return spannedResult(std::move(code), std::move(dps), std::move(warnings));
     }
 

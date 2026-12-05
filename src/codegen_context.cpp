@@ -621,7 +621,10 @@ namespace sqlite2orm {
 
     const ColumnNameScope*
     CodeGeneratorContext::qualifierEnclosingScope(const QualifiedColumnRefNode& reference) const {
-        if (this->enclosingColumnNameScopes.empty() || this->constraintColumnsTableIsBeingGenerated()) {
+        // The column of the enclosing query is generated in that query's names, which answer for
+        // the qualifier themselves.
+        if (this->enclosingColumnNameScopes.empty() || this->constraintColumnsTableIsBeingGenerated() ||
+            this->generatingCorrelatedColumn) {
             return nullptr;
         }
         if (this->fromTableAliasToStructName.find(reference.tableName) != this->fromTableAliasToStructName.end()) {
@@ -635,6 +638,13 @@ namespace sqlite2orm {
             for (auto scope = this->enclosingColumnNameScopes.rbegin(); scope != this->enclosingColumnNameScopes.rend();
                  ++scope) {
                 if (sourceNamedBy(scope->sourceTables, scope->columnSources, reference.tableName)) {
+                    return &*scope;
+                }
+                // An UPDATE or a DELETE names the one table it changes, by that table's name where
+                // it writes no alias: `users.a` of `DELETE FROM users WHERE EXISTS (SELECT 1 FROM
+                // users x WHERE x.a = users.a)` is the row being deleted.
+                if (!scope->sourceTables && this->statementTableName && !this->statementTableAlias &&
+                    normalizeSqlIdentifier(*this->statementTableName) == normalizeSqlIdentifier(reference.tableName)) {
                     return &*scope;
                 }
             }
@@ -658,6 +668,11 @@ namespace sqlite2orm {
         auto writtenWithoutAlias = [](const std::vector<std::string>& written, const TableAliasInfo& alias) {
             return std::find(written.begin(), written.end(), alias.ormAliasType) != written.end();
         };
+        // The row of an UPDATE or a DELETE is reached by its table's name only where no nearer
+        // FROM names a source so.
+        if (!scope.sourceTables) {
+            return std::nullopt;
+        }
         std::string tableStruct;
         std::string tableName;
         if (const auto aliasIt = scope.activeTableAliases.find(reference.tableName);

@@ -680,6 +680,30 @@ namespace sqlite2orm {
                                                                 const ReferencedColumnResolver& resolveColumn);
 
         /**
+         *  The type of a call that spells its result type — `json_extract<std::string>`, a
+         *  `coalesce<std::string>` over arguments with no common type, a `nullif<int64_t>` typed by
+         *  its first argument: sqlite_orm types such a call exactly as spelled, never nullably,
+         *  and so does a call around it. Empty for a call sqlite_orm types out of its arguments.
+         *  Checked against the pinned headers: `coalesce(nullif<int64_t>(&T::a, "x"), "y")` does
+         *  not compile, `coalesce<std::string>(nullif<int64_t>(&T::a, "x"), "y")` does.
+         */
+        std::optional<ArgumentCppType> spelledCallCppType(const FunctionCallNode& functionCall,
+                                                          const ReferencedColumnResolver& resolveColumn) {
+            std::string spelledType = functionCallSpelledResultType(functionCall, resolveColumn);
+            if (spelledType.empty()) {
+                return std::nullopt;
+            }
+            std::string description = "a `" + toLowerAscii(functionCall.name) + "` call typed `" + spelledType + "`";
+            if (spelledType == "std::string") {
+                return ArgumentCppType{ArgumentTypeKind::text, {}, {}, std::move(description)};
+            }
+            if (spelledType == "std::vector<char>") {
+                return ArgumentCppType{ArgumentTypeKind::blob, {}, {}, std::move(description)};
+            }
+            return ArgumentCppType{ArgumentTypeKind::arithmetic, {}, std::move(spelledType), std::move(description)};
+        }
+
+        /**
          *  The value an `std::unique_ptr` call holds, as the pinned headers declare it: `double`
          *  for `abs`, `sum`, `median` and the `percentile` aggregates — but the integer SQLite
          *  answers `sum` and `abs` of an integer argument with —, `sqlite_int64` for
@@ -742,16 +766,21 @@ namespace sqlite2orm {
         /**
          *  The C++ type a call argument is generated as, for the kinds of argument the generated
          *  code names the type of: a constant, spelled out in the call itself, a column, read back
-         *  as the field the generated struct declares for it, and a call sqlite_orm declares
-         *  `std::unique_ptr` — see `generatedUniquePointerCall`. Every other argument — a nested
-         *  call, an operator, a bind parameter, a subquery — is typed by sqlite_orm out of what it
-         *  is built over, which is not answered here, and a call holding one is left as it is
-         *  generated.
+         *  as the field the generated struct declares for it, a call sqlite_orm declares
+         *  `std::unique_ptr` — see `generatedUniquePointerCall` — and a call that spells its result
+         *  type — see `spelledCallCppType`. Every other argument — any other nested call, an
+         *  operator, a bind parameter, a subquery — is typed by sqlite_orm out of what it is built
+         *  over, which is not answered here, and a call holding one is left as it is generated.
          */
         std::optional<ArgumentCppType> generatedArgumentCppType(const AstNode& argument,
                                                                 const ReferencedColumnResolver& resolveColumn) {
             if (const FunctionCallNode* pointerCall = generatedUniquePointerCall(argument)) {
                 return uniquePointerCallCppType(*pointerCall, resolveColumn);
+            }
+            if (const FunctionCallNode* functionCall = generatedResultCall(argument)) {
+                if (std::optional<ArgumentCppType> type = spelledCallCppType(*functionCall, resolveColumn)) {
+                    return type;
+                }
             }
             if (const std::optional<GeneratedValueCppType> valueType = generatedValueCppType(argument)) {
                 const std::optional<ArgumentTypeKind> kind = constantValueKind(*valueType);

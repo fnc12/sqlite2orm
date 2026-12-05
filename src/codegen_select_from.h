@@ -67,5 +67,7 @@ namespace sqlite2orm {
                                    std::string_view starRowType);
     std::vector<std::string> fromSourceTables(const SelectNode& selectNode, const CodeGeneratorContext& context);
     std::vector<ColumnSource> fromColumnSources(const SelectNode& selectNode, CodeGeneratorContext& context);
+    std::vector<CodegenWarning> cteReadUnderSeveralNamesWarnings(const SelectNode& selectNode,
+                                                                 const std::vector<ColumnSource>& columnSources);
 
 }  // namespace sqlite2orm

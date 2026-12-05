@@ -188,6 +188,10 @@ namespace sqlite2orm {
                 }
             }
             this->context.selectColumnSources = fromColumnSources(selectNode, this->context);
+            for (CodegenWarning& warning:
+                 cteReadUnderSeveralNamesWarnings(selectNode, *this->context.selectColumnSources)) {
+                selectWarnings.push_back(std::move(warning));
+            }
         }
 
         std::optional<std::string> implicitCte;

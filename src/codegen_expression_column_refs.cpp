@@ -196,9 +196,11 @@ namespace sqlite2orm {
                 std::string(qualifiedRef->tableName) + "` only");
         }
         // The qualifier names a CTE — itself, or the alias a FROM reads it under: `x.nm` of
-        // `FROM c AS x` is `c`'s column. sqlite_orm takes no alias for a CTE, so the column is
-        // written the way it is with no qualifier, and the struct behind the CTE's typedef has
-        // no member of it to name.
+        // `FROM c AS x` is `c`'s column. Generated code writes no alias for a CTE source (sqlite_orm
+        // has `alias_column<alias_a<cte_0>>`, the FROM does not write it yet), so the column is
+        // written the way it is with no qualifier — the struct behind the CTE's typedef has no
+        // member of it to name. A FROM reading one CTE under two names is warned of where the FROM is
+        // generated (`cteReadUnderSeveralNamesWarnings`).
         if (const std::optional<std::string> cteTableKey = this->context.qualifierCteTableKey(*qualifiedRef)) {
             CodeGenResult cteColumn =
                 this->generateCteColumnRef(qualifiedRef->columnName,

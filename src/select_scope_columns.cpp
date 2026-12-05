@@ -10,7 +10,7 @@ namespace sqlite2orm {
                                            const CodeGeneratorContext& context,
                                            ReferencedColumnResolver enclosingResolver) :
         context(context), enclosingResolver(std::move(enclosingResolver)),
-        columnNameScope{{}, {}, {}, {}, std::vector<std::string>()} {
+        columnNameScope{{}, {}, {}, {}, std::vector<std::string>(), std::vector<ColumnSource>()} {
         bool firstItem = true;
         for (const FromClauseItem& fromItem: selectNode.fromClause) {
             // A derived table and a table-valued function name no table of the schema, and a CTE
@@ -19,8 +19,9 @@ namespace sqlite2orm {
             const bool named = !fromItem.table.derivedSelect && fromItem.table.tableFunctionArgs.empty();
             const std::string sourceName = named ? stripIdentifierQuotes(fromItem.table.tableName) : std::string();
             const std::string sourceKey = normalizeSqlIdentifier(sourceName);
-            const bool opaque = !named || context.activeCteTypedefByTableKey.find(sourceKey) !=
-                                              context.activeCteTypedefByTableKey.end();
+            const bool cte =
+                named && context.activeCteTypedefByTableKey.find(sourceKey) != context.activeCteTypedefByTableKey.end();
+            const bool opaque = !named || cte;
             if (fromItem.table.alias) {
                 const std::string aliasKey = normalizeSqlIdentifier(*fromItem.table.alias);
                 if (opaque) {
@@ -30,6 +31,9 @@ namespace sqlite2orm {
                 }
             }
             this->columnNameScope.sourceTables->push_back(opaque ? std::string() : sourceName);
+            // `scopeDeclaresColumn` reads the columns of a CTE by its key.
+            this->columnNameScope.columnSources->push_back(
+                ColumnSource{{}, std::nullopt, cte ? std::optional<std::string>(sourceKey) : std::nullopt});
             if (opaque) {
                 if (!sourceKey.empty()) {
                     this->opaqueNames.insert(sourceKey);

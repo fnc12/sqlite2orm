@@ -74,10 +74,11 @@ namespace sqlite2orm {
          *  a column of is the string between the quotes. This is the rule
          *  `CodeGeneratorContext::columnAsStringLiteral` writes the name as a C++ string by,
          *  answered for this select's result columns from outside its scope — where no alias of
-         *  the select is visible yet, so `SELECT 1 AS a, "a"` reads 'a' as well. A source whose
-         *  columns the batch does not say — a CTE, a derived table, a table it never declared — may
-         *  declare the name, and so may the query around a subquery, so a scope with either reads
-         *  the name as a column.
+         *  the select is visible yet, so `SELECT 1 AS a, "a"` reads 'a' as well. A CTE declares the
+         *  columns its definition names. A source whose columns the batch does not say — a CTE with
+         *  a `*` or an unnamed expression, a derived table, a table it never declared — may declare
+         *  the name, and so may the query around a subquery, so a scope with either reads the name
+         *  as a column.
          */
         bool readsAsStringLiteral(std::string_view columnName) const;
 

@@ -542,6 +542,31 @@ TEST_CASE("codegen: a view column over a call with a spelled result type takes t
                  11}});
 }
 
+// NULLIF answers with its first argument or with NULL, so the field of a view column computed with
+// one over arguments without a common type is the first argument's type, just as the call spells
+// it — not the text the two arguments would fold to.
+TEST_CASE("codegen: a view column over NULLIF takes the type of its first argument") {
+    const auto result = generateLastOfBatch(
+        "CREATE TABLE t(i INTEGER, r REAL, b TEXT);\n"
+        "CREATE VIEW v AS SELECT nullif(i, r) AS c1, nullif(r, b) AS c2, nullif(b, i) AS c3 FROM t;");
+    REQUIRE(result.code ==
+            "struct [[= \"v\"_orm_name]] V {\n"
+            "    std::optional<int64_t> c1;\n"
+            "    std::optional<double> c2;\n"
+            "    std::optional<std::string> c3;\n"
+            "};\n"
+            "\n"
+            "auto storage = make_storage(\"\",\n"
+            "    make_view<V>(select(columns(nullif<int64_t>(&T::i, &T::r), nullif<double>(&T::r, &T::b), "
+            "nullif<std::string>(&T::b, &T::i)))));");
+    REQUIRE(result.warnings ==
+            std::vector<CodegenWarning>{
+                {"CREATE VIEW v: sqlite_orm views use C++26 reflection (make_view + [[= \"…\"_orm_name]]); this code "
+                 "requires C++26 and will not compile under the selected C++ standard",
+                 SourceLocation{2, 1},
+                 11}});
+}
+
 TEST_CASE("codegen: CREATE VIEW - a hex literal too big leaves the view ungenerated") {
     auto result = generateFull("CREATE VIEW v AS SELECT 0x10000000000000000;");
     REQUIRE(result.code == "/* CREATE VIEW v — not supported for sqlite_orm */");

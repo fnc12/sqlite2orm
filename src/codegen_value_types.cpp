@@ -680,6 +680,30 @@ namespace sqlite2orm {
                                                                 const ReferencedColumnResolver& resolveColumn);
 
         /**
+         *  The type of a call that spells its result type — `json_extract<std::string>`, a
+         *  `coalesce<std::string>` over arguments with no common type, a `nullif<int64_t>` typed by
+         *  its first argument: sqlite_orm types such a call exactly as spelled, never nullably,
+         *  and so does a call around it. Empty for a call sqlite_orm types out of its arguments.
+         *  Checked against the pinned headers: `coalesce(nullif<int64_t>(&T::a, "x"), "y")` does
+         *  not compile, `coalesce<std::string>(nullif<int64_t>(&T::a, "x"), "y")` does.
+         */
+        std::optional<ArgumentCppType> spelledCallCppType(const FunctionCallNode& functionCall,
+                                                          const ReferencedColumnResolver& resolveColumn) {
+            std::string spelledType = functionCallSpelledResultType(functionCall, resolveColumn);
+            if (spelledType.empty()) {
+                return std::nullopt;
+            }
+            std::string description = "a `" + toLowerAscii(functionCall.name) + "` call typed `" + spelledType + "`";
+            if (spelledType == "std::string") {
+                return ArgumentCppType{ArgumentTypeKind::text, {}, {}, std::move(description)};
+            }
+            if (spelledType == "std::vector<char>") {
+                return ArgumentCppType{ArgumentTypeKind::blob, {}, {}, std::move(description)};
+            }
+            return ArgumentCppType{ArgumentTypeKind::arithmetic, {}, std::move(spelledType), std::move(description)};
+        }
+
+        /**
          *  The value an `std::unique_ptr` call holds, as the pinned headers declare it: `double`
          *  for `abs`, `sum`, `median` and the `percentile` aggregates — but the integer SQLite
          *  answers `sum` and `abs` of an integer argument with —, `sqlite_int64` for
@@ -742,16 +766,21 @@ namespace sqlite2orm {
         /**
          *  The C++ type a call argument is generated as, for the kinds of argument the generated
          *  code names the type of: a constant, spelled out in the call itself, a column, read back
-         *  as the field the generated struct declares for it, and a call sqlite_orm declares
-         *  `std::unique_ptr` — see `generatedUniquePointerCall`. Every other argument — a nested
-         *  call, an operator, a bind parameter, a subquery — is typed by sqlite_orm out of what it
-         *  is built over, which is not answered here, and a call holding one is left as it is
-         *  generated.
+         *  as the field the generated struct declares for it, a call sqlite_orm declares
+         *  `std::unique_ptr` — see `generatedUniquePointerCall` — and a call that spells its result
+         *  type — see `spelledCallCppType`. Every other argument — any other nested call, an
+         *  operator, a bind parameter, a subquery — is typed by sqlite_orm out of what it is built
+         *  over, which is not answered here, and a call holding one is left as it is generated.
          */
         std::optional<ArgumentCppType> generatedArgumentCppType(const AstNode& argument,
                                                                 const ReferencedColumnResolver& resolveColumn) {
             if (const FunctionCallNode* pointerCall = generatedUniquePointerCall(argument)) {
                 return uniquePointerCallCppType(*pointerCall, resolveColumn);
+            }
+            if (const FunctionCallNode* functionCall = generatedResultCall(argument)) {
+                if (std::optional<ArgumentCppType> type = spelledCallCppType(*functionCall, resolveColumn)) {
+                    return type;
+                }
             }
             if (const std::optional<GeneratedValueCppType> valueType = generatedValueCppType(argument)) {
                 const std::optional<ArgumentTypeKind> kind = constantValueKind(*valueType);
@@ -911,14 +940,34 @@ namespace sqlite2orm {
              *  takes part — takes part. A NULL carries no value type — SQLite's answer for such a
              *  call is always another argument — so it does not take part in this, and neither
              *  does the `std::optional` wrapper a nullable column arrives in: the value read back
-             *  is the number either way. Where this is set the call is read back as that very
-             *  number, and nothing about it is worth reporting.
+             *  is the number either way. A NULLIF sets it to the value type of its first
+             *  argument instead, a text or a BLOB included — see `commonArgumentTypeClash`. Where
+             *  this is set the call is read back as that very type, and nothing about it is worth
+             *  reporting.
              */
             std::string narrowedResultType;
         };
 
-        std::optional<CommonArgumentTypeClash> commonArgumentTypeClash(const FunctionCallNode& functionCall,
-                                                                       const ReferencedColumnResolver& resolveColumn) {
+        /**
+         *  The C++ type of the value an argument carries — its number, `std::string` for a text,
+         *  `std::vector<char>` for a BLOB — and empty for a NULL, which carries none.
+         */
+        std::string_view argumentValueType(const ArgumentCppType& type) {
+            switch (type.kind) {
+                case ArgumentTypeKind::null:
+                    return {};
+                case ArgumentTypeKind::arithmetic:
+                    return type.arithmeticType;
+                case ArgumentTypeKind::text:
+                    return "std::string";
+                case ArgumentTypeKind::blob:
+                    return "std::vector<char>";
+            }
+            return {};
+        }
+
+        std::optional<CommonArgumentTypeClash> reducedArgumentTypeClash(const FunctionCallNode& functionCall,
+                                                                        const ReferencedColumnResolver& resolveColumn) {
             if (functionCall.star || functionCall.over || functionCall.filterWhere) {
                 // A star names no arguments to reduce at all, and a call written with an OVER or a
                 // FILTER comes out wrapped in an `over_t` or a `filtered_aggregate_function_t`
@@ -1006,20 +1055,10 @@ namespace sqlite2orm {
             // `double` has no number over it, and neither does a text or a BLOB.
             std::string widest;
             for (const ArgumentCppType& type: types) {
-                std::string_view valueType;
-                switch (type.kind) {
-                    case ArgumentTypeKind::null:
-                        // A NULL is no value of its own: SQLite answers with one of the others.
-                        continue;
-                    case ArgumentTypeKind::arithmetic:
-                        valueType = type.arithmeticType;
-                        break;
-                    case ArgumentTypeKind::text:
-                        valueType = "std::string";
-                        break;
-                    case ArgumentTypeKind::blob:
-                        valueType = "std::vector<char>";
-                        break;
+                const std::string_view valueType = argumentValueType(type);
+                if (valueType.empty()) {
+                    // A NULL is no value of its own: SQLite answers with one of the others.
+                    continue;
                 }
                 if (widest.empty()) {
                     widest = std::string(valueType);
@@ -1035,6 +1074,40 @@ namespace sqlite2orm {
             }
             if (widest == "bool" || widest == "int" || widest == "int64_t" || widest == "double") {
                 clash->narrowedResultType = std::move(widest);
+            }
+            return clash;
+        }
+
+        /**
+         *  The clash `reducedArgumentTypeClash` finds in a call, with the type a NULLIF answers
+         *  with in place of the one its arguments fold to. sqlite_orm declares NULLIF
+         *  `common_argument_type<0, 1>` like IFNULL, but SQLite answers it with its first argument
+         *  or with NULL and never with the second one: `typeof(nullif(1, 'x'))` is `integer`,
+         *  `typeof(nullif('1', 1))` is `text` and `typeof(nullif(x'01', 1))` is `blob` (3.51). So
+         *  the type spelled is the value type of the first argument wherever it is known, and the
+         *  second one decides nothing about it. A first argument that is a NULL carries no value
+         *  type — the call answers NULL whatever is spelled — and keeps the folded one.
+         */
+        std::optional<CommonArgumentTypeClash> commonArgumentTypeClash(const FunctionCallNode& functionCall,
+                                                                       const ReferencedColumnResolver& resolveColumn) {
+            std::optional<CommonArgumentTypeClash> clash = reducedArgumentTypeClash(functionCall, resolveColumn);
+            if (!clash || toLowerAscii(functionCall.name) != "nullif" || functionCall.arguments.empty() ||
+                !functionCall.arguments.front()) {
+                return clash;
+            }
+            const AstNode& firstArgument = *functionCall.arguments.front();
+            std::optional<ArgumentCppType> firstType = generatedArgumentCppType(firstArgument, resolveColumn);
+            if (!firstType) {
+                // An `avg`, a `count` is typed only next to an `std::unique_ptr` argument, and a
+                // clash with an untyped first argument is only found next to one.
+                firstType = plainValueCallCppType(firstArgument);
+            }
+            if (!firstType) {
+                return clash;
+            }
+            const std::string_view valueType = argumentValueType(*firstType);
+            if (!valueType.empty()) {
+                clash->narrowedResultType = std::string(valueType);
             }
             return clash;
         }
@@ -1144,9 +1217,9 @@ namespace sqlite2orm {
         }
         const std::optional<CommonArgumentTypeClash> clash = commonArgumentTypeClash(*functionCall, resolveColumn);
         if (!clash || !clash->narrowedResultType.empty()) {
-            // A call whose arguments all carry a number is read back as that number, which is
-            // what a call with a common type would have answered too; there is nothing lost to
-            // report.
+            // A call whose arguments all carry a number is read back as that number, and a
+            // NULLIF as the value its first argument carries, which is what a call with a common
+            // type would have answered too; there is nothing lost to report.
             return std::nullopt;
         }
         const std::string lowerName = toLowerAscii(functionCall->name);

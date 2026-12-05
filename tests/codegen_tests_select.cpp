@@ -1431,10 +1431,34 @@ TEST_CASE("codegen: a result column typed by the common type of its arguments re
 
     // NULLIF is NULL whenever its two arguments are equal, and the `std::optional` sqlite_orm
     // wrapped its deduced type in is gone with that type, so the widening of a result column that
-    // can be NULL is what carries the NULL now.
+    // can be NULL is what carries the NULL now. SQLite answers NULLIF with its first argument or
+    // with NULL, never with the second one, so the type spelled is the first argument's and the
+    // text read back is the text the call answers: there is nothing lost to report.
     result = generateFull("SELECT nullif('x', 1);");
     REQUIRE(result.code == "auto rows = storage.select(as_optional(nullif<std::string>(\"x\", 1)));");
-    REQUIRE(result.warnings == typeWarning("nullif", "std::string", "a `const char*`", "an `int`", 8));
+    REQUIRE(result.warnings.empty());
+
+    // The same goes for a number first: `typeof(nullif(1, 'x'))` is `integer` (sqlite3 3.51), and
+    // the number is read back as itself, not as its digits.
+    result = generateFull("SELECT nullif(1, 'x');");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(nullif<int>(1, \"x\")));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateFull("SELECT nullif(2.5, x'01');");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(nullif<double>(2.5, std::vector<char>{'\\x01'})));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateFull("SELECT nullif(x'01', 1);");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(nullif<std::vector<char>>(std::vector<char>{'\\x01'}, 1)));");
+    REQUIRE(result.warnings.empty());
+
+    // Two nullable columns of different types have no common type either; the first one's number
+    // is still what the call answers.
+    result = generateLastOfBatch("CREATE TABLE t(i INTEGER, r REAL); SELECT nullif(i, r), nullif(r, i) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(columns(as_optional(nullif<int64_t>(&T::i, &T::r)), "
+                           "as_optional(nullif<double>(&T::r, &T::i))));");
+    REQUIRE(result.warnings.empty());
 
     result = generateFull("SELECT iif(1, 'x', 2);");
     REQUIRE(result.code == "auto rows = storage.select(iif<std::string>(1, \"x\", 2));");
@@ -1588,6 +1612,70 @@ TEST_CASE("codegen: a result column over schema columns of two C++ types spells 
     result = generateLastOfBatch("CREATE TABLE t(b TEXT); CREATE TABLE u(b INTEGER); SELECT coalesce(b, 1) FROM u;");
     REQUIRE(result.code == "auto rows = storage.select(coalesce(&U::b, 1));");
     REQUIRE(result.warnings.empty());
+}
+
+// A call that spells its result type — a NULLIF typed by its first argument, a `json_extract` —
+// is typed exactly as spelled, and a call around it reduces with that type: an `int64_t` next to
+// a `const char*` has no common type wherever it comes from. Checked against the pinned headers:
+// `coalesce(nullif<int64_t>(&T::a, "x"), "y")` does not compile, the `coalesce<std::string>` does.
+TEST_CASE("codegen: a call around a call that spells its result type reduces with that type") {
+    const std::string schema = "CREATE TABLE t(a INTEGER NOT NULL, i INTEGER, r REAL); ";
+    const auto warning = [](std::string_view name, std::string_view first, std::string_view second) {
+        return "result column computed with `" + std::string(name) +
+               "` comes back as text: sqlite_orm types the call as the common C++ type of its arguments, and " +
+               std::string(first) + " next to " + std::string(second) + " has none, so the call is generated as `" +
+               std::string(name) +
+               "<std::string>(…)` — a number comes back as its digits. Spell the result type the call answers "
+               "with where it is known";
+    };
+
+    auto result = generateLastOfBatch(schema + "SELECT coalesce(nullif(a, 'x'), 'y') FROM t;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(coalesce<std::string>(nullif<int64_t>(&T::a, \"x\"), \"y\")));");
+    REQUIRE(result.warnings.size() == 1);
+    REQUIRE(result.warnings.at(0).message == warning("coalesce", "a `nullif` call typed `int64_t`", "a `const char*`"));
+
+    result = generateLastOfBatch(schema + "SELECT ifnull(nullif(a, 'x'), 'y') FROM t;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(ifnull<std::string>(nullif<int64_t>(&T::a, \"x\"), \"y\")));");
+    REQUIRE(result.warnings.size() == 1);
+    REQUIRE(result.warnings.at(0).message == warning("ifnull", "a `nullif` call typed `int64_t`", "a `const char*`"));
+
+    result = generateLastOfBatch(schema + "SELECT iif(1, nullif(a, 'x'), 'y') FROM t;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(iif<std::string>(1, nullif<int64_t>(&T::a, \"x\"), \"y\")));");
+    REQUIRE(result.warnings.size() == 1);
+    REQUIRE(result.warnings.at(0).message == warning("iif", "a `nullif` call typed `int64_t`", "a `const char*`"));
+
+    // The outer NULLIF answers with the inner one, so it is typed by it too, and nothing is lost.
+    result = generateLastOfBatch(schema + "SELECT nullif(nullif(a, 'x'), 'y') FROM t;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(nullif<int64_t>(nullif<int64_t>(&T::a, \"x\"), \"y\")));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch(schema + "SELECT coalesce(nullif(i, r), 'y') FROM t;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(coalesce<std::string>(nullif<int64_t>(&T::i, &T::r), \"y\")));");
+    REQUIRE(result.warnings.size() == 1);
+    REQUIRE(result.warnings.at(0).message == warning("coalesce", "a `nullif` call typed `int64_t`", "a `const char*`"));
+
+    // An `int64_t` next to a `double` has a common type, and the call spells none.
+    result = generateLastOfBatch(schema + "SELECT coalesce(nullif(i, 'x'), 2.5) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce(nullif<int64_t>(&T::i, \"x\"), 2.5));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateFull("SELECT coalesce(nullif(1, 'x'), 'y');");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(coalesce<std::string>(nullif<int>(1, \"x\"), \"y\")));");
+    REQUIRE(result.warnings.size() == 1);
+    REQUIRE(result.warnings.at(0).message == warning("coalesce", "a `nullif` call typed `int`", "a `const char*`"));
+
+    result = generateFull("SELECT coalesce(json_extract('{\"x\":5}', '$.x'), 1);");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>("
+                           "json_extract<std::string>(\"{\\\"x\\\":5}\", \"$.x\"), 1)));");
+    REQUIRE(result.warnings.size() == 1);
+    REQUIRE(result.warnings.at(0).message ==
+            warning("coalesce", "a `json_extract` call typed `std::string`", "an `int`"));
 }
 
 // sqlite_orm declares `sum`, `max`, `min`, `abs` and the other nullable aggregates `std::unique_ptr`,

@@ -63,6 +63,7 @@ namespace sqlite2orm {
         // parent sorted after its child, and one naming no column of the parent stands for that
         // parent's PRIMARY KEY, which only its columns tell.
         std::map<std::string, std::vector<SourceTableColumn>> sourceTables;
+        std::set<std::string> sourceTablesWithoutRowid;
         for (const auto& row: rows) {
             if (row.type != "table" || row.sql.empty()) {
                 continue;
@@ -72,8 +73,11 @@ namespace sqlite2orm {
                 Parser parser;
                 const ParseResult parseResult = parser.parse(tokenizer.tokenize(row.sql));
                 if (const auto* createTable = dynamic_cast<const CreateTableNode*>(parseResult.astNodePointer.get())) {
-                    sourceTables[normalizeSqlIdentifier(stripIdentifierQuotes(createTable->tableName))] =
-                        sourceTableColumnsFromCreateTable(*createTable);
+                    const std::string tableKey = normalizeSqlIdentifier(stripIdentifierQuotes(createTable->tableName));
+                    sourceTables[tableKey] = sourceTableColumnsFromCreateTable(*createTable);
+                    if (createTable->withoutRowid) {
+                        sourceTablesWithoutRowid.insert(tableKey);
+                    }
                 }
             } catch (const TokenizeError&) {
                 // The statement reports the error when it is generated below.
@@ -90,7 +94,7 @@ namespace sqlite2orm {
             one.meta.name = row.name;
             one.meta.tableName = row.tableName;
             one.meta.sql = row.sql;
-            one.pipeline = processSqlWithSourceTables(one.meta.sql, policy, sourceTables);
+            one.pipeline = processSqlWithSourceTables(one.meta.sql, policy, sourceTables, sourceTablesWithoutRowid);
             out.statements.push_back(std::move(one));
         }
         return out;

@@ -103,8 +103,16 @@ namespace sqlite2orm {
         return "&" + baseIterator->second + "::" + this->structColumnMember(baseIterator->second, columnName);
     }
 
-    void CodeGeneratorContext::registerSourceTable(std::string_view tableName, std::vector<SourceTableColumn> columns) {
-        this->sourceTableColumnsByNormalizedName[normalizeSqlIdentifier(tableName)] = std::move(columns);
+    void CodeGeneratorContext::registerSourceTable(std::string_view tableName,
+                                                   std::vector<SourceTableColumn> columns,
+                                                   bool hasRowid) {
+        const std::string tableKey = normalizeSqlIdentifier(tableName);
+        this->sourceTableColumnsByNormalizedName[tableKey] = std::move(columns);
+        if (hasRowid) {
+            this->sourceTablesWithoutRowid.erase(tableKey);
+        } else {
+            this->sourceTablesWithoutRowid.insert(tableKey);
+        }
     }
 
     const SourceTableColumn* CodeGeneratorContext::findSourceTableColumn(std::string_view tableName,
@@ -124,6 +132,11 @@ namespace sqlite2orm {
 
     bool CodeGeneratorContext::isSourceTableKnown(std::string_view tableName) const {
         return this->sourceTableColumnsByNormalizedName.contains(normalizeSqlIdentifier(tableName));
+    }
+
+    bool CodeGeneratorContext::sourceTableHasRowid(std::string_view tableName) const {
+        return this->isSourceTableKnown(tableName) &&
+               !this->sourceTablesWithoutRowid.contains(normalizeSqlIdentifier(tableName));
     }
 
     std::optional<std::vector<const SourceTableColumn*>>
@@ -444,13 +457,7 @@ namespace sqlite2orm {
         // Of the sources the qualifier names, SQLite takes the one declaring the column.
         const auto sources = sourcesAliasedAs(this->fromSourceAliases, reference.tableName);
         if (sources.size() > 1u) {
-            std::vector<const TableAliasInfo*> declaring;
-            std::copy_if(sources.begin(),
-                         sources.end(),
-                         std::back_inserter(declaring),
-                         [&](const TableAliasInfo* source) {
-                             return this->findStructColumn(source->baseStructName, reference.columnName) != nullptr;
-                         });
+            const auto declaring = this->sourcesAnsweringFor(sources, reference.columnName);
             if (declaring.size() == 1u) {
                 alias = declaring.front();
             }
@@ -549,14 +556,66 @@ namespace sqlite2orm {
         if (sources.size() < 2u) {
             return false;
         }
-        const auto declaring = std::count_if(sources.begin(), sources.end(), [&](const TableAliasInfo* source) {
-            return this->findStructColumn(source->baseStructName, reference.columnName) != nullptr;
-        });
+        const auto declaring = this->sourcesAnsweringFor(sources, reference.columnName).size();
         // A schema that knows none of the sources cannot tell which declares the column.
         const bool anySourceKnown = std::any_of(sources.begin(), sources.end(), [&](const TableAliasInfo* source) {
             return this->isSourceTableKnown(source->tableName);
         });
         return declaring > 1 || !anySourceKnown;
+    }
+
+    std::vector<const TableAliasInfo*>
+    CodeGeneratorContext::sourcesAnsweringFor(const std::vector<const TableAliasInfo*>& sources,
+                                              std::string_view columnName) const {
+        std::vector<const TableAliasInfo*> declaring;
+        std::copy_if(sources.begin(), sources.end(), std::back_inserter(declaring), [&](const TableAliasInfo* source) {
+            return this->findStructColumn(source->baseStructName, columnName) != nullptr;
+        });
+        // SQLite reads a name of the row id as one only where no source declares a column so, and
+        // from every source that has a row id: two of them make `u.rowid` ambiguous.
+        if (declaring.empty() && isImplicitRowIdName(columnName)) {
+            std::copy_if(sources.begin(),
+                         sources.end(),
+                         std::back_inserter(declaring),
+                         [&](const TableAliasInfo* source) {
+                             return this->sourceTableHasRowid(source->tableName);
+                         });
+        }
+        return declaring;
+    }
+
+    bool CodeGeneratorContext::qualifiedSourcesLackColumn(const std::optional<std::vector<std::string>>& sourceTables,
+                                                          const std::optional<std::vector<ColumnSource>>& columnSources,
+                                                          const QualifiedColumnRefNode& reference) const {
+        if (!sourceTables || !columnSources || sourceTables->size() != columnSources->size()) {
+            return false;
+        }
+        const std::string key = normalizeSqlIdentifier(reference.tableName);
+        bool namesSource = false;
+        for (size_t sourceIndex = 0; sourceIndex < columnSources->size(); ++sourceIndex) {
+            const ColumnSource& source = (*columnSources)[sourceIndex];
+            const std::string& tableName = (*sourceTables)[sourceIndex];
+            const std::string writtenName = source.sqlAlias      ? *source.sqlAlias
+                                            : source.cteTableKey ? *source.cteTableKey
+                                                                 : tableName;
+            if (writtenName.empty() || normalizeSqlIdentifier(writtenName) != key) {
+                continue;
+            }
+            namesSource = true;
+            if (source.cteTableKey) {
+                // A CTE has no row id, and answers only for the columns the batch names it.
+                if (this->cteNamesColumn(*source.cteTableKey, reference.columnName) != false) {
+                    return false;
+                }
+                continue;
+            }
+            if (tableName.empty() || !this->isSourceTableKnown(tableName) ||
+                this->findSourceTableColumn(tableName, reference.columnName) ||
+                (isImplicitRowIdName(reference.columnName) && this->sourceTableHasRowid(tableName))) {
+                return false;
+            }
+        }
+        return namesSource;
     }
 
     const std::string* CodeGeneratorContext::statementTableAliasStruct(std::string_view tableName) const {
@@ -632,19 +691,27 @@ namespace sqlite2orm {
             // of a better name; SQLite looks the qualifier up in the queries around it first:
             // `users.a` of `FROM users WHERE EXISTS (SELECT 1 FROM users x WHERE x.a > users.a)`
             // is the enclosing row's.
-            if (sourceNamedBy(this->selectSourceTables, this->selectColumnSources, reference.tableName)) {
+            // So it does where the sources the qualifier names have no such column: `u.nick` of
+            // `FROM orders AS U` is the enclosing `users AS u`'s.
+            if (sourceNamedBy(this->selectSourceTables, this->selectColumnSources, reference.tableName) &&
+                !this->qualifiedSourcesLackColumn(this->selectSourceTables, this->selectColumnSources, reference)) {
                 return nullptr;
             }
             for (auto scope = this->enclosingColumnNameScopes.rbegin(); scope != this->enclosingColumnNameScopes.rend();
                  ++scope) {
                 if (sourceNamedBy(scope->sourceTables, scope->columnSources, reference.tableName)) {
+                    if (this->qualifiedSourcesLackColumn(scope->sourceTables, scope->columnSources, reference)) {
+                        continue;
+                    }
                     return &*scope;
                 }
-                // An UPDATE or a DELETE names the one table it changes, by that table's name where
-                // it writes no alias: `users.a` of `DELETE FROM users WHERE EXISTS (SELECT 1 FROM
-                // users x WHERE x.a = users.a)` is the row being deleted.
-                if (!scope->sourceTables && this->statementTableName && !this->statementTableAlias &&
-                    normalizeSqlIdentifier(*this->statementTableName) == normalizeSqlIdentifier(reference.tableName)) {
+                // An UPDATE or a DELETE names the one table it changes, by its alias, or by that
+                // table's name where it writes none: `users.a` of `DELETE FROM users WHERE EXISTS
+                // (SELECT 1 FROM users x WHERE x.a = users.a)` is the row being deleted.
+                if (!scope->sourceTables && this->statementTableName &&
+                    normalizeSqlIdentifier(this->statementTableAlias ? this->statementTableAlias->alias
+                                                                     : *this->statementTableName) ==
+                        normalizeSqlIdentifier(reference.tableName)) {
                     return &*scope;
                 }
             }
@@ -652,6 +719,9 @@ namespace sqlite2orm {
         }
         for (auto scope = this->enclosingColumnNameScopes.rbegin(); scope != this->enclosingColumnNameScopes.rend();
              ++scope) {
+            if (this->qualifiedSourcesLackColumn(scope->sourceTables, scope->columnSources, reference)) {
+                continue;
+            }
             if (scope->fromTableAliasToStructName.find(reference.tableName) !=
                 scope->fromTableAliasToStructName.end()) {
                 // The alias of an UPDATE or a DELETE is the `statementTableAlias`, written the

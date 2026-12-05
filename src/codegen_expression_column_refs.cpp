@@ -221,6 +221,30 @@ namespace sqlite2orm {
                                       std::make_move_iterator(qualWarnings.end()));
             return cteColumn;
         }
+        // A qualifier the query at hand names no source by is one of an enclosing query, and the
+        // column a correlated reference to its row: `a.id` of `FROM users a` inside `EXISTS (SELECT
+        // 1 FROM posts p WHERE p.user_id = a.id)` is written as it is in that query — through its
+        // alias, or as the plain table where that query writes none — and not as a member of a
+        // struct `A` nothing declares.
+        if (const ColumnNameScope* enclosing = this->context.qualifierEnclosingScope(*qualifiedRef)) {
+            const std::optional<std::string> shadowedTable =
+                this->context.qualifierTableShadowedByNearerFrom(*qualifiedRef, *enclosing);
+            CodeGenResult correlated;
+            {
+                const CorrelatedColumnScope enclosingQuery{this->context, *enclosing};
+                correlated = this->generateQualifiedColumnRef(qualifiedRef);
+            }
+            if (shadowedTable) {
+                correlated.warnings.push_back(sourceSpanWarning(
+                    std::string(qualifiedRef->tableName) + "." + std::string(qualifiedRef->columnName) +
+                        " is a column of an enclosing query's source that sqlite_orm writes as plain table " +
+                        stripIdentifierQuotes(*shadowedTable) +
+                        ", and a nearer FROM reads that table with no alias as well; SQLite resolves the "
+                        "generated column to the nearer row",
+                    *qualifiedRef));
+            }
+            return correlated;
+        }
         std::string tableKey = std::string(qualifiedRef->tableName);
         // Two sources of the FROM may take one name in different spellings — SQLite takes such a
         // FROM — and each is read through its own alias; a column both of them could answer for

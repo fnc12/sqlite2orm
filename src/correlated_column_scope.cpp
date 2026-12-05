@@ -20,6 +20,10 @@ namespace sqlite2orm {
         std::swap(this->context.implicitCteFromTableKeyNorm, scope.implicitCteFromTableKeyNorm);
         std::swap(this->context.selectSourceTables, scope.sourceTables);
         std::swap(this->context.selectColumnSources, scope.columnSources);
+        std::swap(this->context.fromTableAliasToStructName, scope.fromTableAliasToStructName);
+        std::swap(this->context.activeTableAliases, scope.activeTableAliases);
+        std::swap(this->context.fromSourceAliases, scope.fromSourceAliases);
+        std::swap(this->context.sourcesWrittenWithoutAlias, scope.sourcesWrittenWithoutAlias);
     }
 
 }  // namespace sqlite2orm

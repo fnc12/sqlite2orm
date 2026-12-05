@@ -3377,6 +3377,39 @@ TEST_CASE("runtime: a star over an aliased leading source returns the rows SQLit
     REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"1,2", "2", "1", "2", "1,2", "1,2", "1,2"});
 }
 
+// A column a subquery qualifies with the alias of an enclosing query's source reads that query's
+// row. The code generated before named `&A::n`, a struct nothing declares, and did not compile
+// (card 577); a subquery's own alias took `alias_a` again as well, the SQL name of the outer one.
+// Expected rows checked against sqlite3 3.51.0 over the fixture.
+TEST_CASE("runtime: a subquery reads the row of an enclosing query's alias") {
+    const std::vector<std::string> statements{
+        generate("SELECT * FROM t a WHERE EXISTS (SELECT 1 FROM u p WHERE p.m = a.n AND p.m = 'bye');"),
+        generate("SELECT * FROM t a WHERE a.n IN (SELECT m FROM u WHERE u.m <= a.n AND u.m <> 'bye');"),
+        generate("SELECT a.id FROM t a WHERE EXISTS (SELECT 1 FROM u p WHERE p.m = a.n AND a.id > 1);"),
+        generate("SELECT a.id FROM t a WHERE EXISTS (SELECT 1 FROM u p WHERE EXISTS (SELECT 1 FROM t b WHERE b.n = "
+                 "p.m AND b.id = a.id AND a.id = 1));"),
+        generate("SELECT a.id FROM t a WHERE EXISTS (SELECT 1 FROM t WHERE t.id = a.id + 1);"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.get_all<T>(where(exists(select(1, from<alias_b<U>>(), "
+                "where(alias_column<alias_b<U>>(&U::m) == &T::n and alias_column<alias_b<U>>(&U::m) == \"bye\")))));",
+                "auto rows = storage.get_all<T>(where(in(&T::n, select(&U::m, from<U>(), where(c(&U::m) <= &T::n and "
+                "c(&U::m) != \"bye\")))));",
+                "auto rows = storage.select(alias_column<alias_a<T>>(&T::id), from<alias_a<T>>(), "
+                "where(exists(select(1, from<alias_b<U>>(), where(alias_column<alias_b<U>>(&U::m) == "
+                "alias_column<alias_a<T>>(&T::n) and c(alias_column<alias_a<T>>(&T::id)) > 1)))));",
+                "auto rows = storage.select(alias_column<alias_a<T>>(&T::id), from<alias_a<T>>(), "
+                "where(exists(select(1, from<alias_b<U>>(), where(exists(select(1, from<alias_c<T>>(), "
+                "where(alias_column<alias_c<T>>(&T::n) == alias_column<alias_b<U>>(&U::m) and "
+                "alias_column<alias_c<T>>(&T::id) == alias_column<alias_a<T>>(&T::id) and "
+                "c(alias_column<alias_a<T>>(&T::id)) == 1))))))));",
+                "auto rows = storage.select(alias_column<alias_a<T>>(&T::id), from<alias_a<T>>(), "
+                "where(exists(select(1, from<T>(), where(c(&T::id) == c(alias_column<alias_a<T>>(&T::id)) + 1)))));",
+            });
+    REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"2", "1", "2", "1", "1"});
+}
+
 // The same table named under the MATCH and by a subquery: the mention under the MATCH is the
 // select's own and invisible to sqlite_orm, the one the subquery made is visible and not the
 // select's own, so a criterion that weighs one set alone finds a FROM to infer where there is

@@ -349,7 +349,11 @@ namespace sqlite2orm {
                                this->implicitSingleSourceCteTypedef,
                                this->implicitCteFromTableKeyNorm,
                                this->selectSourceTables,
-                               this->selectColumnSources};
+                               this->selectColumnSources,
+                               this->fromTableAliasToStructName,
+                               this->activeTableAliases,
+                               this->fromSourceAliases,
+                               this->sourcesWrittenWithoutAlias};
     }
 
     ColumnSource CodeGeneratorContext::implicitColumnSource(std::string_view columnName) const {
@@ -603,6 +607,60 @@ namespace sqlite2orm {
             undecided = &*scopeIterator;
         }
         return undecided;
+    }
+
+    const ColumnNameScope*
+    CodeGeneratorContext::qualifierEnclosingScope(const QualifiedColumnRefNode& reference) const {
+        if (this->enclosingColumnNameScopes.empty() || this->constraintColumnsTableIsBeingGenerated() ||
+            this->fromTableAliasToStructName.find(reference.tableName) != this->fromTableAliasToStructName.end()) {
+            return nullptr;
+        }
+        for (auto scope = this->enclosingColumnNameScopes.rbegin(); scope != this->enclosingColumnNameScopes.rend();
+             ++scope) {
+            if (scope->fromTableAliasToStructName.find(reference.tableName) !=
+                scope->fromTableAliasToStructName.end()) {
+                // The alias of an UPDATE or a DELETE is the `statementTableAlias`, written the
+                // way `statementTableAliasStruct` says.
+                return scope->sourceTables ? &*scope : nullptr;
+            }
+        }
+        return nullptr;
+    }
+
+    std::optional<std::string>
+    CodeGeneratorContext::qualifierTableShadowedByNearerFrom(const QualifiedColumnRefNode& reference,
+                                                             const ColumnNameScope& scope) const {
+        auto writtenWithoutAlias = [](const std::vector<std::string>& written, const TableAliasInfo& alias) {
+            return std::find(written.begin(), written.end(), alias.ormAliasType) != written.end();
+        };
+        std::string tableStruct;
+        std::string tableName;
+        if (const auto aliasIt = scope.activeTableAliases.find(reference.tableName);
+            aliasIt != scope.activeTableAliases.end()) {
+            if (!writtenWithoutAlias(scope.sourcesWrittenWithoutAlias, aliasIt->second)) {
+                return std::nullopt;
+            }
+            tableStruct = aliasIt->second.baseStructName;
+            tableName = aliasIt->second.tableName;
+        } else {
+            tableStruct = scope.fromTableAliasToStructName.at(reference.tableName);
+            tableName = reference.tableName;
+        }
+        auto readsPlain = [&](const std::optional<std::vector<ColumnSource>>& sources,
+                              const std::vector<std::string>& written) {
+            return sources && std::any_of(sources->begin(), sources->end(), [&](const ColumnSource& source) {
+                       return !source.cteTableKey && source.structName == tableStruct &&
+                              (!source.alias || writtenWithoutAlias(written, *source.alias));
+                   });
+        };
+        const auto nearer = this->enclosingColumnNameScopes.begin() + (&scope - this->enclosingColumnNameScopes.data());
+        if (readsPlain(this->selectColumnSources, this->sourcesWrittenWithoutAlias) ||
+            std::any_of(nearer + 1, this->enclosingColumnNameScopes.end(), [&](const ColumnNameScope& between) {
+                return readsPlain(between.columnSources, between.sourcesWrittenWithoutAlias);
+            })) {
+            return tableName;
+        }
+        return std::nullopt;
     }
 
     const AstNode* CodeGeneratorContext::resultColumnAliasExpression(std::string_view columnName) const {
@@ -956,6 +1014,10 @@ namespace sqlite2orm {
 
     void CodeGeneratorContext::recordEmittedTableType(std::string typeName) {
         if (typeName.empty()) {
+            return;
+        }
+        if (this->generatingCorrelatedColumn) {
+            this->recordCorrelatedTableType(std::move(typeName));
             return;
         }
         if (this->emittingMatchField) {

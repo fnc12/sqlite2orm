@@ -3452,6 +3452,82 @@ TEST_CASE("codegen: a star with an alias on its second source only") {
             "alias_column<alias_a<Posts>>(&Posts::user_id))));");
 }
 
+// A column a subquery qualifies with the alias of an enclosing query's source is a correlated
+// reference to that query's row, and is written the way it is there: the subquery cleared the
+// aliases of the queries around it, and `a.id` came out as `&A::id`, a struct nothing declares
+// (card 577). Under a bare `*` the leading source is the plain table, `&Users::id`; under a select
+// list it keeps its alias, and the subquery's own aliases take the letters after it.
+TEST_CASE("codegen: a subquery names a column of an enclosing query's alias through that query") {
+    REQUIRE(generate("SELECT * FROM users a WHERE EXISTS (SELECT 1 FROM posts p WHERE p.user_id = a.id);") ==
+            "auto rows = storage.get_all<Users>(where(exists(select(1, from<alias_b<Posts>>(), "
+            "where(alias_column<alias_b<Posts>>(&Posts::user_id) == &Users::id)))));");
+    REQUIRE(generate("SELECT * FROM users a WHERE a.id IN (SELECT user_id FROM posts WHERE posts.title = a.name);") ==
+            "auto rows = storage.get_all<Users>(where(in(&Users::id, select(&Posts::user_id, from<Posts>(), "
+            "where(c(&Posts::title) == &Users::name)))));");
+    REQUIRE(generate("SELECT a.name FROM users a WHERE EXISTS (SELECT 1 FROM posts p WHERE p.user_id = a.id);") ==
+            "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::name), from<alias_a<Users>>(), "
+            "where(exists(select(1, from<alias_b<Posts>>(), where(alias_column<alias_b<Posts>>(&Posts::user_id) == "
+            "alias_column<alias_a<Users>>(&Users::id))))));");
+    REQUIRE(generate("SELECT a.name FROM users a WHERE EXISTS (SELECT 1 FROM users WHERE users.id = a.id + 1);") ==
+            "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::name), from<alias_a<Users>>(), "
+            "where(exists(select(1, from<Users>(), where(c(&Users::id) == "
+            "c(alias_column<alias_a<Users>>(&Users::id)) + 1)))));");
+    REQUIRE(generate("SELECT * FROM users a JOIN posts b ON a.id = b.user_id WHERE EXISTS (SELECT 1 FROM posts p "
+                     "WHERE p.user_id = b.user_id AND p.title = a.name);") ==
+            "auto rows = storage.get_all<Users>(join<alias_b<Posts>>(on(c(&Users::id) == "
+            "alias_column<alias_b<Posts>>(&Posts::user_id))), where(exists(select(1, from<alias_c<Posts>>(), "
+            "where(alias_column<alias_c<Posts>>(&Posts::user_id) == alias_column<alias_b<Posts>>(&Posts::user_id) "
+            "and alias_column<alias_c<Posts>>(&Posts::title) == &Users::name)))));");
+}
+
+// Two levels down the qualifier is still the outermost query's, through every subquery between.
+TEST_CASE("codegen: a nested subquery names a column of the outermost query's alias") {
+    REQUIRE(generate("SELECT a.name FROM users a WHERE EXISTS (SELECT 1 FROM posts p WHERE EXISTS (SELECT 1 FROM "
+                     "users u WHERE u.id = p.user_id AND u.id = a.id));") ==
+            "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::name), from<alias_a<Users>>(), "
+            "where(exists(select(1, from<alias_b<Posts>>(), where(exists(select(1, from<alias_c<Users>>(), "
+            "where(alias_column<alias_c<Users>>(&Users::id) == alias_column<alias_b<Posts>>(&Posts::user_id) and "
+            "alias_column<alias_c<Users>>(&Users::id) == alias_column<alias_a<Users>>(&Users::id)))))))));");
+    REQUIRE(generate("SELECT a.name FROM users a WHERE EXISTS (SELECT 1 FROM posts WHERE EXISTS (SELECT 1 FROM "
+                     "users WHERE users.id = a.id));") ==
+            "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::name), from<alias_a<Users>>(), "
+            "where(exists(select(1, from<Posts>(), where(exists(select(1, from<Users>(), where(c(&Users::id) == "
+            "alias_column<alias_a<Users>>(&Users::id)))))))));");
+}
+
+// Under a bare `*` the aliased leading source is the plain `"users"`, and a subquery reading
+// `users` unaliased names its own row by that name: the generated `a.id` is the subquery's `id`,
+// and SQLite's is the outer row's. Warned of, anchored on the reference.
+TEST_CASE("codegen: a star's aliased source a subquery reads plainly as well is warned of") {
+    const auto result =
+        generateFull("SELECT * FROM users a WHERE EXISTS (SELECT 1 FROM users WHERE users.id = a.id + 1);");
+    REQUIRE(result.code ==
+            "auto rows = storage.get_all<Users>(where(exists(select(1, where(c(&Users::id) == c(&Users::id) + 1)))));");
+    REQUIRE(result.warnings ==
+            std::vector<CodegenWarning>{CodegenWarning{
+                "a.id is a column of an enclosing query's source that sqlite_orm writes as plain table users, and a "
+                "nearer FROM reads that table with no alias as well; SQLite resolves the generated column to the "
+                "nearer row",
+                SourceLocation{1, 74},
+                4}});
+}
+
+// The same table aliased in the subquery is no shadowing, but the outer `a.id` still comes out as
+// the plain `&Users::id`, and it was weighed as the subquery's own mention of `Users`: an aliased
+// source of that struct then dropped `from<alias_b<Users>>()`, and sqlite_orm, inferring `FROM
+// "users", "users" "b"`, read the inner `"users"` row for the outer one — every user where SQLite
+// answers those with a successor. A correlated mention widens the inferred FROM and no more.
+TEST_CASE("codegen: a subquery aliasing the table a star reads keeps its FROM") {
+    const auto result =
+        generateFull("SELECT * FROM users a WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = a.id + 1);");
+    REQUIRE(result.code == "auto rows = storage.get_all<Users>(where(exists(select(1, from<alias_b<Users>>(), "
+                           "where(alias_column<alias_b<Users>>(&Users::id) == c(&Users::id) + 1)))));");
+    REQUIRE(result.warnings.empty());
+    REQUIRE(generate("SELECT * FROM users a WHERE EXISTS (SELECT 1 FROM users u WHERE u.name = a.name);") ==
+            "auto rows = storage.get_all<Users>(where(exists(select(1, from<alias_b<Users>>(), "
+            "where(alias_column<alias_b<Users>>(&Users::name) == &Users::name)))));");
+}
+
 // Where the FROM reads the table of the aliased leading source unaliased too, the plain name is
 // taken — `FROM "users" JOIN "users"` is ambiguous to SQLite — so the star reads the alias, and
 // `asterisk<alias_a<T>>()` is the one form that takes one: neither `get_all<T>()` nor `object<T>()`
@@ -3522,14 +3598,15 @@ TEST_CASE("codegen: a FROM named for a HAVING stands before the clauses that fol
 
 // A subquery in the HAVING answers for its own sources, and the outer select still answers for
 // its own: left unnamed, the outer FROM took in the source of the subquery and gave two sources
-// the one alias `"a"`, which SQLite refuses.
+// the one alias `"a"`, which SQLite refuses. The subquery's alias takes the letter after the
+// outer one's.
 TEST_CASE("codegen: a subquery in HAVING leaves the outer FROM named") {
     REQUIRE(generate("SELECT uid FROM orders o GROUP BY uid HAVING COUNT(*) > "
                      "(SELECT COUNT(*) FROM users u WHERE u.id > 2);") ==
             "auto rows = storage.select(alias_column<alias_a<Orders>>(&Orders::uid), from<alias_a<Orders>>(), "
             "group_by(alias_column<alias_a<Orders>>(&Orders::uid)).having(count<alias_a<Orders>>() > "
-            "select(count<alias_a<Users>>(), from<alias_a<Users>>(), "
-            "where(alias_column<alias_a<Users>>(&Users::id) > 2))));");
+            "select(count<alias_b<Users>>(), from<alias_b<Users>>(), "
+            "where(alias_column<alias_b<Users>>(&Users::id) > 2))));");
 }
 
 // A join carrying an ON writes its own alias out, so only the source the `count(*)` stands for is

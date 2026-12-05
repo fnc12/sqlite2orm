@@ -89,6 +89,15 @@ namespace sqlite2orm {
         std::optional<std::vector<std::string>> sourceTables;
         /** The same sources as `CodeGeneratorContext::selectColumnSources` holds them. */
         std::optional<std::vector<ColumnSource>> columnSources;
+        /**
+         *  The names the query's FROM gives its sources and the aliases they are read through, as
+         *  the `CodeGeneratorContext` members of the same names hold them: a column a subquery
+         *  qualifies with one of them is a correlated reference to that query's row.
+         */
+        SqlNameMap<std::string> fromTableAliasToStructName;
+        SqlNameMap<TableAliasInfo> activeTableAliases;
+        std::vector<FromSourceAlias> fromSourceAliases;
+        std::vector<std::string> sourcesWrittenWithoutAlias;
     };
 
     /**
@@ -596,6 +605,16 @@ namespace sqlite2orm {
         bool emittingMatchField = false;
 
         /**
+         *  Set while a column of an enclosing query's source is generated inside a subquery
+         *  (`CorrelatedColumnScope`). The recordset that column names is no source of the subquery:
+         *  `a.id` of `FROM users a` under `EXISTS (SELECT 1 FROM users u WHERE u.id = a.id + 1)` comes
+         *  out as `&Users::id`, and weighed as the subquery's own mention it took the subquery's
+         *  `from<alias_b<Users>>()` away, leaving sqlite_orm to read `"users"` as the inner row. So
+         *  such a mention is recorded the way `recordCorrelatedTableType` records one.
+         */
+        bool generatingCorrelatedColumn = false;
+
+        /**
          *  How many MATCH nodes have been generated so far. An operator compares the count before
          *  and after generating an operand to learn whether that operand holds a MATCH.
          */
@@ -966,6 +985,28 @@ namespace sqlite2orm {
          *  single enclosing query is left.
          */
         const ColumnNameScope* correlatedColumnNameScope(std::string_view columnName) const;
+
+        /**
+         *  The enclosing query a column qualified with `reference.tableName` is a correlated
+         *  reference to: the innermost one whose FROM names a source so, where the query at hand
+         *  names none — `a.id` in `FROM users a WHERE EXISTS (SELECT 1 FROM posts p WHERE
+         *  p.user_id = a.id)`. The column is written the way it is in that query, through its
+         *  alias or as its plain table. Nothing where the query at hand names the qualifier, where
+         *  no query around it does, and where the innermost one that does is an UPDATE or a DELETE.
+         */
+        const ColumnNameScope* qualifierEnclosingScope(const QualifiedColumnRefNode& reference) const;
+
+        /**
+         *  The table, as the enclosing `scope` wrote it, where the source of that query that
+         *  `reference` qualifies reaches
+         *  sqlite_orm as its plain table — unaliased, or one of the `sourcesWrittenWithoutAlias`
+         *  of that query — while a FROM nearer the reference reads the same table plain as well:
+         *  `a.id` in `SELECT * FROM users a WHERE EXISTS (SELECT 1 FROM users WHERE users.id =
+         *  a.id + 1)`. The generated `"users"."id"` is then the column of the nearer row. Nothing
+         *  where the column reaches that query's row.
+         */
+        std::optional<std::string> qualifierTableShadowedByNearerFrom(const QualifiedColumnRefNode& reference,
+                                                                      const ColumnNameScope& scope) const;
 
         /**
          *  The expression a result-column alias of the subquery at hand stands for where a column

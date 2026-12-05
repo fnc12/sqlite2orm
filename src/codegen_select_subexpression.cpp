@@ -134,7 +134,9 @@ namespace sqlite2orm {
         this->context.canNameInferredFromSources = false;
         this->context.sourcesWrittenWithoutAlias.clear();
         this->context.countedAliasedSource = false;
-        this->context.nextAliasLetter = 0;
+        // The letters go on from the ones the queries around it took, not from `a` again: a
+        // subquery's `alias_a<Posts>` serializes as `"a"` as much as the enclosing
+        // `alias_a<Users>` does, and the nearer one takes the name a correlated `a.id` names.
         auto isCteKey = [&](std::string_view tableSqlName) -> bool {
             auto key = normalizeSqlIdentifier(tableSqlName);
             return this->context.activeCteTypedefByTableKey.find(key) != this->context.activeCteTypedefByTableKey.end();

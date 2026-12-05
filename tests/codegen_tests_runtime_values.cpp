@@ -2315,6 +2315,34 @@ TEST_CASE("runtime: a call typed by the common type of its arguments reads its v
             std::vector<std::string>{"x", "x", "x", "NULL", "x", "2", "hi", "hi"});
 }
 
+// SQLite answers NULLIF with its first argument or with NULL and never with the second one, so a
+// NULLIF over arguments with no common type spells the first argument's type: the number comes
+// back as itself, not as its digits through the text fallback. Every value below is what
+// libsqlite3 answers for the generated SQL over the same row, checked against sqlite3 3.51
+// (`typeof(nullif(1, 'x'))` is `integer`, `typeof(nullif(2.5, 'x'))` is `real`).
+TEST_CASE("runtime: a NULLIF is read back as its first argument") {
+    const std::vector<std::string> statements{
+        generate("SELECT nullif(1, 'x');"),
+        generate("SELECT nullif(2.5, 'x');"),
+        generate("SELECT nullif(3, x'01');"),
+        generateLastOfBatch("CREATE TABLE user(a INTEGER); SELECT nullif(a, 'x') FROM user;").code,
+        generateLastOfBatch("CREATE TABLE user(a INTEGER); SELECT nullif(a, 7.5) FROM user;").code,
+    };
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select(as_optional(nullif<int>(1, \"x\")));",
+                              "auto rows = storage.select(as_optional(nullif<double>(2.5, \"x\")));",
+                              "auto rows = storage.select(as_optional(nullif<int>(3, std::vector<char>{'\\x01'})));",
+                              "auto rows = storage.select(as_optional(nullif<int64_t>(&User::a, \"x\")));",
+                              // An `std::optional<int64_t>` next to a plain `double` has a common
+                              // type, and the call spells none.
+                              "auto rows = storage.select(nullif(&User::a, 7.5));",
+                          });
+    REQUIRE(selectedValues(statements, "std::optional<int64_t>", "std::nullopt") ==
+            std::vector<std::string>{"1", "2.5", "3", "NULL", "NULL"});
+    REQUIRE(selectedValues(statements, "std::optional<int64_t>", "7") ==
+            std::vector<std::string>{"1", "2.5", "3", "7", "7"});
+}
+
 // A NULL carries no value of its own — SQLite answers such a call with one of the other arguments
 // — and an `std::optional` is a wrapper around a value, not a value. So where every argument that
 // carries one carries a NUMBER, the call is read back as the number those reduce to, and not as

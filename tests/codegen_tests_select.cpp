@@ -1431,10 +1431,34 @@ TEST_CASE("codegen: a result column typed by the common type of its arguments re
 
     // NULLIF is NULL whenever its two arguments are equal, and the `std::optional` sqlite_orm
     // wrapped its deduced type in is gone with that type, so the widening of a result column that
-    // can be NULL is what carries the NULL now.
+    // can be NULL is what carries the NULL now. SQLite answers NULLIF with its first argument or
+    // with NULL, never with the second one, so the type spelled is the first argument's and the
+    // text read back is the text the call answers: there is nothing lost to report.
     result = generateFull("SELECT nullif('x', 1);");
     REQUIRE(result.code == "auto rows = storage.select(as_optional(nullif<std::string>(\"x\", 1)));");
-    REQUIRE(result.warnings == typeWarning("nullif", "std::string", "a `const char*`", "an `int`", 8));
+    REQUIRE(result.warnings.empty());
+
+    // The same goes for a number first: `typeof(nullif(1, 'x'))` is `integer` (sqlite3 3.51), and
+    // the number is read back as itself, not as its digits.
+    result = generateFull("SELECT nullif(1, 'x');");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(nullif<int>(1, \"x\")));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateFull("SELECT nullif(2.5, x'01');");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(nullif<double>(2.5, std::vector<char>{'\\x01'})));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateFull("SELECT nullif(x'01', 1);");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(nullif<std::vector<char>>(std::vector<char>{'\\x01'}, 1)));");
+    REQUIRE(result.warnings.empty());
+
+    // Two nullable columns of different types have no common type either; the first one's number
+    // is still what the call answers.
+    result = generateLastOfBatch("CREATE TABLE t(i INTEGER, r REAL); SELECT nullif(i, r), nullif(r, i) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(columns(as_optional(nullif<int64_t>(&T::i, &T::r)), "
+                           "as_optional(nullif<double>(&T::r, &T::i))));");
+    REQUIRE(result.warnings.empty());
 
     result = generateFull("SELECT iif(1, 'x', 2);");
     REQUIRE(result.code == "auto rows = storage.select(iif<std::string>(1, \"x\", 2));");

@@ -620,9 +620,8 @@ namespace sqlite2orm {
                 if (!columnParts.empty()) {
                     columnParts += ", ";
                 }
-                std::string rawColumn = stripIdentifierQuotes(columnRef->columnName);
-                columnParts +=
-                    "make_column(" + identifierToCppStringLiteral(rawColumn) + ", " + moduleArgumentCodegen.code + ")";
+                columnParts += "make_column(" + identifierToCppStringLiteral(columnRef->columnName) + ", " +
+                               moduleArgumentCodegen.code + ")";
             }
             this->context.structName = savedStruct;
             code += "auto " + this->context.statementVariableName("vtab") + " = make_virtual_table<" + structName +
@@ -687,9 +686,8 @@ namespace sqlite2orm {
                 if (!columnParts.empty()) {
                     columnParts += ", ";
                 }
-                std::string rawColumn = stripIdentifierQuotes(columnRef->columnName);
-                columnParts +=
-                    "make_column(" + identifierToCppStringLiteral(rawColumn) + ", " + moduleArgumentCodegen.code + ")";
+                columnParts += "make_column(" + identifierToCppStringLiteral(columnRef->columnName) + ", " +
+                               moduleArgumentCodegen.code + ")";
             }
             this->context.structName = savedStruct;
             const char* usingFunction = isInt32 ? "using_rtree_i32" : "using_rtree";

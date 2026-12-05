@@ -260,13 +260,14 @@ namespace sqlite2orm {
             }
             // A compound CTE takes the names of its columns from its first SELECT, as a view does.
             std::vector<std::string>& resultColumnNames = this->context.cteResultColumnNamesByTableKey[cteKey];
+            bool namesEveryColumn = false;
             if (!cteColumnLists[cteIndex].names.empty()) {
                 for (const auto& columnName: cteColumnLists[cteIndex].names) {
                     resultColumnNames.push_back(normalizeSqlIdentifier(columnName));
                 }
-                this->context.cteKeysNamingEveryColumn.insert(cteKey);
+                namesEveryColumn = true;
             } else if (anchorSelect) {
-                bool namesEveryColumn = true;
+                namesEveryColumn = true;
                 for (const auto& column: anchorSelect->columns) {
                     if (!column.alias.empty()) {
                         resultColumnNames.push_back(toLowerAscii(stripColumnAliasQuotes(column.alias)));
@@ -279,9 +280,16 @@ namespace sqlite2orm {
                         namesEveryColumn = false;
                     }
                 }
-                if (namesEveryColumn) {
-                    this->context.cteKeysNamingEveryColumn.insert(cteKey);
-                }
+            }
+            // SQLite renames a repeated column name — the second `v` is `v:1` — so a CTE repeating
+            // one names a column its list does not say.
+            std::vector<std::string> sortedNames = resultColumnNames;
+            std::sort(sortedNames.begin(), sortedNames.end());
+            if (std::adjacent_find(sortedNames.begin(), sortedNames.end()) != sortedNames.end()) {
+                namesEveryColumn = false;
+            }
+            if (namesEveryColumn) {
+                this->context.cteKeysNamingEveryColumn.insert(cteKey);
             }
             if (anchorSelect && !anchorSelect->fromClause.empty()) {
                 const auto& firstFrom = anchorSelect->fromClause[0].table;

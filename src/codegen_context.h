@@ -334,7 +334,8 @@ namespace sqlite2orm {
         /**
          *  The normalized keys of the CTEs `cteResultColumnNamesByTableKey` names every column of:
          *  the ones with a column list, and the ones whose driving SELECT has neither a `*` nor an
-         *  unnamed expression among its result columns.
+         *  unnamed expression among its result columns — unless a name repeats, as SQLite renames
+         *  the second one (`v:1`).
          */
         std::set<std::string> cteKeysNamingEveryColumn;
         std::optional<std::string> implicitSingleSourceCteTypedef;

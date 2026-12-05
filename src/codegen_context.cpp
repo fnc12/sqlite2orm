@@ -81,6 +81,14 @@ namespace sqlite2orm {
         return std::find(names.begin(), names.end(), normalizeSqlIdentifier(columnName)) != names.end();
     }
 
+    std::optional<bool> CodeGeneratorContext::cteNamesColumn(std::string_view cteKeyNorm,
+                                                             std::string_view columnName) const {
+        if (this->cteKeysNamingEveryColumn.find(std::string(cteKeyNorm)) == this->cteKeysNamingEveryColumn.end()) {
+            return std::nullopt;
+        }
+        return this->cteDeclaresColumn(cteKeyNorm, columnName);
+    }
+
     std::string CodeGeneratorContext::cteColumnMemberPointer(std::string_view cteKeyNorm,
                                                              std::string_view columnName) const {
         const auto memberIterator =
@@ -609,12 +617,24 @@ namespace sqlite2orm {
 
     std::optional<bool> CodeGeneratorContext::scopeDeclaresColumn(const ColumnNameScope& scope,
                                                                   std::string_view columnName) const {
-        if (scope.implicitSingleSourceCteTypedef) {
+        if (scope.implicitSingleSourceCteTypedef && !scope.sourceTables) {
             return std::nullopt;
         }
         std::vector<const std::vector<SourceTableColumn>*> sourceColumns;
+        // A CTE carries the columns its definition names, so one the batch names every column of
+        // answers for the name as a table does — and it has no row id.
+        std::vector<std::string_view> cteKeys;
         if (scope.sourceTables) {
-            for (const std::string& tableName: *scope.sourceTables) {
+            for (size_t sourceIndex = 0; sourceIndex < scope.sourceTables->size(); ++sourceIndex) {
+                const std::string& tableName = (*scope.sourceTables)[sourceIndex];
+                if (tableName.empty() && scope.columnSources &&
+                    scope.columnSources->size() == scope.sourceTables->size()) {
+                    const std::optional<std::string>& cteKey = (*scope.columnSources)[sourceIndex].cteTableKey;
+                    if (cteKey && this->cteNamesColumn(*cteKey, columnName).has_value()) {
+                        cteKeys.push_back(*cteKey);
+                        continue;
+                    }
+                }
                 const auto tableIterator =
                     this->sourceTableColumnsByNormalizedName.find(normalizeSqlIdentifier(tableName));
                 if (tableName.empty() || tableIterator == this->sourceTableColumnsByNormalizedName.end()) {
@@ -644,9 +664,14 @@ namespace sqlite2orm {
                 }
             }
         }
+        for (std::string_view cteKey: cteKeys) {
+            if (this->cteDeclaresColumn(cteKey, columnName)) {
+                return true;
+            }
+        }
         // Every table has a row id, which a name SQLite reads as one resolves to however few
         // columns the table declares.
-        if (isImplicitRowIdName(columnName)) {
+        if (!sourceColumns.empty() && isImplicitRowIdName(columnName)) {
             return std::nullopt;
         }
         return false;

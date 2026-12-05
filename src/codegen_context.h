@@ -331,6 +331,12 @@ namespace sqlite2orm {
          *  body adds nothing.
          */
         std::map<std::string, std::vector<std::string>> cteResultColumnNamesByTableKey;
+        /**
+         *  The normalized keys of the CTEs `cteResultColumnNamesByTableKey` names every column of:
+         *  the ones with a column list, and the ones whose driving SELECT has neither a `*` nor an
+         *  unnamed expression among its result columns.
+         */
+        std::set<std::string> cteKeysNamingEveryColumn;
         std::optional<std::string> implicitSingleSourceCteTypedef;
         std::optional<std::string> implicitCteFromTableKeyNorm;
         std::map<std::string, std::string> activeSelectColumnAliases;
@@ -716,6 +722,11 @@ namespace sqlite2orm {
         /** Whether the CTE of `cteKeyNorm` is known to carry a column SQLite reads `columnName` as. */
         bool cteDeclaresColumn(std::string_view cteKeyNorm, std::string_view columnName) const;
         /**
+         *  Whether the CTE of `cteKeyNorm` carries a column SQLite reads `columnName` as; nothing
+         *  where the batch does not say every column of the CTE.
+         */
+        std::optional<bool> cteNamesColumn(std::string_view cteKeyNorm, std::string_view columnName) const;
+        /**
          *  The member pointer `&T::x` sqlite_orm refers to the column `columnName` of the CTE of
          *  `cteKeyNorm` through: the member its driving SELECT reads that column through, or else the
          *  member of that name of the CTE's base struct. Empty when the CTE has neither.
@@ -965,7 +976,8 @@ namespace sqlite2orm {
 
         /**
          *  Whether the FROM of `scope` declares a column `columnName`; nothing where one of its
-         *  sources is a table the batch declares no columns of, or a source no table answers for.
+         *  sources is a table the batch declares no columns of, a CTE the batch does not name every
+         *  column of, or another source no table answers for.
          */
         std::optional<bool> scopeDeclaresColumn(const ColumnNameScope& scope, std::string_view columnName) const;
 

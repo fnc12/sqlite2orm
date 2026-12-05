@@ -82,6 +82,7 @@ namespace sqlite2orm {
                 context->cteBaseStructByKey.clear();
                 context->cteColumnNamesByTableKey.clear();
                 context->cteResultColumnNamesByTableKey.clear();
+                context->cteKeysNamingEveryColumn.clear();
                 context->cteColumnMemberByPipeKey.clear();
                 context->activeWithCteStyle.reset();
                 context->withCteLegacyColVarByPipeKey.clear();
@@ -241,6 +242,7 @@ namespace sqlite2orm {
         this->context.cteBaseStructByKey.clear();
         this->context.cteColumnNamesByTableKey.clear();
         this->context.cteResultColumnNamesByTableKey.clear();
+        this->context.cteKeysNamingEveryColumn.clear();
         this->context.cteColumnMemberByPipeKey.clear();
         for (size_t cteIndex = 0; cteIndex < ctes.size(); ++cteIndex) {
             const std::string cteKey = normalizeSqlIdentifier(ctes[cteIndex].cteName);
@@ -262,7 +264,9 @@ namespace sqlite2orm {
                 for (const auto& columnName: cteColumnLists[cteIndex].names) {
                     resultColumnNames.push_back(normalizeSqlIdentifier(columnName));
                 }
+                this->context.cteKeysNamingEveryColumn.insert(cteKey);
             } else if (anchorSelect) {
+                bool namesEveryColumn = true;
                 for (const auto& column: anchorSelect->columns) {
                     if (!column.alias.empty()) {
                         resultColumnNames.push_back(toLowerAscii(stripColumnAliasQuotes(column.alias)));
@@ -271,7 +275,12 @@ namespace sqlite2orm {
                     } else if (auto* qualifiedRef =
                                    dynamic_cast<const QualifiedColumnRefNode*>(column.expression.get())) {
                         resultColumnNames.push_back(normalizeSqlIdentifier(qualifiedRef->columnName));
+                    } else {
+                        namesEveryColumn = false;
                     }
+                }
+                if (namesEveryColumn) {
+                    this->context.cteKeysNamingEveryColumn.insert(cteKey);
                 }
             }
             if (anchorSelect && !anchorSelect->fromClause.empty()) {

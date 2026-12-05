@@ -3512,6 +3512,22 @@ TEST_CASE("codegen: a star's aliased source a subquery reads plainly as well is 
                 4}});
 }
 
+// The same table aliased in the subquery is no shadowing, but the outer `a.id` still comes out as
+// the plain `&Users::id`, and it was weighed as the subquery's own mention of `Users`: an aliased
+// source of that struct then dropped `from<alias_b<Users>>()`, and sqlite_orm, inferring `FROM
+// "users", "users" "b"`, read the inner `"users"` row for the outer one — every user where SQLite
+// answers those with a successor. A correlated mention widens the inferred FROM and no more.
+TEST_CASE("codegen: a subquery aliasing the table a star reads keeps its FROM") {
+    const auto result =
+        generateFull("SELECT * FROM users a WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = a.id + 1);");
+    REQUIRE(result.code == "auto rows = storage.get_all<Users>(where(exists(select(1, from<alias_b<Users>>(), "
+                           "where(alias_column<alias_b<Users>>(&Users::id) == c(&Users::id) + 1)))));");
+    REQUIRE(result.warnings.empty());
+    REQUIRE(generate("SELECT * FROM users a WHERE EXISTS (SELECT 1 FROM users u WHERE u.name = a.name);") ==
+            "auto rows = storage.get_all<Users>(where(exists(select(1, from<alias_b<Users>>(), "
+            "where(alias_column<alias_b<Users>>(&Users::name) == &Users::name)))));");
+}
+
 // Where the FROM reads the table of the aliased leading source unaliased too, the plain name is
 // taken — `FROM "users" JOIN "users"` is ambiguous to SQLite — so the star reads the alias, and
 // `asterisk<alias_a<T>>()` is the one form that takes one: neither `get_all<T>()` nor `object<T>()`

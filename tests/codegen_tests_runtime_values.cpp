@@ -3389,6 +3389,7 @@ TEST_CASE("runtime: a subquery reads the row of an enclosing query's alias") {
         generate("SELECT a.id FROM t a WHERE EXISTS (SELECT 1 FROM u p WHERE EXISTS (SELECT 1 FROM t b WHERE b.n = "
                  "p.m AND b.id = a.id AND a.id = 1));"),
         generate("SELECT a.id FROM t a WHERE EXISTS (SELECT 1 FROM t WHERE t.id = a.id + 1);"),
+        generate("SELECT * FROM t a WHERE EXISTS (SELECT 1 FROM t b WHERE b.id = a.id + 1);"),
     };
     REQUIRE(statements ==
             std::vector<std::string>{
@@ -3406,8 +3407,10 @@ TEST_CASE("runtime: a subquery reads the row of an enclosing query's alias") {
                 "c(alias_column<alias_a<T>>(&T::id)) == 1))))))));",
                 "auto rows = storage.select(alias_column<alias_a<T>>(&T::id), from<alias_a<T>>(), "
                 "where(exists(select(1, from<T>(), where(c(&T::id) == c(alias_column<alias_a<T>>(&T::id)) + 1)))));",
+                "auto rows = storage.get_all<T>(where(exists(select(1, from<alias_b<T>>(), "
+                "where(alias_column<alias_b<T>>(&T::id) == c(&T::id) + 1)))));",
             });
-    REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"2", "1", "2", "1", "1"});
+    REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"2", "1", "2", "1", "1", "1"});
 }
 
 // The same table named under the MATCH and by a subquery: the mention under the MATCH is the

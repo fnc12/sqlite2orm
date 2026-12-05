@@ -605,6 +605,16 @@ namespace sqlite2orm {
         bool emittingMatchField = false;
 
         /**
+         *  Set while a column of an enclosing query's source is generated inside a subquery
+         *  (`CorrelatedColumnScope`). The recordset that column names is no source of the subquery:
+         *  `a.id` of `FROM users a` under `EXISTS (SELECT 1 FROM users u WHERE u.id = a.id + 1)` comes
+         *  out as `&Users::id`, and weighed as the subquery's own mention it took the subquery's
+         *  `from<alias_b<Users>>()` away, leaving sqlite_orm to read `"users"` as the inner row. So
+         *  such a mention is recorded the way `recordCorrelatedTableType` records one.
+         */
+        bool generatingCorrelatedColumn = false;
+
+        /**
          *  How many MATCH nodes have been generated so far. An operator compares the count before
          *  and after generating an operand to learn whether that operand holds a MATCH.
          */

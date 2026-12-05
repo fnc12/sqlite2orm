@@ -5,12 +5,14 @@
 namespace sqlite2orm {
 
     CorrelatedColumnScope::CorrelatedColumnScope(CodeGeneratorContext& context, ColumnNameScope enclosingScope) :
-        context(context), saved(std::move(enclosingScope)) {
+        context(context), saved(std::move(enclosingScope)),
+        savedGeneratingCorrelatedColumn(std::exchange(context.generatingCorrelatedColumn, true)) {
         this->exchange(this->saved);
     }
 
     CorrelatedColumnScope::~CorrelatedColumnScope() {
         this->exchange(this->saved);
+        this->context.generatingCorrelatedColumn = this->savedGeneratingCorrelatedColumn;
     }
 
     void CorrelatedColumnScope::exchange(ColumnNameScope& scope) {

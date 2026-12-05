@@ -2431,6 +2431,32 @@ TEST_CASE("processMultiSql: an unqualified column of a CTE joined with a table c
             "select(columns(&U::uid, column<cte_0>(c__k)), join<U>(on(c(&U::tid) == column<cte_0>(c__k)))));");
 }
 
+// A subquery reading one CTE reads a column the CTE does not name from the query around it, the
+// way SQLite resolves it: `tid` used to come out as `column<cte_0>(&T::tid)`, a member `T` does not
+// have (card 583). sqlite3 3.51.0 takes every one of these statements.
+TEST_CASE("processMultiSql: a correlated column of a subquery reading a CTE compiles") {
+    const std::string_view joinedTables = "CREATE TABLE t (id INTEGER, name TEXT);\n"
+                                          "CREATE TABLE u (uid INTEGER, tid INTEGER);";
+    REQUIRE(requireStatementCompiles(
+                joinedTables,
+                "WITH c AS (SELECT id FROM t) SELECT uid FROM u WHERE EXISTS (SELECT 1 FROM c WHERE id = tid);") ==
+            "using namespace sqlite_orm::literals;\nusing cte_0 = decltype(1_ctealias);\nauto rows = "
+            "storage.with(cte<cte_0>().as(select(&T::id)), select(&U::uid, from<U>(), where(exists(select(1, "
+            "from<cte_0>(), where(column<cte_0>(&T::id) == &U::tid))))));");
+    REQUIRE(requireStatementCompiles(
+                joinedTables,
+                "WITH c AS (SELECT id FROM t) SELECT uid FROM u WHERE EXISTS (SELECT 1 FROM c WHERE tid = id);") ==
+            "using namespace sqlite_orm::literals;\nusing cte_0 = decltype(1_ctealias);\nauto rows = "
+            "storage.with(cte<cte_0>().as(select(&T::id)), select(&U::uid, from<U>(), where(exists(select(1, "
+            "from<cte_0>(), where(c(&U::tid) == column<cte_0>(&T::id)))))));");
+    REQUIRE(requireStatementCompiles(
+                joinedTables,
+                "WITH c(k) AS (SELECT id FROM t) SELECT uid FROM u WHERE EXISTS (SELECT 1 FROM c WHERE k = tid);") ==
+            "using namespace sqlite_orm::literals;\nusing cte_0 = decltype(1_ctealias);\nconstexpr auto c__k = "
+            "colalias_a{};\nauto rows = storage.with(cte<cte_0>(\"k\").as(select(&T::id >>= c__k)), select(&U::uid, "
+            "from<U>(), where(exists(select(1, from<cte_0>(), where(column<cte_0>(c__k) == &U::tid))))));");
+}
+
 // Over a FROM of CTEs alone a column is the CTE's declaring it, not the first CTE's: `uid` used to
 // come out as `column<cte_0>(&T::uid)`, a member `T` does not have.
 TEST_CASE("processMultiSql: an unqualified column of a CTE joined with a CTE compiles") {

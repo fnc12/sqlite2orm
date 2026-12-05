@@ -329,6 +329,14 @@ namespace sqlite2orm {
             return false;
         }
         if (auto* columnRefNode = dynamic_cast<const ColumnRefNode*>(node)) {
+            // A correlated reference takes the form it would in the enclosing query.
+            if (const ColumnNameScope* correlated =
+                    this->context.correlatedColumnNameScope(columnRefNode->columnName)) {
+                if (correlated->implicitSingleSourceCteTypedef ||
+                    this->context.implicitColumnSource(*correlated, columnRefNode->columnName).cteTableKey)
+                    return true;
+                return policyEquals(this->context.codeGenPolicy, "column_ref_style", "column_pointer");
+            }
             if (this->context.implicitSingleSourceCteTypedef)
                 return true;
             if (this->context.implicitColumnSource(columnRefNode->columnName).cteTableKey)

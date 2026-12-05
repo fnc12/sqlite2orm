@@ -4296,6 +4296,32 @@ TEST_CASE("codegen: SELECT - a double-quoted name no CTE source declares is a st
                 "auto rows = storage.with(cte<cte_0>().as(select(&T::v)), select(&T::rowid, from<cte_0, T>()));");
 }
 
+// SQLite renames a repeated column name of a CTE — the second `v` is `v:1`, the second of `x, X`
+// is `X:1` — and sqlite3 3.51.0 answers 10, the column, to `SELECT "v:1"` and `SELECT "x:1"` over
+// such a CTE. Its names do not say every column then, so a double-quoted name stays a column
+// rather than becoming the string 'v:1' (card 608 review).
+TEST_CASE("codegen: SELECT - a double-quoted name over a CTE repeating a column name stays a column") {
+    constexpr std::string_view schema = "CREATE TABLE t (v INTEGER); ";
+    constexpr std::string_view prefix = "using namespace sqlite_orm::literals;\n"
+                                        "using cte_0 = decltype(1_ctealias);\n";
+    REQUIRE(generateLastOfBatch(std::string(schema) + "WITH c AS (SELECT v, v FROM t) SELECT \"v:1\" FROM c;").code ==
+            std::string(prefix) + "auto rows = storage.with(cte<cte_0>().as(select(columns(&T::v, &T::v))), "
+                                  "select(column<cte_0>(&T::v_1)));");
+    REQUIRE(generateLastOfBatch(std::string(schema) + "WITH c AS (SELECT v, v FROM t) SELECT \"abc\" FROM c;").code ==
+            std::string(prefix) + "auto rows = storage.with(cte<cte_0>().as(select(columns(&T::v, &T::v))), "
+                                  "select(column<cte_0>(&T::abc)));");
+    REQUIRE(generateLastOfBatch(std::string(schema) + "WITH c AS (SELECT v AS a, v AS A FROM t) SELECT \"A:1\" FROM c;")
+                .code == std::string(prefix) + "auto rows = storage.with(cte<cte_0>().as(select(columns(&T::v, "
+                                               "&T::v))), select(column<cte_0>(&T::A_1)));");
+    REQUIRE(
+        generateLastOfBatch(std::string(schema) + "WITH c(x, X) AS (SELECT v, v FROM t) SELECT \"x:1\" FROM c;").code ==
+        std::string(prefix) + "constexpr auto c__x = colalias_a{};\n"
+                              "constexpr auto c__X = colalias_b{};\n"
+                              "auto rows = storage.with(cte<cte_0>(\"x\", \"X\").as(select("
+                              "columns(&T::v >>= c__x, &T::v >>= c__X))), "
+                              "select(column<cte_0>(&T::x_1)));");
+}
+
 // Only the double quote carries the misfeature: sqlite3 3.51.0 refuses the same name in backticks
 // or in brackets ("no such column: abc"), so the spelling decides and not the lookup alone.
 TEST_CASE("codegen: SELECT - a backquoted or bracketed name no source declares stays a column") {

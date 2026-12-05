@@ -311,11 +311,6 @@ namespace sqlite2orm {
                 // The form is the expression the alias stands for, which names no column itself.
                 return nullptr;
             }
-            if (this->implicitSingleSourceCteTypedef) {
-                // Every form a reference that names no table takes under a single CTE source
-                // names that CTE, so no field of a source table is read.
-                return nullptr;
-            }
             // A correlated reference is written a member of the enclosing query's source, so that
             // is the field it is read back through.
             if (const ColumnNameScope* correlated = this->correlatedColumnNameScope(columnRef->columnName)) {
@@ -328,6 +323,11 @@ namespace sqlite2orm {
                 }
                 return this->findStructColumn(source.alias ? source.alias->baseStructName : source.structName,
                                               columnRef->columnName);
+            }
+            if (this->implicitSingleSourceCteTypedef) {
+                // Every other form a reference that names no table takes under a single CTE source
+                // names that CTE, so no field of a source table is read.
+                return nullptr;
             }
             // A reference that names no table belongs to the source of the select declaring it —
             // or, where that source carries a SQL alias, to the alias's base struct, the one the
@@ -676,7 +676,13 @@ namespace sqlite2orm {
     std::optional<bool> CodeGeneratorContext::scopeDeclaresColumn(const ColumnNameScope& scope,
                                                                   std::string_view columnName) const {
         if (scope.implicitSingleSourceCteTypedef && !scope.sourceTables) {
-            return std::nullopt;
+            // A FROM of one CTE answers for the name when the batch names every column of the
+            // CTE: one it does not name is the enclosing query's — `tid` of `(SELECT 1 FROM c
+            // WHERE id = tid)` over `c AS (SELECT id FROM t)`.
+            if (!scope.implicitCteFromTableKeyNorm) {
+                return std::nullopt;
+            }
+            return this->cteNamesColumn(*scope.implicitCteFromTableKeyNorm, columnName);
         }
         std::vector<const std::vector<SourceTableColumn>*> sourceColumns;
         // A CTE carries the columns its definition names, so one the batch names every column of

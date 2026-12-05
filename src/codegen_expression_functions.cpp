@@ -82,11 +82,14 @@ namespace sqlite2orm {
                     argList += ", ";
                 // `exists_t` has no result type, so a call sqlite_orm types by this argument —
                 // `coalesce(exists(…), 2)`, `max(exists(…))` — has none either and does not compile.
-                // The CAST the operators get (`kCommentExistsOperandCast`) gives it one and leaves
-                // the INTEGER 0 or 1 SQLite answers alone.
-                if (!customFunction && generatesExists(argNode) &&
-                    functionResultTypeReadsArgument(funcName, funcCall->arguments.size(), argIndex)) {
-                    argList += "cast<bool>(" + SpannedCode::takenFrom(argResult) + ")";
+                // A CAST, like the one the operators get (`kCommentExistsOperandCast`), gives it one
+                // and leaves the INTEGER 0 or 1 SQLite answers alone.
+                const std::string_view existsCastType =
+                    customFunction || !generatesExists(argNode)
+                        ? std::string_view{}
+                        : existsArgumentCastType(funcName, funcCall->arguments.size(), argIndex);
+                if (!existsCastType.empty()) {
+                    argList += "cast<" + std::string(existsCastType) + ">(" + SpannedCode::takenFrom(argResult) + ")";
                     if (!castExistsArgument) {
                         castExistsArgument = &argNode;
                     }

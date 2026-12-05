@@ -1043,12 +1043,15 @@ namespace sqlite2orm {
      */
     bool generatesExists(const AstNode& astNode);
     /**
-     *  True where sqlite_orm deduces the result type of a call of the built-in `lowerFunctionName`
-     *  with `argumentCount` arguments from the result type of the argument at `argumentIndex`: a
-     *  `common_argument_type` or an `argument<I>` of its declaration names that index.
+     *  The type an EXISTS argument at `argumentIndex` of a call of the built-in `lowerFunctionName`
+     *  with `argumentCount` arguments is cast to, and empty where it is generated as it stands. A
+     *  call sqlite_orm types by that argument — a `common_argument_type` or an `argument<I>` of its
+     *  declaration names the index — needs a result type of it, and `exists_t` has none. `bool` is
+     *  what the EXISTS answers; the first argument of a scalar MAX or MIN takes `int64_t`, since the
+     *  call is typed by it alone and would read `max(exists(…), 3)` back as `true`.
      */
-    bool
-    functionResultTypeReadsArgument(std::string_view lowerFunctionName, size_t argumentCount, size_t argumentIndex);
+    std::string_view
+    existsArgumentCastType(std::string_view lowerFunctionName, size_t argumentCount, size_t argumentIndex);
     /** True for a node that generates a bare C++ value, which `wrap` turns into a sqlite_orm expression. */
     bool isLeafNode(const AstNode& astNode);
     SpannedCode wrap(SpannedCode code);

@@ -595,9 +595,10 @@ namespace sqlite2orm {
 
     const std::string kCommentExistsArgumentCast =
         "An EXISTS argument of a function sqlite_orm types by its arguments is generated as "
-        "`cast<bool>(exists(…))`: `exists_t` has no result type, so `coalesce(exists(…), 2)` has "
-        "no common type and does not compile. SQLite answers EXISTS with the INTEGER 0 or 1, and "
-        "the CAST to INTEGER sqlite_orm writes for a `bool` keeps both, typeof included.";
+        "`cast<bool>(exists(…))`, or `cast<int64_t>(exists(…))` as the first argument of a scalar "
+        "MAX or MIN, which is typed by it alone: `exists_t` has no result type, so "
+        "`coalesce(exists(…), 2)` does not compile. SQLite answers EXISTS with the INTEGER 0 or 1, "
+        "and the CAST to INTEGER sqlite_orm writes for either type keeps both, typeof included.";
 
     const std::string kCommentAndOrPredicateArgumentCast =
         "An AND or an OR in the argument of a predicate is generated as `cast<int64_t>(…)`: "

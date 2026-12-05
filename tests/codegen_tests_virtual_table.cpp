@@ -138,3 +138,9 @@ TEST_CASE("codegen: CREATE VIRTUAL TABLE fts5 - a column name meeting a rewritte
                                          SourceLocation{1, 54},
                                          5}});
 }
+
+TEST_CASE("codegen: CREATE VIRTUAL TABLE fts5 - column whose single quotes are part of the name") {
+    REQUIRE(generateFull("CREATE VIRTUAL TABLE IF NOT EXISTS v USING fts5(\"'c'\")").code ==
+            "struct V {\n    std::string _c_;\n};\n\nauto vtab = make_virtual_table<V>(\"v\", "
+            "using_fts5(make_column(\"'c'\", &V::_c_)));\n");
+}

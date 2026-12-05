@@ -1128,6 +1128,19 @@ namespace sqlite2orm {
 
     }  // namespace
 
+    bool
+    functionResultTypeReadsArgument(std::string_view lowerFunctionName, size_t argumentCount, size_t argumentIndex) {
+        // MAX and MIN, the aggregate and the scalar alike, are declared
+        // `std::unique_ptr<argument<0>>`, and LIKELY, UNLIKELY and LIKELIHOOD `argument<0>`.
+        if (argumentIndex == 0 &&
+            (lowerFunctionName == "max" || lowerFunctionName == "min" || lowerFunctionName == "likely" ||
+             lowerFunctionName == "unlikely" || lowerFunctionName == "likelihood")) {
+            return true;
+        }
+        const std::vector<size_t> indexes = commonArgumentTypeIndexes(lowerFunctionName, argumentCount);
+        return std::find(indexes.begin(), indexes.end(), argumentIndex) != indexes.end();
+    }
+
     std::string functionCallSpelledResultType(const FunctionCallNode& functionCall,
                                               const ReferencedColumnResolver& resolveColumn) {
         if (const std::string_view byName = functionCallResultTypeArgument(toLowerAscii(functionCall.name));

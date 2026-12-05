@@ -519,7 +519,17 @@ namespace sqlite2orm {
             }
             return std::nullopt;
         };
-        if (const ColumnSource* source = namedSource(this->selectSourceTables, this->selectColumnSources)) {
+        // Sources the qualifier names that lack the column send SQLite to the queries around:
+        // `u.nick` under `FROM c AS u` is the enclosing `users AS u`'s where `c` has no `nick`.
+        auto namesSourceAnswering = [&](const std::optional<std::vector<std::string>>& sourceTables,
+                                        const std::optional<std::vector<ColumnSource>>& columnSources) {
+            const ColumnSource* source = namedSource(sourceTables, columnSources);
+            return source && !(!this->enclosingColumnNameScopes.empty() &&
+                               this->qualifiedSourcesLackColumn(sourceTables, columnSources, reference))
+                       ? source
+                       : nullptr;
+        };
+        if (const ColumnSource* source = namesSourceAnswering(this->selectSourceTables, this->selectColumnSources)) {
             return QualifierCteSource{source->cteTableKey, false};
         }
         auto readsCte = [](const std::optional<std::vector<ColumnSource>>& columnSources,
@@ -540,7 +550,7 @@ namespace sqlite2orm {
         // there too is written as the same plain CTE, and the nearer one shadows it in the SQL.
         for (auto scope = this->enclosingColumnNameScopes.rbegin(); scope != this->enclosingColumnNameScopes.rend();
              ++scope) {
-            if (const ColumnSource* source = namedSource(scope->sourceTables, scope->columnSources)) {
+            if (const ColumnSource* source = namesSourceAnswering(scope->sourceTables, scope->columnSources)) {
                 bool readByNearerFrom = false;
                 if (source->cteTableKey) {
                     readByNearerFrom = readsCte(this->selectColumnSources, *source->cteTableKey) ||

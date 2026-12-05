@@ -3442,6 +3442,30 @@ TEST_CASE("runtime: a subquery's aliased table name reads the enclosing query's 
     REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"1,0", "1", "2,1", "2", "1,2"});
 }
 
+// The row an UPDATE or a DELETE changes, named by its table inside a subquery reading that table
+// under an alias only. Run in turn over `t` holding (1, 'hello world') and (2, 'bye'), sqlite3
+// 3.51.0 leaves `UPDATE t SET n = 'bye' WHERE EXISTS (SELECT 1 FROM t x WHERE x.id > t.id)` with
+// bye,bye and the deduplication `DELETE FROM t WHERE EXISTS (SELECT 1 FROM t x WHERE x.n = t.n
+// AND x.id < t.id)` with 1. The code generated before compared the alias with itself, dropped the
+// subquery's FROM and left hello world,bye and 1,2 (card 612).
+TEST_CASE("runtime: a subquery's aliased table name reads the row an UPDATE or a DELETE changes") {
+    const std::vector<std::string> statements{
+        generate("UPDATE t SET n = 'bye' WHERE EXISTS (SELECT 1 FROM t x WHERE x.id > t.id);") + " " +
+            generate("SELECT n FROM t;"),
+        generate("DELETE FROM t WHERE EXISTS (SELECT 1 FROM t x WHERE x.n = t.n AND x.id < t.id);") + " " +
+            generate("SELECT id FROM t;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "storage.update_all(set(c(&T::n) = \"bye\"), where(exists(select(1, from<alias_a<T>>(), "
+                "where(alias_column<alias_a<T>>(&T::id) > &T::id))))); auto rows = storage.select(&T::n);",
+                "storage.remove_all<T>(where(exists(select(1, from<alias_a<T>>(), "
+                "where(alias_column<alias_a<T>>(&T::n) == &T::n and alias_column<alias_a<T>>(&T::id) < "
+                "&T::id))))); auto rows = storage.select(&T::id);",
+            });
+    REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"bye,bye", "1"});
+}
+
 // The same table named under the MATCH and by a subquery: the mention under the MATCH is the
 // select's own and invisible to sqlite_orm, the one the subquery made is visible and not the
 // select's own, so a criterion that weighs one set alone finds a FROM to infer where there is

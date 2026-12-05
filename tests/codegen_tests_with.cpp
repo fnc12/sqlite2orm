@@ -1204,6 +1204,35 @@ TEST_CASE("codegen: WITH declares the column list of a CTE that names an express
                        "select(column<cte_0>(&Users::id), where(column<cte_0>(&Users::id) > 1)));");
 }
 
+// A column qualified with the alias a FROM reads a CTE under is that CTE's column, written as it is
+// with no qualifier: sqlite_orm takes no alias for a CTE. Before, `x.nm` of `FROM c AS x` came out
+// `&cte_0::nm`, a member the CTE typedef does not have, and did not compile (card 615). A FROM alias
+// shadows a CTE of the same name, as SQLite resolves it.
+TEST_CASE("codegen: WITH resolves a column qualified with the alias of a CTE source to that CTE") {
+    const std::string prologue = "using namespace sqlite_orm::literals;\n"
+                                 "using cte_0 = decltype(1_ctealias);\n";
+    REQUIRE(generate("WITH c AS (SELECT upper(name) AS nm FROM users) SELECT x.nm FROM c AS x;") ==
+            prologue + "constexpr auto c__nm = colalias_a{};\n"
+                       "auto rows = storage.with(cte<cte_0>(\"nm\").as(select(upper(&Users::name) >>= c__nm)), "
+                       "select(column<cte_0>(c__nm)));");
+    REQUIRE(generate("WITH c AS (SELECT upper(name) AS nm FROM users) SELECT x.nm FROM c x JOIN users u ON u.name = "
+                     "x.nm;") ==
+            prologue + "constexpr auto c__nm = colalias_a{};\n"
+                       "auto rows = storage.with(cte<cte_0>(\"nm\").as(select(upper(&Users::name) >>= c__nm)), "
+                       "select(column<cte_0>(c__nm), join<alias_a<Users>>(on(alias_column<alias_a<Users>>(&Users::"
+                       "name) == column<cte_0>(c__nm)))));");
+    // A subquery reaches the alias of the query around it.
+    REQUIRE(generate("WITH c AS (SELECT id FROM users) SELECT x.id FROM c AS x WHERE EXISTS (SELECT 1 FROM users "
+                     "WHERE users.id = x.id);") ==
+            prologue +
+                "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), select(column<cte_0>(&Users::id), "
+                "from<cte_0>(), where(exists(select(1, from<Users>(), where(c(&Users::id) == "
+                "column<cte_0>(&Users::id)))))));");
+    REQUIRE(generate("WITH x AS (SELECT name FROM users) SELECT x.name FROM users AS x;") ==
+            prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::name)), "
+                       "select(alias_column<alias_a<Users>>(&Users::name)));");
+}
+
 // The `>>=` name of a column list belongs to the result column of the driving SELECT, not to a
 // subquery inside it, which came first and took it as `abs(select(&Users::id >>= c__y))`.
 TEST_CASE("codegen: WITH names the result column of a CTE, not a subquery inside it") {

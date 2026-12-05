@@ -162,7 +162,9 @@ namespace sqlite2orm {
             }
         }
         structDeclaration += "};\n";
-        this->context.registerSourceTable(rawTableName, sourceTableColumnsFromCreateTable(createTable));
+        this->context.registerSourceTable(rawTableName,
+                                          sourceTableColumnsFromCreateTable(createTable),
+                                          !createTable.withoutRowid);
 
         // From here on every column name a constraint of this table writes is resolved against the
         // declarations above, so that a spelling SQLite reads as the same column — `ID`, `"Id"`,

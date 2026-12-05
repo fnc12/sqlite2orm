@@ -283,7 +283,7 @@ namespace sqlite2orm {
         }
         structDeclaration += "};\n";
 
-        this->context.registerSourceTable(rawViewName, std::move(registeredColumns));
+        this->context.registerSourceTable(rawViewName, std::move(registeredColumns), false);
 
         parts.structDeclaration = std::move(structDeclaration);
         parts.makeViewExpression = "make_view<" + structName + ">(" + selectExpression.code + ")";

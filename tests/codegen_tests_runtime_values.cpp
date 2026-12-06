@@ -3189,6 +3189,89 @@ TEST_CASE("runtime: a CTE column qualified with the alias of its source returns 
             std::vector<std::string>{"ORIG1,ORIG3", "100,200", "100,200,300", "orig2,orig3"});
 }
 
+// A star over a table alias in the driving SELECT of a CTE was `asterisk<alias_a<T>>()`, which
+// sqlite_orm does not compile there: it reads the columns of a CTE back with
+// `extract_colref_expressions`, and its `asterisk_t` overload looks the alias up with `pick_table`
+// (card 640). The star stands for the columns it reads, each `alias_column<alias_a<T>>(&T::col)`:
+// `x.*` alone, next to another column (before and after it), beside the plain table read again,
+// a bare `*` read through the alias, a recursive CTE whose second arm keeps its star (sqlite_orm
+// reads the columns off the driving select only), and under a column list. Expected rows checked
+// against sqlite3 over the same rows.
+TEST_CASE("runtime: a star over a table alias in a CTE returns SQLite's rows") {
+    const std::string schema(correlatedSchema);
+    const std::vector<std::string> statements{
+        generateLastOfBatch(schema + "WITH c AS (SELECT x.* FROM t AS x) SELECT Name FROM c WHERE Id > 1;").code,
+        generateLastOfBatch(schema +
+                            "WITH c AS (SELECT x.*, y.uid FROM t AS x JOIN u AS y ON y.TId = x.Id) SELECT uid FROM c;")
+            .code,
+        generateLastOfBatch(schema + "WITH c AS (SELECT x.* FROM t AS x JOIN t ON t.Id = x.Id + 1) SELECT Name FROM c;")
+            .code,
+        generateLastOfBatch(
+            schema +
+            "WITH c AS (SELECT * FROM t AS x WHERE EXISTS (SELECT 1 FROM t WHERE t.Id = x.Id + 1)) SELECT Name FROM c;")
+            .code,
+        generateLastOfBatch(schema + "WITH RECURSIVE c AS (SELECT x.* FROM t AS x WHERE x.Id = 1 UNION ALL SELECT p.* "
+                                     "FROM t AS p JOIN c ON p.Id = c.Id + 1) SELECT Name FROM c;")
+            .code,
+        generateLastOfBatch(schema + "WITH c(a, b) AS (SELECT x.* FROM t AS x) SELECT b FROM c WHERE a < 3;").code,
+        generateLastOfBatch(schema +
+                            "WITH c AS (SELECT y.uid, x.* FROM u AS y JOIN t AS x ON x.Id = y.TId) SELECT Name FROM c;")
+            .code,
+    };
+    REQUIRE(
+        statements ==
+        std::vector<std::string>{
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "auto rows = storage.with(cte<cte_0>(&T::Id, &T::Name).as(select(columns(alias_column<alias_a<T>>(&T::Id), "
+            "alias_column<alias_a<T>>(&T::Name)))), select(column<cte_0>(&T::Name), where(column<cte_0>(&T::Id) > "
+            "1)));",
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "auto rows = storage.with(cte<cte_0>(&T::Id, &T::Name, "
+            "&U::uid).as(select(columns(alias_column<alias_a<T>>(&T::Id), alias_column<alias_a<T>>(&T::Name), "
+            "alias_column<alias_b<U>>(&U::uid)), join<alias_b<U>>(on(alias_column<alias_b<U>>(&U::TId) == "
+            "alias_column<alias_a<T>>(&T::Id))))), select(column<cte_0>(&U::uid)));",
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "auto rows = storage.with(cte<cte_0>(&T::Id, &T::Name).as(select(columns(alias_column<alias_a<T>>(&T::Id), "
+            "alias_column<alias_a<T>>(&T::Name)), join<T>(on(c(&T::Id) == alias_column<alias_a<T>>(&T::Id) + 1)))), "
+            "select(column<cte_0>(&T::Name)));",
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "auto rows = storage.with(cte<cte_0>(&T::Id, &T::Name).as(select(columns(alias_column<alias_a<T>>(&T::Id), "
+            "alias_column<alias_a<T>>(&T::Name)), from<alias_a<T>>(), where(exists(select(1, from<T>(), "
+            "where(c(&T::Id) == alias_column<alias_a<T>>(&T::Id) + 1)))))), select(column<cte_0>(&T::Name)));",
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "auto rows = storage.with_recursive(cte<cte_0>(&T::Id, "
+            "&T::Name).as(union_all(select(columns(alias_column<alias_a<T>>(&T::Id), "
+            "alias_column<alias_a<T>>(&T::Name)), where(alias_column<alias_a<T>>(&T::Id) == 1)), "
+            "select(asterisk<alias_a<T>>(), join<cte_0>(on(alias_column<alias_a<T>>(&T::Id) == column<cte_0>(&T::Id) + "
+            "1))))), select(column<cte_0>(&T::Name)));",
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "constexpr auto c__a = colalias_a{};\n"
+            "constexpr auto c__b = colalias_b{};\n"
+            "auto rows = storage.with(cte<cte_0>(\"a\", \"b\").as(select(columns(alias_column<alias_a<T>>(&T::Id) >>= "
+            "c__a, alias_column<alias_a<T>>(&T::Name) >>= c__b))), select(column<cte_0>(c__b), "
+            "where(column<cte_0>(c__a) < 3)));",
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "auto rows = storage.with(cte<cte_0>(&U::uid, &T::Id, "
+            "&T::Name).as(select(columns(alias_column<alias_a<U>>(&U::uid), alias_column<alias_b<T>>(&T::Id), "
+            "alias_column<alias_b<T>>(&T::Name)), join<alias_b<T>>(on(alias_column<alias_b<T>>(&T::Id) == "
+            "alias_column<alias_a<U>>(&U::TId))))), select(column<cte_0>(&T::Name)));",
+        });
+    REQUIRE(correlatedRowValues(statements) == std::vector<std::string>{"orig2,orig3",
+                                                                        "100,200",
+                                                                        "orig1,orig2",
+                                                                        "orig1,orig2",
+                                                                        "orig1,orig2,orig3",
+                                                                        "orig1,orig2",
+                                                                        "orig1,orig2"});
+}
+
 // `match_t` holds the field it compares, and sqlite_orm walks only the pattern argument of it, so
 // a table named inside a MATCH and nowhere else left the select with no FROM to infer: `SELECT 1
 // FROM docs WHERE body MATCH 'hello'` went out as `SELECT 1 WHERE ("docs"."body" MATCH 'hello')`

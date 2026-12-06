@@ -1707,3 +1707,33 @@ TEST_CASE("codegen: WITH column whose single quotes are part of the name - colum
             "auto rows = storage.with(cte<cte_0>().as(select(1)), "
             "select(columns(column<cte_0>(\"'x'\"), column<cte_0>(\"'y'\"))));");
 }
+
+// A star over a table alias in the driving SELECT of a CTE is spelled out from the columns the
+// batch declares (card 640, runtime cases in codegen_tests_runtime_values.cpp). Where it declares
+// none, the star stays `asterisk<alias_a<T>>()`, which sqlite_orm does not compile in a CTE, and
+// the warning underlines the star that needs its columns spelled out.
+TEST_CASE("codegen: a star over a table alias in a CTE over an undeclared table is underlined") {
+    const std::string starWarning =
+        " in a CTE reads a table through its alias, and the batch does not declare the columns of every source it "
+        "reads: sqlite_orm does not compile asterisk<alias_a<T>>() in a CTE (it looks the columns up with pick_table, "
+        "and an alias is no table), so the columns have to be spelled out";
+    const std::string withWarning = "WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, "
+                                    "and `using namespace sqlite_orm::literals` scope for `_ctealias`";
+    const auto qualified = generateFull("WITH c AS (SELECT x.* FROM users AS x) SELECT * FROM c;");
+    REQUIRE(qualified.code == "using namespace sqlite_orm::literals;\n"
+                              "using cte_0 = decltype(1_ctealias);\n"
+                              "auto rows = storage.with(cte<cte_0>().as(select(asterisk<alias_a<Users>>())), "
+                              "select(asterisk<cte_0>()));");
+    REQUIRE(qualified.warnings ==
+            std::vector<CodegenWarning>{{"`x.*`" + starWarning, SourceLocation{1, 19}, 3}, {withWarning}});
+    // A bare `*` has no node of its own, so the warning underlines the SELECT it stands in.
+    const auto bare =
+        generateFull("WITH c AS (SELECT * FROM users AS x JOIN users ON users.id = x.id) SELECT * FROM c;");
+    REQUIRE(bare.code == "using namespace sqlite_orm::literals;\n"
+                         "using cte_0 = decltype(1_ctealias);\n"
+                         "auto rows = storage.with(cte<cte_0>().as(select(asterisk<alias_a<Users>>(), "
+                         "join<Users>(on(c(&Users::id) == alias_column<alias_a<Users>>(&Users::id))))), "
+                         "select(asterisk<cte_0>()));");
+    REQUIRE(bare.warnings ==
+            std::vector<CodegenWarning>{{"`*`" + starWarning, SourceLocation{1, 12}, 54}, {withWarning}});
+}

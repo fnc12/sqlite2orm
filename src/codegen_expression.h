@@ -66,6 +66,21 @@ namespace sqlite2orm {
                                            const std::string& cteTypedef,
                                            const std::optional<std::string>& cteTableKey,
                                            const TableAliasInfo* alias = nullptr);
+        /**
+         *  `reference`, the row id of the known table `tableName` behind `structName`, named
+         *  `rowid`, `oid` or `_rowid_` and declared by no column, which the struct has no member
+         *  of: `rowid<T>()`, `oid<T>()` or `_rowid_<T>()` as it was spelled. sqlite_orm has none of
+         *  them for a table alias, so a source read through `alias` names the member of the
+         *  table's rowid alias, which holds the same value, and where the table has none the plain
+         *  table's row id with a warning. `correlated` is a row id of the row an enclosing UPDATE or
+         *  DELETE is at, read from a subquery.
+         */
+        CodeGenResult generateRowIdRef(const AstNode& reference,
+                                       std::string_view columnName,
+                                       std::string_view tableName,
+                                       const std::string& structName,
+                                       const TableAliasInfo* alias,
+                                       bool correlated = false);
         CodeGenResult generateQualifiedColumnRef(const QualifiedColumnRefNode* qualifiedRef);
         CodeGenResult generateQualifiedAsterisk(const QualifiedAsteriskNode* qualifiedAsterisk);
         CodeGenResult generateBinaryOperator(const BinaryOperatorNode* binaryOp);

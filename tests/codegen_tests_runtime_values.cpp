@@ -4534,3 +4534,93 @@ TEST_CASE("runtime: a built-in function called by a quoted name reads what sqlit
                           });
     REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"1,0,1", "3", "0,2,3"});
 }
+
+// A row id no column declares, bare and qualified, of a table, of the row an UPDATE or a DELETE
+// changes, of an enclosing query and of an alias, and the operand of a predicate and of IS: sqlite3
+// 3.51.0 answers the values below over the fixture, the UPDATE and the DELETE running last. The
+// references came out `&U::rowid` and `alias_column<alias_a<T>>(&T::rowid)`, members no struct
+// declares (card 631). The row id of an alias with no rowid alias is the plain table's, which
+// sqlite_orm reads as a source of its own beside the alias, as warned: `count(*)` under `AS v`
+// counts 4 rows where sqlite3 counts 2, and `NOT v.rowid` runs, with no row, as in sqlite3.
+TEST_CASE("runtime: a row id no column declares") {
+    const std::string schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, n TEXT); CREATE TABLE u(m TEXT); ";
+    const std::vector<std::string> statements{
+        generateLastOfBatch(schema + "SELECT rowid FROM u;").code,
+        generateLastOfBatch(schema + "SELECT m FROM u WHERE oid > 1 ORDER BY _rowid_ DESC;").code,
+        generateLastOfBatch(schema + "SELECT m FROM u WHERE NOT rowid;").code,
+        generateLastOfBatch(schema + "SELECT u.rowid FROM t JOIN u ON u.rowid = t.id WHERE t.n = 'bye';").code,
+        generateLastOfBatch(schema + "SELECT x.rowid FROM t AS x WHERE x.oid > 1;").code,
+        generateLastOfBatch(schema +
+                            "SELECT n FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.rowid = t.id AND u.m = 'bye');")
+            .code,
+        generateLastOfBatch(schema + "SELECT v.rowid FROM u AS v;").code,
+        generateLastOfBatch(schema + "SELECT m FROM u WHERE rowid BETWEEN 2 AND 3 OR m LIKE rowid OR rowid IS NULL;")
+            .code,
+        generateLastOfBatch(schema + "SELECT m FROM u WHERE rowid IS 2;").code,
+        generateLastOfBatch(schema + "SELECT m FROM u WHERE 2 IS NOT oid;").code,
+        generateLastOfBatch(schema + "SELECT m FROM u AS v WHERE NOT v.rowid;").code,
+        generateLastOfBatch(schema + "SELECT count(*) FROM u AS v WHERE v.rowid > 0;").code,
+        generateLastOfBatch(schema + "UPDATE u SET m = 'x' WHERE oid IN (SELECT id FROM t WHERE n = 'bye');").code +
+            " " + generate("SELECT m FROM u;"),
+        generateLastOfBatch(schema + "DELETE FROM u AS v WHERE v.rowid = 1;").code + " " + generate("SELECT m FROM u;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(rowid<U>());",
+                "auto rows = storage.select(&U::m, where(c(oid<U>()) > 1), order_by(_rowid_<U>()).desc());",
+                "auto rows = storage.select(&U::m, where(not cast<int64_t>(rowid<U>())));",
+                "auto rows = storage.select(rowid<U>(), join<U>(on(c(rowid<U>()) == &T::id)), where(c(&T::n) == "
+                "\"bye\"));",
+                "auto rows = storage.select(alias_column<alias_a<T>>(&T::id), where(alias_column<alias_a<T>>(&T::id) > "
+                "1));",
+                "auto rows = storage.select(&T::n, from<T>(), where(exists(select(1, from<U>(), where(c(rowid<U>()) == "
+                "&T::id and c(&U::m) == \"bye\")))));",
+                "auto rows = storage.select(rowid<U>());",
+                "auto rows = storage.select(&U::m, where(between(cast<int64_t>(rowid<U>()), 2, 3) or like(&U::m, "
+                "rowid<U>()) or is_null(cast<int64_t>(rowid<U>()))));",
+                "auto rows = storage.select(&U::m, where(is(cast<int64_t>(rowid<U>()), 2)));",
+                "auto rows = storage.select(&U::m, where(is_not(2, cast<int64_t>(oid<U>()))));",
+                "auto rows = storage.select(alias_column<alias_a<U>>(&U::m), where(not cast<int64_t>(rowid<U>())));",
+                "auto rows = storage.select(count<alias_a<U>>(), from<alias_a<U>, U>(), where(c(rowid<U>()) > 0));",
+                "storage.update_all(set(c(&U::m) = \"x\"), where(in(cast<int64_t>(oid<U>()), select(&T::id, "
+                "where(c(&T::n) == "
+                "\"bye\"))))); auto rows = storage.select(&U::m);",
+                "storage.remove_all<U>(where(c(rowid<U>()) == 1)); auto rows = storage.select(&U::m);",
+            });
+    REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"1,2",
+                                                                         "bye",
+                                                                         "",
+                                                                         "2",
+                                                                         "2",
+                                                                         "bye",
+                                                                         "1,2",
+                                                                         "bye",
+                                                                         "bye",
+                                                                         "hello world",
+                                                                         "",
+                                                                         "4",
+                                                                         "hello world,x",
+                                                                         "x"});
+}
+
+// The row id of an alias with no rowid alias is the plain table's, and SQLite reads that one from the
+// nearest query whose FROM reads the plain table, as warned. A subquery reading the table itself is
+// such a query, and so is one sqlite_orm gives the table for the row id of an alias of its own: both
+// compare a row id of the subquery's row with itself. sqlite3 3.51.0 answers `bye` for the SELECT
+// and leaves `hello world` after the DELETE; the generated code selects no row and removes none.
+TEST_CASE("runtime: a row id of an alias a subquery's FROM reads in its place") {
+    const std::string schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, n TEXT); CREATE TABLE u(m TEXT); ";
+    const std::vector<std::string> statements{
+        generateLastOfBatch(schema + "SELECT m FROM u AS v WHERE EXISTS (SELECT 1 FROM u WHERE u.rowid < v.rowid);")
+            .code,
+        generateLastOfBatch(schema + "DELETE FROM u WHERE EXISTS (SELECT 1 FROM u x WHERE x.rowid < u.rowid);").code +
+            " " + generate("SELECT m FROM u;"),
+    };
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select(alias_column<alias_a<U>>(&U::m), from<alias_a<U>>(), "
+                              "where(exists(select(1, from<U>(), where(c(rowid<U>()) < rowid<U>())))));",
+                              "storage.remove_all<U>(where(exists(select(1, where(c(rowid<U>()) < rowid<U>()))))); "
+                              "auto rows = storage.select(&U::m);",
+                          });
+    REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"", "hello world,bye"});
+}

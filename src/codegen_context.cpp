@@ -139,6 +139,24 @@ namespace sqlite2orm {
                !this->sourceTablesWithoutRowid.contains(normalizeSqlIdentifier(tableName));
     }
 
+    bool CodeGeneratorContext::columnIsImplicitRowId(std::string_view tableName, std::string_view columnName) const {
+        return isImplicitRowIdName(columnName) && this->sourceTableHasRowid(tableName) &&
+               !this->findSourceTableColumn(tableName, columnName);
+    }
+
+    const SourceTableColumn* CodeGeneratorContext::sourceTableRowidAlias(std::string_view tableName) const {
+        const auto tableIterator = this->sourceTableColumnsByNormalizedName.find(normalizeSqlIdentifier(tableName));
+        if (tableIterator == this->sourceTableColumnsByNormalizedName.end()) {
+            return nullptr;
+        }
+        const auto aliasIterator = std::find_if(tableIterator->second.begin(),
+                                                tableIterator->second.end(),
+                                                [](const SourceTableColumn& column) {
+                                                    return column.rowidAlias;
+                                                });
+        return aliasIterator != tableIterator->second.end() ? &*aliasIterator : nullptr;
+    }
+
     std::optional<std::vector<const SourceTableColumn*>>
     CodeGeneratorContext::sourceTablePrimaryKey(std::string_view tableName) const {
         const auto tableIterator = this->sourceTableColumnsByNormalizedName.find(normalizeSqlIdentifier(tableName));
@@ -377,7 +395,8 @@ namespace sqlite2orm {
                                this->fromTableAliasToStructName,
                                this->activeTableAliases,
                                this->fromSourceAliases,
-                               this->sourcesWrittenWithoutAlias};
+                               this->sourcesWrittenWithoutAlias,
+                               this->queryLevel};
     }
 
     ColumnSource CodeGeneratorContext::implicitColumnSource(std::string_view columnName) const {
@@ -413,7 +432,58 @@ namespace sqlite2orm {
             }
             declaringSource = &source;
         }
-        return declaringSource ? *declaringSource : firstSource;
+        if (declaringSource) {
+            return *declaringSource;
+        }
+        if (const auto rowIdSource = implicitRowIdSourceIndex(scope, columnName)) {
+            return (*scope.columnSources)[*rowIdSource];
+        }
+        return firstSource;
+    }
+
+    std::optional<size_t> CodeGeneratorContext::implicitRowIdSourceIndex(const ColumnNameScope& scope,
+                                                                         std::string_view columnName) const {
+        if (!isImplicitRowIdName(columnName) || !scope.sourceTables || !scope.columnSources ||
+            scope.sourceTables->size() != scope.columnSources->size()) {
+            return std::nullopt;
+        }
+        // A source that may declare the name — a CTE, or a table the batch does not say the
+        // columns of — leaves it what it was: a column.
+        std::optional<size_t> rowIdSource;
+        for (size_t sourceIndex = 0; sourceIndex < scope.sourceTables->size(); ++sourceIndex) {
+            const std::string& tableName = (*scope.sourceTables)[sourceIndex];
+            const ColumnSource& source = (*scope.columnSources)[sourceIndex];
+            if (source.cteTableKey) {
+                if (this->cteNamesColumn(*source.cteTableKey, columnName) != false) {
+                    return std::nullopt;
+                }
+                continue;
+            }
+            if (tableName.empty() || source.structName.empty() || !this->isSourceTableKnown(tableName) ||
+                this->findSourceTableColumn(tableName, columnName)) {
+                return std::nullopt;
+            }
+            if (!rowIdSource && this->sourceTableHasRowid(tableName)) {
+                rowIdSource = sourceIndex;
+            }
+        }
+        return rowIdSource;
+    }
+
+    std::optional<std::string> CodeGeneratorContext::implicitRowIdTable(std::string_view columnName) const {
+        const ColumnNameScope scope = this->columnNameScope();
+        if (!scope.sourceTables) {
+            // An UPDATE or a DELETE reads the one table it changes.
+            if (this->statementTableName && this->columnIsImplicitRowId(*this->statementTableName, columnName)) {
+                return *this->statementTableName;
+            }
+            return std::nullopt;
+        }
+        const auto rowIdSource = implicitRowIdSourceIndex(scope, columnName);
+        if (!rowIdSource) {
+            return std::nullopt;
+        }
+        return (*scope.sourceTables)[*rowIdSource];
     }
 
     bool CodeGeneratorContext::isWrittenWithoutAlias(const TableAliasInfo& alias) const {
@@ -1176,10 +1246,7 @@ namespace sqlite2orm {
             return;
         }
         if (this->emittingMatchField) {
-            // Hidden from sqlite_orm's ast_iterator, so it widens no inferred FROM and is no FROM
-            // to infer from either: it goes only into the set the FROM this select writes out has
-            // to name.
-            this->ownEmittedTableTypes.insert(std::move(typeName));
+            this->recordHiddenTableType(std::move(typeName));
             return;
         }
         this->ownEmittedTableTypes.insert(typeName);
@@ -1187,10 +1254,21 @@ namespace sqlite2orm {
         this->emittedTableTypes.insert(std::move(typeName));
     }
 
+    void CodeGeneratorContext::recordHiddenTableType(std::string typeName) {
+        if (typeName.empty()) {
+            return;
+        }
+        this->ownEmittedTableTypes.insert(std::move(typeName));
+    }
+
     void CodeGeneratorContext::recordCorrelatedTableType(std::string typeName) {
         if (typeName.empty() || this->emittingMatchField) {
             return;
         }
+        this->rowIdReads.recordCorrelatedRead(typeName,
+                                              this->queryLevels,
+                                              this->generatingCorrelatedColumn ? this->queryLevel
+                                                                               : this->statementQueryLevel);
         this->emittedTableTypes.insert(std::move(typeName));
     }
 
@@ -1322,6 +1400,7 @@ namespace sqlite2orm {
         this->customFunctions.clear();
         this->comments.clear();
         this->generatedPlaceholders.clear();
+        this->rowIdReads.clear();
     }
 
 }  // namespace sqlite2orm

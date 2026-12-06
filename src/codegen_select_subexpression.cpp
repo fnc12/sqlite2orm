@@ -4,6 +4,7 @@
 #include "codegen_utils.h"
 #include "emitted_table_type_scope.h"
 #include "parenthesized_condition_scope.h"
+#include "query_level_scope.h"
 #include <sqlite2orm/codegen.h>
 #include <sqlite2orm/utils.h>
 
@@ -97,6 +98,7 @@ namespace sqlite2orm {
             }
         } restore{&this->context};
         EmittedTableTypeScope emittedTableTypes{&this->context};
+        const QueryLevelScope queryLevel{this->context};
 
         std::vector<CodegenWarning> subWarnings;
         std::vector<DecisionPoint> subDecisionPoints;

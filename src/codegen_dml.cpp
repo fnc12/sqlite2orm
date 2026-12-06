@@ -2,6 +2,7 @@
 #include "codegen_context.h"
 #include "codegen_utils.h"
 #include "parenthesized_condition_scope.h"
+#include "query_level_scope.h"
 #include <sqlite2orm/codegen.h>
 #include <sqlite2orm/utils.h>
 
@@ -381,6 +382,11 @@ namespace sqlite2orm {
         auto savedStatementTableAlias = std::move(this->context.statementTableAlias);
         this->context.statementTableAlias.reset();
         auto savedStatementTableName = std::exchange(this->context.statementTableName, updateNode.tableName);
+        // The statement reads the table it changes as the plain table, under an alias too: sqlite_orm
+        // writes none for it.
+        const QueryLevelScope queryLevel{this->context};
+        const size_t savedStatementQueryLevel = std::exchange(this->context.statementQueryLevel, queryLevel.level());
+        this->context.rowIdReads.recordLevelSources(queryLevel.level(), {tableStruct});
         if (updateNode.alias) {
             this->context.fromTableAliasToStructName[*updateNode.alias] = tableStruct;
             this->context.statementTableAlias =
@@ -420,6 +426,7 @@ namespace sqlite2orm {
         this->context.fromTableAliasToStructName = savedTableAliases;
         this->context.statementTableAlias = std::move(savedStatementTableAlias);
         this->context.statementTableName = std::move(savedStatementTableName);
+        this->context.statementQueryLevel = savedStatementQueryLevel;
         return spannedResult(std::move(code), std::move(dps), std::move(warnings));
     }
 
@@ -440,6 +447,11 @@ namespace sqlite2orm {
         auto savedStatementTableAlias = std::move(this->context.statementTableAlias);
         this->context.statementTableAlias.reset();
         auto savedStatementTableName = std::exchange(this->context.statementTableName, deleteNode.tableName);
+        // The statement reads the table it changes as the plain table, under an alias too: sqlite_orm
+        // writes none for it.
+        const QueryLevelScope queryLevel{this->context};
+        const size_t savedStatementQueryLevel = std::exchange(this->context.statementQueryLevel, queryLevel.level());
+        this->context.rowIdReads.recordLevelSources(queryLevel.level(), {tableStruct});
         if (deleteNode.alias) {
             this->context.fromTableAliasToStructName[*deleteNode.alias] = tableStruct;
             this->context.statementTableAlias =
@@ -463,6 +475,7 @@ namespace sqlite2orm {
         this->context.fromTableAliasToStructName = savedTableAliases;
         this->context.statementTableAlias = std::move(savedStatementTableAlias);
         this->context.statementTableName = std::move(savedStatementTableName);
+        this->context.statementQueryLevel = savedStatementQueryLevel;
         return spannedResult(std::move(code), std::move(dps), std::move(warnings));
     }
 

@@ -445,7 +445,8 @@ namespace sqlite2orm {
                                                 cppType,
                                                 nullable,
                                                 generated,
-                                                primaryKeyTermsOfColumn(createTable, column)});
+                                                primaryKeyTermsOfColumn(createTable, column),
+                                                columnIsRowidAlias(createTable, column)});
         }
         return columns;
     }

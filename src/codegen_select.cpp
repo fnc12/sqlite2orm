@@ -4,6 +4,7 @@
 #include "codegen_utils.h"
 #include "emitted_table_type_scope.h"
 #include "parenthesized_condition_scope.h"
+#include "query_level_scope.h"
 #include <sqlite2orm/codegen.h>
 #include <sqlite2orm/utils.h>
 
@@ -52,6 +53,7 @@ namespace sqlite2orm {
         const bool forceOuterAsterisk = this->context.withOuterSelect;
         this->context.withOuterSelect = false;
         EmittedTableTypeScope emittedTableTypes{&this->context};
+        const QueryLevelScope queryLevel{this->context};
         // The FROM of this select is what a subquery written in it resolves a correlated name
         // against; a statement generated after it reads no FROM of it. The aliases of this select
         // are `activeSelectColumnAliases`, and no subquery around it lends it its own.

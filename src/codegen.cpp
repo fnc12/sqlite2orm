@@ -173,6 +173,12 @@ namespace sqlite2orm {
         // but a mark means what it says only from here on.
         const GenerationMarks marks = this->generatorContext->mark();
         auto result = this->generateNode(astNode);
+        // What a plain-table row id of an aliased source reads is known only now that every FROM of
+        // the statement is.
+        std::vector<CodegenWarning> rowIdWarnings = this->generatorContext->rowIdReads.takeWarnings();
+        result.warnings.insert(result.warnings.end(),
+                               std::make_move_iterator(rowIdWarnings.begin()),
+                               std::make_move_iterator(rowIdWarnings.end()));
         if (!this->generatorContext->accumulatedErrors.empty()) {
             return CodeGenResult{{}, {}, {}, std::move(this->generatorContext->accumulatedErrors), {}};
         }

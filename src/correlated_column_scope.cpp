@@ -26,6 +26,7 @@ namespace sqlite2orm {
         std::swap(this->context.activeTableAliases, scope.activeTableAliases);
         std::swap(this->context.fromSourceAliases, scope.fromSourceAliases);
         std::swap(this->context.sourcesWrittenWithoutAlias, scope.sourcesWrittenWithoutAlias);
+        std::swap(this->context.queryLevel, scope.queryLevel);
     }
 
 }  // namespace sqlite2orm

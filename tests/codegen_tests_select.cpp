@@ -4553,9 +4553,9 @@ TEST_CASE("codegen: column_alias_style cpp20_literal keeps single quotes that ar
 // sqlite_orm names the row id of a table as it was spelled — `rowid<T>()`, `oid<T>()`,
 // `_rowid_<T>()` — and the struct declares no member of it. `SELECT rowid FROM users` came out
 // `&Users::rowid`, which does not compile (card 631). Such a form is no operator argument and has no
-// `operator!`, so an operator over it wraps it in `c(…)`, a predicate in a CAST to INTEGER, and a NOT
-// hides the table from the FROM sqlite_orm infers. A table declaring a column of that name, or one the batch says nothing of,
-// keeps the column.
+// `operator!`, so an operator over it wraps it in `c(…)`; a predicate, the IS family and a NOT, which
+// take no `c(…)` there, get a CAST to INTEGER. A table declaring a column of that name, or one the
+// batch says nothing of, keeps the column.
 TEST_CASE("codegen: a row id no column declares is rowid<T>(), oid<T>() or _rowid_<T>()") {
     const std::string schema = "CREATE TABLE users(a TEXT, nick TEXT); CREATE TABLE k(id INTEGER PRIMARY KEY, a TEXT); "
                                "CREATE TABLE w(x TEXT PRIMARY KEY) WITHOUT ROWID;\n";
@@ -4570,7 +4570,13 @@ TEST_CASE("codegen: a row id no column declares is rowid<T>(), oid<T>() or _rowi
     REQUIRE(generateLastOfBatch(schema + "SELECT a FROM users WHERE rowid AND nick").code ==
             "auto rows = storage.select(&Users::a, where(c(rowid<Users>()) and &Users::nick));");
     REQUIRE(generateLastOfBatch(schema + "SELECT 1 FROM users WHERE NOT rowid").code ==
-            "auto rows = storage.select(1, from<Users>(), where(not c(rowid<Users>())));");
+            "auto rows = storage.select(1, where(not cast<int64_t>(rowid<Users>())));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT a FROM users WHERE rowid IS 1").code ==
+            "auto rows = storage.select(&Users::a, where(is(cast<int64_t>(rowid<Users>()), 1)));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT a FROM users WHERE 1 IS NOT oid").code ==
+            "auto rows = storage.select(&Users::a, where(is_not(1, cast<int64_t>(oid<Users>()))));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT _rowid_ IS DISTINCT FROM 1 FROM users").code ==
+            "auto rows = storage.select(is_distinct_from(cast<int64_t>(_rowid_<Users>()), 1));");
     REQUIRE(generateLastOfBatch(schema + "SELECT rowid FROM w, users").code ==
             "auto rows = storage.select(rowid<Users>(), from<W>(), cross_join<Users>());");
     REQUIRE(generateLastOfBatch(schema + "SELECT users.rowid FROM users JOIN k ON k.id = users.rowid").code ==
@@ -4616,6 +4622,44 @@ TEST_CASE("codegen: a row id of an aliased source") {
                                                    "a source of its own beside the alias",
                                                    SourceLocation{2, 8},
                                                    7}});
-    REQUIRE(generateLastOfBatch(schema + "SELECT a FROM users AS u WHERE NOT u.rowid").code ==
-            "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::a), where(not c(rowid<Users>())));");
+    const auto beside = [](std::string_view written, SourceLocation location, size_t length) {
+        return std::vector<CodegenWarning>{CodegenWarning{
+            "sqlite_orm has no row id of a table alias: " + std::string(written) +
+                " is written as rowid<Users>() of plain table users, which sqlite_orm reads as a source of its own "
+                "beside the alias",
+            location,
+            length}};
+    };
+    // Under a NOT the CAST keeps the table where sqlite_orm's walker sees it: the FROM it infers
+    // reads `"users", "users" "a"`, the source the warning tells of.
+    const auto notQualified = generateLastOfBatch(schema + "SELECT a FROM users AS u WHERE NOT u.rowid");
+    REQUIRE(notQualified.code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::a), "
+                                 "where(not cast<int64_t>(rowid<Users>())));");
+    REQUIRE(notQualified.warnings == beside("u.rowid", SourceLocation{2, 36}, 7));
+    const auto notBare = generateLastOfBatch(schema + "SELECT a FROM users u WHERE NOT rowid");
+    REQUIRE(notBare.code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::a), "
+                            "where(not cast<int64_t>(rowid<Users>())));");
+    REQUIRE(notBare.warnings == beside("rowid", SourceLocation{2, 33}, 5));
+    // A FROM written out names the plain table after its sources, as the inferred one does.
+    const auto counted = generateLastOfBatch(schema + "SELECT count(*), u.rowid FROM users AS u");
+    REQUIRE(counted.code == "auto rows = storage.select(columns(count<alias_a<Users>>(), rowid<Users>()), "
+                            "from<alias_a<Users>, Users>());");
+    REQUIRE(counted.warnings == beside("u.rowid", SourceLocation{2, 18}, 7));
+    const auto listed = generateLastOfBatch(schema + "SELECT u.rowid FROM users u, k v");
+    REQUIRE(listed.code == "auto rows = storage.select(rowid<Users>(), from<alias_a<Users>, alias_b<K>, Users>());");
+    REQUIRE(listed.warnings == beside("u.rowid", SourceLocation{2, 8}, 7));
+    // A subquery writes a FROM of its own and the enclosing query pins one naming the alias alone:
+    // no FROM reads the plain table, and SQLite refuses the statement.
+    const auto correlated =
+        generateLastOfBatch(schema + "SELECT a FROM users u WHERE EXISTS (SELECT 1 FROM k WHERE k.id = u.rowid)");
+    REQUIRE(correlated.code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::a), "
+                               "from<alias_a<Users>>(), where(exists(select(1, from<K>(), where(c(&K::id) == "
+                               "rowid<Users>())))));");
+    REQUIRE(correlated.warnings ==
+            std::vector<CodegenWarning>{
+                CodegenWarning{"sqlite_orm has no row id of a table alias: u.rowid is written as rowid<Users>() of "
+                               "plain table users, which no FROM of the statement reads, and SQLite refuses the "
+                               "statement",
+                               SourceLocation{2, 66},
+                               7}});
 }

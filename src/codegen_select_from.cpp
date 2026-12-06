@@ -4,6 +4,7 @@
 #include <sqlite2orm/utils.h>
 
 #include <algorithm>
+#include <optional>
 
 namespace sqlite2orm {
 
@@ -505,27 +506,36 @@ namespace sqlite2orm {
         if (!starRowType.empty()) {
             context.recordEmittedTableType(std::string(starRowType));
         }
-        std::string explicitFrom;
+        std::optional<std::vector<std::string>> fromTypes;
         const bool inferredFromWouldLoseAlias =
             context.canNameInferredFromSources && (sourcesNamedByFromClause > 0u || context.countedAliasedSource);
         if (inferredFromWouldLoseAlias) {
-            explicitFrom =
-                explicitFromClause(sourcesNamedByFromClause > 0u ? sources.leadingTypes : sources.implicitTypes);
+            fromTypes = sourcesNamedByFromClause > 0u ? sources.leadingTypes : sources.implicitTypes;
             // The clause is what the whole select is generated with, so the select is what the
             // hint underlines: no one source of it is the reason the FROM is spelled out.
             context.recordComment(sourceSpanComment(kCommentAliasedFromSources, selectNode));
         } else if (!sources.implicitTypes.empty() && clausesNameEveryMention(sources, context.ownEmittedTableTypes) &&
                    implicitFromDiffers(sources, context.emittedTableTypes, context.ownVisibleEmittedTableTypes)) {
-            explicitFrom = explicitFromClause(sources.implicitTypes);
+            fromTypes = sources.implicitTypes;
         } else if (!sources.implicitTypes.empty() &&
                    (inferredFromDropsUnaliasedSource(context, selectNode.fromClause) ||
                     joinsAliasedCteSource(context, selectNode.fromClause))) {
-            explicitFrom = explicitFromClause(sources.implicitTypes);
+            fromTypes = sources.implicitTypes;
         }
         for (const auto& sourceType: sources.allTypes) {
             context.recordEmittedTableType(sourceType);
         }
-        return explicitFrom;
+        if (!fromTypes) {
+            return {};
+        }
+        // The plain table behind the row id of an aliased source is a source the FROM sqlite_orm
+        // infers reads beside the alias, and so does the one written out.
+        for (const auto& plainType: context.ownRowIdPlainTableTypes) {
+            if (std::find(fromTypes->begin(), fromTypes->end(), plainType) == fromTypes->end()) {
+                fromTypes->push_back(plainType);
+            }
+        }
+        return explicitFromClause(*fromTypes);
     }
 
     /**

@@ -572,6 +572,13 @@ namespace sqlite2orm {
          */
         std::set<std::string> ownEmittedTableTypes;
         /**
+         *  The plain tables the select at hand names for the row id of an aliased source of its own
+         *  that has no rowid alias — `rowid<T>()`, which sqlite_orm reads as a source of its own
+         *  beside the alias. A FROM written out names them after its sources, the way the FROM
+         *  sqlite_orm infers does, or the row id reads a table no FROM has.
+         */
+        std::set<std::string> ownRowIdPlainTableTypes;
+        /**
          *  The set above minus the mentions sqlite_orm cannot see — the ones made under the field
          *  operand of a MATCH. Own and visible are two different things, and the halves of the
          *  criterion ask about different ones: whether the code has anything to hand sqlite_orm to

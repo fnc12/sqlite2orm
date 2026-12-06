@@ -146,10 +146,6 @@ namespace sqlite2orm {
         if (!alias) {
             if (correlated) {
                 this->context.recordCorrelatedTableType(structName);
-            } else if (this->context.columnRefUnderLogicalNot) {
-                // `rowid<T>()` is no operator argument, and the `c(…)` of `not c(rowid<T>())` hides
-                // the table from the FROM sqlite_orm infers: the select has to write its own.
-                this->context.recordHiddenTableType(structName);
             } else {
                 this->context.recordEmittedTableType(structName);
             }
@@ -172,18 +168,28 @@ namespace sqlite2orm {
         }
         // `alias_column<A>()` takes a member of the aliased struct alone, and `rowid<A>()` writes no
         // alias for SQLite to resolve. The plain table's row id is the one form that compiles, and
-        // sqlite_orm reads that table as one more source of the FROM.
+        // sqlite_orm reads that table as one more source of the FROM, a FROM written out included
+        // (`ownRowIdPlainTableTypes`). Not from a subquery, though: the subquery writes its own
+        // FROM, the enclosing query pins one naming the alias alone, and the plain table is a
+        // source of neither — SQLite refuses the statement.
+        const bool correlatedReference = this->context.generatingCorrelatedColumn;
         this->context.recordEmittedTableType(structName);
+        if (!correlatedReference) {
+            this->context.ownRowIdPlainTableTypes.insert(structName);
+        }
         this->context.rowIdFunctionNodes.insert(&reference);
-        return CodeGenResult{function + "<" + structName + ">()",
-                             {},
-                             {sourceSpanWarning("sqlite_orm has no row id of a table alias: " +
-                                                    (reference.sourceSpan.text.empty() ? std::string(columnName)
-                                                                                       : reference.sourceSpan.text) +
-                                                    " is written as " + function + "<" + structName +
-                                                    ">() of plain table " + stripIdentifierQuotes(tableName) +
-                                                    ", which sqlite_orm reads as a source of its own beside the alias",
-                                                reference)}};
+        const std::string written =
+            reference.sourceSpan.text.empty() ? std::string(columnName) : reference.sourceSpan.text;
+        const std::string plainTable = stripIdentifierQuotes(tableName);
+        const std::string consequence = correlatedReference
+                                            ? ", which no FROM of the statement reads, and SQLite refuses the statement"
+                                            : ", which sqlite_orm reads as a source of its own beside the alias";
+        return CodeGenResult{
+            function + "<" + structName + ">()",
+            {},
+            {sourceSpanWarning("sqlite_orm has no row id of a table alias: " + written + " is written as " + function +
+                                   "<" + structName + ">() of plain table " + plainTable + consequence,
+                               reference)}};
     }
 
     CodeGenResult ExpressionCodeGenerator::generateCteColumnRef(std::string_view columnName,

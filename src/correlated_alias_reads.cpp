@@ -14,7 +14,8 @@ namespace sqlite2orm {
             CorrelatedAliasReadFinder(std::string_view alias, std::string_view tableName) :
                 aliasKey(normalizeSqlIdentifier(alias)), tableKey(normalizeSqlIdentifier(tableName)) {}
 
-            /** Whether the clauses of `select` read the alias past a plain table, `shadowed` already where one is above. */
+            /** Whether the clauses of `select` read the alias past a plain table, `shadowed` already where one
+             *  is above. */
             bool inClauses(const SelectNode& select, bool shadowed) const {
                 for (const auto& column: select.columns) {
                     if (this->inExpression(column.expression.get(), shadowed)) {

@@ -237,6 +237,12 @@ namespace sqlite2orm {
                 }
             }
         }
+        // A struct some source of the clause reads plainly is named by that clause, aliased
+        // sources of the same table beside it or not: in `FROM users a JOIN users ON …` the
+        // `&Users::id` of the join is the joined row's, and pinning the FROM keeps it so.
+        for (const auto& type: sources.covered) {
+            sources.aliasBaseStructs.erase(type);
+        }
         if (fromClause.empty()) {
             return sources;
         }

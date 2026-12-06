@@ -3692,12 +3692,20 @@ TEST_CASE("codegen: a star keeps its leading alias a nested subquery reads past 
 
 // The alias a star reads is held while its subqueries are generated, and those swap the alias
 // maps of the context: a pointer into them was left dangling, and the statement ended in bad_alloc.
+// The FROM is written out: the plain `&Users::id` of the join was weighed as a column of the
+// aliased `a` written plainly, the FROM was left to sqlite_orm, and it collected the subquery's
+// `posts` into it — `FROM "posts", "users" "a" JOIN "users"`, three times the rows SQLite answers.
 TEST_CASE("codegen: a star reading its leading alias survives a subquery") {
     REQUIRE(generate("SELECT * FROM users a JOIN users ON a.id = users.id WHERE EXISTS (SELECT 1 FROM posts WHERE "
                      "posts.user_id = a.id);") ==
-            "auto rows = storage.select(asterisk<alias_a<Users>>(), join<Users>(on(alias_column<alias_a<Users>>("
-            "&Users::id) == &Users::id)), where(exists(select(1, from<Posts>(), where(c(&Posts::user_id) == "
-            "alias_column<alias_a<Users>>(&Users::id))))));");
+            "auto rows = storage.select(asterisk<alias_a<Users>>(), from<alias_a<Users>>(), "
+            "join<Users>(on(alias_column<alias_a<Users>>(&Users::id) == &Users::id)), where(exists(select(1, "
+            "from<Posts>(), where(c(&Posts::user_id) == alias_column<alias_a<Users>>(&Users::id))))));");
+    REQUIRE(generate("SELECT a.id FROM users a JOIN users ON a.id = users.id WHERE EXISTS (SELECT 1 FROM posts WHERE "
+                     "posts.user_id = a.id);") ==
+            "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::id), from<alias_a<Users>>(), "
+            "join<Users>(on(alias_column<alias_a<Users>>(&Users::id) == &Users::id)), where(exists(select(1, "
+            "from<Posts>(), where(c(&Posts::user_id) == alias_column<alias_a<Users>>(&Users::id))))));");
 }
 
 // An enclosing source NATURAL joined under an alias is still written as the plain `"users"`, and

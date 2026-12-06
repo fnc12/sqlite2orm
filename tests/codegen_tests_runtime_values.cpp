@@ -3517,6 +3517,26 @@ TEST_CASE("runtime: a star keeps the alias a subquery reads past the plain table
     REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"1", "1", "2", "2,1"});
 }
 
+// An aliased source joined with the same table read plainly, and a subquery of its own tables:
+// the FROM sqlite_orm infers collected `u` into the outer select, `FROM "u", "t" "a" JOIN "t"`,
+// and answered every row twice. Expected rows checked against sqlite3 3.51.0 over the fixture.
+TEST_CASE("runtime: an alias joined with its plain table keeps its FROM past a subquery") {
+    const std::vector<std::string> statements{
+        generate("SELECT * FROM t a JOIN t ON a.id = t.id WHERE EXISTS (SELECT 1 FROM u WHERE u.m = a.n);"),
+        generate("SELECT a.id FROM t a JOIN t ON a.id = t.id WHERE EXISTS (SELECT 1 FROM u WHERE u.m = a.n);"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(asterisk<alias_a<T>>(), from<alias_a<T>>(), "
+                "join<T>(on(alias_column<alias_a<T>>(&T::id) == &T::id)), where(exists(select(1, from<U>(), "
+                "where(c(&U::m) == alias_column<alias_a<T>>(&T::n))))));",
+                "auto rows = storage.select(alias_column<alias_a<T>>(&T::id), from<alias_a<T>>(), "
+                "join<T>(on(alias_column<alias_a<T>>(&T::id) == &T::id)), where(exists(select(1, from<U>(), "
+                "where(c(&U::m) == alias_column<alias_a<T>>(&T::n))))));",
+            });
+    REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"1,2", "1,2"});
+}
+
 // A table a subquery reads under an alias only names the enclosing query's source of that
 // table. The code generated before compared the subquery's alias with itself and dropped its
 // FROM (card 612). Expected rows checked against sqlite3 3.51.0 over the fixture.

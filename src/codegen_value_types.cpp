@@ -772,13 +772,33 @@ namespace sqlite2orm {
         }
 
         /**
+         *  The type sqlite_orm gives a condition, and empty for every other argument. Every one of
+         *  them — a comparison, an IS, AND, OR, NOT, IN, BETWEEN, LIKE, GLOB, IS [NOT] NULL — is
+         *  declared `bool`, and an EXISTS, which has no result type of its own, is cast to `bool`
+         *  wherever a call reduces it with its other arguments — see `existsArgumentCastType`.
+         *  SQLite answers each of them with 1, 0 or NULL, which a `bool` reads back. Checked
+         *  against the pinned headers: `coalesce(&T::b, c(&T::a) > 1)` does not compile,
+         *  `coalesce<std::string>(&T::b, c(&T::a) > 1)` does.
+         */
+        std::optional<ArgumentCppType> conditionCppType(const AstNode& argument) {
+            if (!generatesSqliteOrmCondition(argument)) {
+                return std::nullopt;
+            }
+            return ArgumentCppType{ArgumentTypeKind::arithmetic,
+                                   {},
+                                   "bool",
+                                   generatesExists(argument) ? "an EXISTS cast to `bool`" : "a condition typed `bool`"};
+        }
+
+        /**
          *  The C++ type a call argument is generated as, for the kinds of argument the generated
          *  code names the type of: a constant, spelled out in the call itself, a column, read back
-         *  as the field the generated struct declares for it, a call sqlite_orm declares
-         *  `std::unique_ptr` — see `generatedUniquePointerCall` — and a call that spells its result
-         *  type — see `spelledCallCppType`. Every other argument — any other nested call, an
-         *  operator, a bind parameter, a subquery — is typed by sqlite_orm out of what it is built
-         *  over, which is not answered here, and a call holding one is left as it is generated.
+         *  as the field the generated struct declares for it, a condition — see `conditionCppType`
+         *  —, a call sqlite_orm declares `std::unique_ptr` — see `generatedUniquePointerCall` — and
+         *  a call that spells its result type — see `spelledCallCppType`. Every other argument —
+         *  any other nested call, an arithmetic operator, a bind parameter, a subquery — is typed
+         *  by sqlite_orm out of what it is built over, which is not answered here, and a call
+         *  holding one is left as it is generated.
          */
         std::optional<ArgumentCppType> generatedArgumentCppType(const AstNode& argument,
                                                                 const ReferencedColumnResolver& resolveColumn) {
@@ -799,6 +819,9 @@ namespace sqlite2orm {
                                        {},
                                        std::string(constantArithmeticType(*valueType)),
                                        generatedValueTypeDescription(argument)};
+            }
+            if (std::optional<ArgumentCppType> type = conditionCppType(argument)) {
+                return type;
             }
             const SourceTableColumn* column = resolveColumn(argument);
             if (!column) {

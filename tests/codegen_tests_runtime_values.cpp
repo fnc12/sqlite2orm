@@ -4262,6 +4262,32 @@ TEST_CASE("runtime: a condition next to a text or a NULL in a call typed by its 
     REQUIRE(twoTableRowValues(textStatements) == std::vector<std::string>{"1", "0"});
 }
 
+// A NULLIF over a condition or a constant is an `std::optional` all the same, so next to a nullable
+// column of another type the call around it spells its type (card 626). Expected rows checked
+// against sqlite3 3.37.2 and 3.51.0 over the same rows.
+TEST_CASE("runtime: a NULLIF over a condition or a constant next to a nullable column reads back the value "
+          "SQLite answers") {
+    constexpr std::string_view schema = "CREATE TABLE users(a INTEGER); ";
+    const auto lastOf = [schema](std::string_view sql) {
+        return generateLastOfBatch(std::string(schema) + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT coalesce(nullif(a > 1, 1), a) FROM users;"),
+        lastOf("SELECT ifnull(nullif(2, 3), a) FROM users;"),
+        lastOf("SELECT coalesce(nullif(1, 1), a) FROM users;"),
+        lastOf("SELECT coalesce(nullif(a > 1, a > 2), 7) FROM users;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(as_optional(coalesce<int64_t>(nullif(c(&Users::a) > 1, 1), &Users::a)));",
+                "auto rows = storage.select(as_optional(ifnull<int64_t>(nullif(2, 3), &Users::a)));",
+                "auto rows = storage.select(as_optional(coalesce<int64_t>(nullif(1, 1), &Users::a)));",
+                "auto rows = storage.select(as_optional(coalesce<int>(nullif(c(&Users::a) > 1, c(&Users::a) > 2), "
+                "7)));",
+            });
+    REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"0,2,3", "2,2,2", "1,2,3", "7,1,7"});
+}
+
 // The same shape with a column mention inside the subquery: sqlite_orm collected that mention into
 // the outer FROM and the rows came out right by accident. Writing the FROM out is what stops the
 // outer level from leaning on what a subquery named.

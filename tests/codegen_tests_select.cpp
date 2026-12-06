@@ -2664,8 +2664,8 @@ TEST_CASE("codegen: a condition next to a text or a NULL spells the type of the 
     REQUIRE(result.warnings.size() == 1);
     REQUIRE(result.warnings.at(0).message ==
             "result column computed with `coalesce` comes back as text: sqlite_orm types the call as the common "
-            "C++ type of its arguments, and a `nullif` call typed `int` next to a `const char*` has none, so the call "
-            "is generated as "
+            "C++ type of its arguments, and a `nullif` call typed `std::optional<int>` next to a `const char*` has "
+            "none, so the call is generated as "
             "`coalesce<std::string>(…)` — a number comes back as its digits. Spell the result type the call answers "
             "with where it is known");
     result = lastOf("SELECT coalesce(nullif(EXISTS (SELECT b FROM u), 1), 'y') FROM t;");
@@ -2683,6 +2683,37 @@ TEST_CASE("codegen: a condition next to a text or a NULL spells the type of the 
             "with where it is known");
     REQUIRE(lastOf("SELECT coalesce(ifnull(a, 1), 'y') FROM t;").code ==
             "auto rows = storage.select(as_optional(coalesce<std::string>(ifnull(&T::a, 1), \"y\")));");
+
+    // A NULLIF is declared the `std::optional` of its arguments' common type, a plain one included:
+    // an `std::optional<int>` next to a nullable column of another type has no common type either.
+    constexpr std::string_view realSchema = "CREATE TABLE t(a INTEGER, b TEXT, r REAL); ";
+    const auto realLastOf = [realSchema](std::string_view sql) {
+        return generateLastOfBatch(std::string(realSchema) + std::string(sql));
+    };
+    result = realLastOf("SELECT coalesce(nullif(a > 1, 1), a) FROM t;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(coalesce<int64_t>(nullif(c(&T::a) > 1, 1), &T::a)));");
+    REQUIRE(result.warnings.empty());
+    result = realLastOf("SELECT coalesce(nullif(a > 1, 1), r) FROM t;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(coalesce<double>(nullif(c(&T::a) > 1, 1), &T::r)));");
+    REQUIRE(result.warnings.empty());
+    result = realLastOf("SELECT coalesce(nullif(1, 2), r) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<double>(nullif(1, 2), &T::r)));");
+    REQUIRE(result.warnings.empty());
+    result = realLastOf("SELECT ifnull(nullif(2, 3), a) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(ifnull<int64_t>(nullif(2, 3), &T::a)));");
+    REQUIRE(result.warnings.empty());
+    // Two conditions make an `std::optional<bool>`, which would read the 7 back as `true`.
+    result = realLastOf("SELECT coalesce(nullif(a > 1, a > 2), 7) FROM t;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(coalesce<int>(nullif(c(&T::a) > 1, c(&T::a) > 2), 7)));");
+    REQUIRE(result.warnings.empty());
+    // Over a nullable column the NULLIF already is that column's `std::optional`.
+    REQUIRE(realLastOf("SELECT coalesce(nullif(a, 1), a) FROM t;").code ==
+            "auto rows = storage.select(coalesce(nullif(&T::a, 1), &T::a));");
+    REQUIRE(realLastOf("SELECT coalesce(nullif('a', 'b'), b) FROM t;").code ==
+            "auto rows = storage.select(coalesce(nullif(\"a\", \"b\"), &T::b));");
 
     // Where a common type is there, the call is left for sqlite_orm to type.
     REQUIRE(lastOf("SELECT coalesce(a > 1, 2) FROM t;").code ==

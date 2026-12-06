@@ -126,6 +126,8 @@ namespace sqlite2orm {
          *  on `a` alone.
          */
         int primaryKeyTerms = 0;
+        /** The rowid alias of its table, the column SQLite stores the row id itself in. */
+        bool rowidAlias = false;
     };
 
     struct Cpp20TableAliasDeclaration {
@@ -535,6 +537,13 @@ namespace sqlite2orm {
         const AstNode* emittedColumnNode = nullptr;
         std::string emittedColumnMember;
         /**
+         *  The nodes generated as `rowid<T>()`, `oid<T>()` or `_rowid_<T>()` — a row id no member
+         *  stands for. Unlike a member pointer or a column of an alias, that form is no operator
+         *  argument of sqlite_orm and has no `operator!`, so an operator over one always wraps it in
+         *  `c(…)`. Compared against like `emittedColumnNode`, and for the same reason never cleared.
+         */
+        std::set<const AstNode*> rowIdFunctionNodes;
+        /**
          *  The node the enclosing form wraps in parentheses of its own, which is `where(...)` and
          *  nothing else: `where_t` serializes as `WHERE (…)`, while `having(...)`, `on(...)`,
          *  `order_by(...)` and every value slot write their argument bare. A compound subquery
@@ -642,6 +651,14 @@ namespace sqlite2orm {
          *  source of the select at hand, which then writes its own `from<...>()` out.
          */
         void recordCorrelatedTableType(std::string typeName);
+
+        /**
+         *  Records a recordset the code of the select being generated names where sqlite_orm's
+         *  `ast_iterator` does not look — the field operand of a MATCH, the `c(…)` an `operator!`
+         *  keeps. It widens no inferred FROM and is no FROM to infer from, so it goes only into the
+         *  set the FROM this select writes out has to name.
+         */
+        void recordHiddenTableType(std::string typeName);
 
         /** User-defined / extension functions used in the current statement (deduplicated by struct name). */
         std::vector<CustomFunctionUse> customFunctions;
@@ -814,6 +831,16 @@ namespace sqlite2orm {
         bool sourceTableHasRowid(std::string_view tableName) const;
 
         /**
+         *  Whether `columnName` of the known table `tableName` is its row id: a name SQLite answers
+         *  the row id with — `rowid`, `oid`, `_rowid_` — that the table declares no column of. The
+         *  struct has no member of it then, and the reference is written `rowid<T>()`.
+         */
+        bool columnIsImplicitRowId(std::string_view tableName, std::string_view columnName) const;
+
+        /** The rowid alias of the known table `tableName` (`id INTEGER PRIMARY KEY`), if it has one. */
+        const SourceTableColumn* sourceTableRowidAlias(std::string_view tableName) const;
+
+        /**
          *  The terms of the PRIMARY KEY of a known source table, a column once per term naming it —
          *  the parent key a foreign key stands for when it names no column of its parent. Empty for
          *  a table with no key; nullopt when the table's columns are not known at all.
@@ -912,6 +939,18 @@ namespace sqlite2orm {
 
         /** `implicitColumnSource` over the FROM of `scope` — an enclosing query, say. */
         ColumnSource implicitColumnSource(const ColumnNameScope& scope, std::string_view columnName) const;
+
+        /**
+         *  The table whose row id a column naming no table reads in the query being generated: where
+         *  no source declares a column `rowid`, `oid` or `_rowid_`, SQLite answers the name with the
+         *  row id of the one source that has a row id — `FROM w JOIN users` reads `users`'s when `w`
+         *  is WITHOUT ROWID. `implicitColumnSource` answers that source. Nothing for any other name,
+         *  and where no source is a known table with a row id.
+         */
+        std::optional<std::string> implicitRowIdTable(std::string_view columnName) const;
+
+        /** The index in the FROM of `scope` of the source `implicitRowIdTable` answers the table of. */
+        std::optional<size_t> implicitRowIdSourceIndex(const ColumnNameScope& scope, std::string_view columnName) const;
 
         /**
          *  Whether the aliased source `alias` reaches sqlite_orm with no alias written for it — one

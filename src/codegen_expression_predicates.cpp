@@ -14,10 +14,15 @@ namespace sqlite2orm {
          *  serializes as a NOT, an AND or an OR, and the comment that explains the CAST recorded in
          *  `context`. A predicate serializer parenthesizes no argument of its own, and SQLite binds
          *  those looser than every predicate, so a bare one there would take the predicate into
-         *  itself.
+         *  itself. A row id generated as `rowid<T>()` takes the same CAST: that form is no operand
+         *  sqlite_orm's predicates take, and its `c(…)` serializes nowhere but under an operator.
+         *  The row id is an integer, which a CAST to INTEGER leaves as it is.
          */
         SpannedCode
         groupPredicateArgument(SpannedCode code, const AstNode& argumentNode, CodeGeneratorContext& context) {
+            if (context.rowIdFunctionNodes.contains(&generatedOperandNode(argumentNode))) {
+                return "cast<" + sqliteTypeToCpp("INTEGER") + ">(" + code + ")";
+            }
             if (!predicateArgumentNeedsGroupingCast(argumentNode, context.codeGenPolicy)) {
                 return code;
             }

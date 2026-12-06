@@ -76,6 +76,15 @@ namespace sqlite2orm {
                                               source.cteTableKey,
                                               source.alias ? &*source.alias : nullptr);
         }
+        // A row id the FROM's sources declare no column of is no member of any struct.
+        if (!this->context.constraintColumnsTableIsBeingGenerated()) {
+            if (const auto rowIdTable = this->context.implicitRowIdTable(columnRef->columnName)) {
+                const TableAliasInfo* alias =
+                    source.alias && !this->context.isWrittenWithoutAlias(*source.alias) ? &*source.alias : nullptr;
+                const std::string& structName = source.alias ? source.alias->baseStructName : source.structName;
+                return this->generateRowIdRef(astNode, columnRef->columnName, *rowIdTable, structName, alias);
+            }
+        }
         this->context.registerPrefixColumn(cppName, this->context.syntheticColumnCppType(cppName));
         // A source written with no alias — the row of a bare `*` — is the plain table to
         // sqlite_orm, and so are its columns.
@@ -125,6 +134,56 @@ namespace sqlite2orm {
             {},
             {},
             {}};
+    }
+
+    CodeGenResult ExpressionCodeGenerator::generateRowIdRef(const AstNode& reference,
+                                                            std::string_view columnName,
+                                                            std::string_view tableName,
+                                                            const std::string& structName,
+                                                            const TableAliasInfo* alias,
+                                                            bool correlated) {
+        const std::string function = toLowerAscii(stripIdentifierQuotes(columnName));
+        if (!alias) {
+            if (correlated) {
+                this->context.recordCorrelatedTableType(structName);
+            } else if (this->context.columnRefUnderLogicalNot) {
+                // `rowid<T>()` is no operator argument, and the `c(…)` of `not c(rowid<T>())` hides
+                // the table from the FROM sqlite_orm infers: the select has to write its own.
+                this->context.recordHiddenTableType(structName);
+            } else {
+                this->context.recordEmittedTableType(structName);
+            }
+            this->context.rowIdFunctionNodes.insert(&reference);
+            return CodeGenResult{function + "<" + structName + ">()", {}};
+        }
+        this->context.recordEmittedTableType(alias->ormAliasType);
+        if (const SourceTableColumn* rowidAlias = this->context.sourceTableRowidAlias(tableName)) {
+            const std::string memberPointer =
+                "&" + alias->baseStructName +
+                "::" + this->context.structColumnMember(alias->baseStructName, rowidAlias->sqlName);
+            std::string code = this->context.useCpp20TableAliasStyle()
+                                   ? alias->ormAliasType + "->*" + memberPointer
+                                   : "alias_column<" + alias->ormAliasType + ">(" + memberPointer + ")";
+            this->context.emittedAliasColumnNode = &reference;
+            this->context.emittedAliasColumnMember = memberPointer;
+            this->context.emittedColumnNode = &reference;
+            this->context.emittedColumnMember = memberPointer;
+            return CodeGenResult{std::move(code), {}};
+        }
+        // `alias_column<A>()` takes a member of the aliased struct alone, and `rowid<A>()` writes no
+        // alias for SQLite to resolve. The plain table's row id is the one form that compiles, and
+        // sqlite_orm reads that table as one more source of the FROM.
+        this->context.recordEmittedTableType(structName);
+        this->context.rowIdFunctionNodes.insert(&reference);
+        return CodeGenResult{function + "<" + structName + ">()",
+                             {},
+                             {sourceSpanWarning("sqlite_orm has no row id of a table alias: " +
+                                                    (reference.sourceSpan.text.empty() ? std::string(columnName)
+                                                                                       : reference.sourceSpan.text) +
+                                                    " is written as " + function + "<" + structName +
+                                                    ">() of plain table " + stripIdentifierQuotes(tableName) +
+                                                    ", which sqlite_orm reads as a source of its own beside the alias",
+                                                reference)}};
     }
 
     CodeGenResult ExpressionCodeGenerator::generateCteColumnRef(std::string_view columnName,
@@ -276,6 +335,18 @@ namespace sqlite2orm {
         // "no such column".
         if (const TableAliasInfo* alias = this->context.qualifierAlias(*qualifiedRef)) {
             const auto& info = *alias;
+            if (!this->context.constraintColumnsTableIsBeingGenerated() &&
+                this->context.columnIsImplicitRowId(info.tableName, qualifiedRef->columnName)) {
+                CodeGenResult rowId = this->generateRowIdRef(*qualifiedRef,
+                                                             qualifiedRef->columnName,
+                                                             info.tableName,
+                                                             info.baseStructName,
+                                                             &info);
+                rowId.warnings.insert(rowId.warnings.begin(),
+                                      std::make_move_iterator(qualWarnings.begin()),
+                                      std::make_move_iterator(qualWarnings.end()));
+                return rowId;
+            }
             const std::string colCpp = this->context.structColumnMember(info.baseStructName, qualifiedRef->columnName);
             this->context.registerPrefixColumn(colCpp, this->context.syntheticColumnCppType(colCpp));
             this->context.recordEmittedTableType(info.ormAliasType);
@@ -316,6 +387,31 @@ namespace sqlite2orm {
                     stripIdentifierQuotes(this->context.statementTableAlias->tableName) + " by its alias " +
                     stripIdentifierQuotes(this->context.statementTableAlias->alias) + " only",
                 *qualifiedRef));
+        }
+        // The row id of the table the qualifier names — the one the statement changes under its
+        // alias, the one a source sqlite_orm writes unaliased reads, or the qualifier itself — is
+        // no member of its struct.
+        if (!this->context.constraintColumnsTableIsBeingGenerated()) {
+            const auto aliasInfo = this->context.activeTableAliases.find(tableKey);
+            const bool namesStatementAlias =
+                this->context.statementTableAlias &&
+                normalizeSqlIdentifier(tableKey) == normalizeSqlIdentifier(this->context.statementTableAlias->alias);
+            const std::string qualifiedTable = statementStruct || namesStatementAlias
+                                                   ? this->context.statementTableAlias->tableName
+                                               : aliasIt != this->context.fromTableAliasToStructName.end() &&
+                                                       aliasInfo != this->context.activeTableAliases.end()
+                                                   ? aliasInfo->second.tableName
+                                                   : tableKey;
+            if (this->context.columnIsImplicitRowId(qualifiedTable, qualifiedRef->columnName)) {
+                CodeGenResult rowId = this->generateRowIdRef(*qualifiedRef,
+                                                             qualifiedRef->columnName,
+                                                             qualifiedTable,
+                                                             structForColumn,
+                                                             nullptr,
+                                                             statementStruct != nullptr);
+                rowId.warnings = std::move(qualWarnings);
+                return rowId;
+            }
         }
         // A CHECK may qualify the column with the table it is declared on, and that is the one
         // qualifier the table being generated answers for. A qualifier naming another table is

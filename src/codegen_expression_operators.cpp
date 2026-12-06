@@ -68,6 +68,8 @@ namespace sqlite2orm {
         bool rightLeaf = isLeafNode(rightNode);
 
         auto nodeIsNoWrapRef = [&](const AstNode* node) -> bool {
+            if (this->context.rowIdFunctionNodes.contains(node))
+                return false;
             if (auto* qr = dynamic_cast<const QualifiedColumnRefNode*>(node)) {
                 if (this->context.qualifierAlias(*qr))
                     return true;
@@ -196,8 +198,10 @@ namespace sqlite2orm {
         const bool operatorSpellingQuotesOperand =
             (isAndOr && !andOrHasRecognizedOperand) || (isConcatenation && !concatenationHasRecognizedOperand);
         // The call spelling needs both of its arguments recognized, each on its own.
-        const bool quoteLeftCallArgument = isAndOr && !generatesSqliteOrmOperandOrBindable(leftNode);
-        const bool quoteRightCallArgument = isAndOr && !generatesSqliteOrmOperandOrBindable(rightNode);
+        const bool quoteLeftCallArgument = isAndOr && (!generatesSqliteOrmOperandOrBindable(leftNode) ||
+                                                       this->context.rowIdFunctionNodes.contains(&leftNode));
+        const bool quoteRightCallArgument = isAndOr && (!generatesSqliteOrmOperandOrBindable(rightNode) ||
+                                                        this->context.rowIdFunctionNodes.contains(&rightNode));
 
         // The operator spelling puts the operands into a C++ expression, whose grouping is the
         // C++ precedence and not the SQL one this node was parsed with. An operand that would
@@ -520,6 +524,9 @@ namespace sqlite2orm {
             if (this->context.withCteCpp20Monikers() && this->context.qualifierCteTableKey(*opQCol)) {
                 operandNoWrap = true;
             }
+        }
+        if (this->context.rowIdFunctionNodes.contains(&operandNode)) {
+            operandNoWrap = false;
         }
         // sqlite_orm classifies `negated_condition_t` — what a NOT and the `!predicate` spelling
         // of a negated BETWEEN, LIKE, GLOB and MATCH generate — as neither negatable nor an

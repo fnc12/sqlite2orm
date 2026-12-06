@@ -319,6 +319,9 @@ namespace sqlite2orm {
     }
 
     bool ExpressionCodeGenerator::nodeGeneratesColumnPointer(const AstNode* node) const {
+        if (this->context.rowIdFunctionNodes.contains(node)) {
+            return false;
+        }
         if (auto* qualifiedColumnRefNode = dynamic_cast<const QualifiedColumnRefNode*>(node)) {
             if (this->context.qualifierCteTableKey(*qualifiedColumnRefNode))
                 return true;

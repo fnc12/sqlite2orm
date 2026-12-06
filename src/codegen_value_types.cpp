@@ -682,6 +682,8 @@ namespace sqlite2orm {
         std::optional<ArgumentCppType> reducedCallCppType(const FunctionCallNode& functionCall,
                                                           const ReferencedColumnResolver& resolveColumn);
 
+        std::string_view argumentValueType(const ArgumentCppType& type);
+
         /**
          *  The type of a call that spells its result type — `json_extract<std::string>`, a
          *  `coalesce<std::string>` over arguments with no common type, a `nullif<int64_t>` typed by
@@ -993,9 +995,12 @@ namespace sqlite2orm {
          *  The type of a COALESCE, IFNULL, NULLIF or IIF that sqlite_orm types itself — the common
          *  type of the arguments it reduces — where every one of those is typed here, and empty
          *  for every other call. One that has to spell its result type is `spelledCallCppType`'s,
-         *  so the arguments reaching here have a common type. Checked against the pinned headers:
+         *  so the arguments reaching here have a common type. A NULLIF is declared the
+         *  `std::optional` of that type, a plain one included. Checked against the pinned headers:
          *  `coalesce(nullif(&T::a, 1), "y")` and `coalesce(nullif(c(&T::a) > 1, 1), "y")` do not
-         *  compile, `coalesce<std::string>(…)` over them does.
+         *  compile, `coalesce<std::string>(…)` over them does; `coalesce(nullif(c(&T::a) > 1, 1),
+         *  &T::a)` — an `std::optional<int>` next to an `std::optional<int64_t>` — does not
+         *  compile either.
          */
         std::optional<ArgumentCppType> reducedCallCppType(const FunctionCallNode& functionCall,
                                                           const ReferencedColumnResolver& resolveColumn) {
@@ -1017,6 +1022,11 @@ namespace sqlite2orm {
             }
             if (!common) {
                 return std::nullopt;
+            }
+            if (lowerName == "nullif" && common->optionalFieldType.empty()) {
+                // A NULLIF answers NULL where its arguments are equal, so sqlite_orm declares it
+                // `std::optional<common_argument_type<0, 1>>` whatever its arguments are.
+                common->optionalFieldType = std::string(argumentValueType(*common));
             }
             std::string commonType;
             if (!common->optionalFieldType.empty()) {

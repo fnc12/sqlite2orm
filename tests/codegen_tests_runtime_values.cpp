@@ -3068,6 +3068,64 @@ TEST_CASE("runtime: a CTE column naming an expression by AS returns SQLite's row
     REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"20,30", "1,2,3", "10,20,30", "1,2,3", "3,3,3"});
 }
 
+// A FROM reading one CTE under several names reads each aliased source through an alias of its own,
+// `alias_a<cte_0>`. All of them were the one plain CTE before, so the ON and the WHERE compared a
+// row with itself and the selects answered other rows than SQLite (card 627). sqlite3 3.51 answers
+// 20,30,30 / 2,3 / 27 / 3 / 1,2 / 1 over `users(a INTEGER)` holding 1, 2 and 3.
+TEST_CASE("runtime: a FROM reading one CTE under several names returns SQLite's rows") {
+    const std::vector<std::string> statements{
+        generate("WITH c AS (SELECT a * 10 AS m FROM users) SELECT y.m FROM c AS x JOIN c AS y ON x.m < y.m ORDER BY "
+                 "y.m;"),
+        generate("WITH c AS (SELECT a FROM users) SELECT x.a FROM c AS x, c AS y WHERE x.a = y.a + 1 ORDER BY x.a;"),
+        generate("WITH c AS (SELECT a FROM users) SELECT count(*) FROM c, c AS y, c AS z;"),
+        generate("WITH c AS (SELECT a FROM users) SELECT x.a FROM c x LEFT JOIN c y ON x.a + 1 = y.a WHERE y.a IS "
+                 "NULL;"),
+        generate("WITH c AS (SELECT a FROM users) SELECT a FROM users WHERE a IN (SELECT x.a FROM c x, c y WHERE x.a "
+                 "< y.a);"),
+        generate("WITH c AS (SELECT a FROM users) SELECT x.a FROM c x JOIN c y ON x.a < y.a WHERE EXISTS (SELECT 1 "
+                 "FROM c AS z WHERE z.a > y.a) ORDER BY x.a;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "constexpr auto c__m = colalias_a{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"m\").as(select(c(&Users::a) * 10 >>= c__m)), "
+                "select(alias_column<alias_b<cte_0>>(c__m), from<alias_a<cte_0>>(), "
+                "join<alias_b<cte_0>>(on(alias_column<alias_a<cte_0>>(c__m) "
+                "< alias_column<alias_b<cte_0>>(c__m))), order_by(alias_column<alias_b<cte_0>>(c__m))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>().as(select(&Users::a)), "
+                "select(alias_column<alias_a<cte_0>>(&Users::a), where(alias_column<alias_a<cte_0>>(&Users::a) == "
+                "alias_column<alias_b<cte_0>>(&Users::a) + 1), order_by(alias_column<alias_a<cte_0>>(&Users::a))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>().as(select(&Users::a)), select(count<cte_0>(), "
+                "from<cte_0, alias_a<cte_0>, alias_b<cte_0>>()));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>().as(select(&Users::a)), "
+                "select(alias_column<alias_a<cte_0>>(&Users::a), from<alias_a<cte_0>>(), "
+                "left_join<alias_b<cte_0>>(on(alias_column<alias_a<"
+                "cte_0>>(&Users::a) + 1 == alias_column<alias_b<cte_0>>(&Users::a))), "
+                "where(is_null(alias_column<alias_b<cte_0>>(&Users::a)))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>().as(select(&Users::a)), select(&Users::a, from<Users>(), "
+                "where(in(&Users::a, select(alias_column<alias_a<cte_0>>(&Users::a), where(alias_column<alias_a<"
+                "cte_0>>(&Users::a) < alias_column<alias_b<cte_0>>(&Users::a)))))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>().as(select(&Users::a)), "
+                "select(alias_column<alias_a<cte_0>>(&Users::a), from<alias_a<cte_0>>(), "
+                "join<alias_b<cte_0>>(on(alias_column<alias_a<cte_0>>(&Users::a) < alias_column<alias_b<cte_0>>(&"
+                "Users::a))), where(exists(select(1, from<cte_0>(), where(column<cte_0>(&Users::a) > "
+                "alias_column<alias_b<cte_0>>(&Users::a))))), order_by(alias_column<alias_a<cte_0>>(&Users::a))));",
+            });
+    REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"20,30,30", "2,3", "27", "3", "1,2", "1"});
+}
+
 // A column qualified with the alias a FROM reads a CTE under came out a member of the CTE typedef,
 // `&cte_0::nm`, and the statement did not compile (card 615). Over `correlatedSchema` sqlite3 3.51
 // answers the statements below with ORIG1,ORIG3 / 100,200 / 100,200,300 / orig2,orig3.

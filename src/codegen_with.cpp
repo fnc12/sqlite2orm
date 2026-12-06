@@ -377,8 +377,10 @@ namespace sqlite2orm {
             this->context.anchorCteAliasColumnMembers.clear();
             this->context.collectingAnchorCteAliasColumnMembers = cteColumnLists[cteIndex].names.empty();
             this->context.anchorCteKey = normalizeSqlIdentifier(cte.cteName);
+            this->context.pendingCteDrivingSelect = true;
             auto part = this->coordinator.tryCodegenSelectLikeSubquery(*cte.query, /*cteBodySelect=*/true);
             this->context.pendingAnchorCteBindings.clear();
+            this->context.pendingCteDrivingSelect = false;
             this->context.collectingAnchorCteAliasColumnMembers = false;
             const auto& members = this->context.anchorCteAliasColumnMembers;
             if (std::any_of(members.begin(), members.end(), [](const std::string& m) {

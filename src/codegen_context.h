@@ -412,6 +412,13 @@ namespace sqlite2orm {
         std::map<std::string, std::string> withCteIndexedColVarByPipeKey;
         std::vector<std::string> pendingAnchorCteBindings;
         /**
+         *  Set by the WITH generator before it generates the body of a CTE and taken by the first
+         *  select entered, the driving SELECT of the CTE: sqlite_orm reads the columns of a CTE off
+         *  that select alone (`get_cte_driving_subselect`), so it alone spells out a star it
+         *  cannot read them off (`cteBodyResultColumns`).
+         */
+        bool pendingCteDrivingSelect = false;
+        /**
          *  Set by the WITH generator before it generates the body of a CTE with no column list:
          *  the driving SELECT of that body, the one sqlite_orm takes the CTE's columns from, fills
          *  `anchorCteAliasColumnMembers` and clears it, so the arms after it leave the list alone.

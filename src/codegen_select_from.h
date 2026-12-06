@@ -57,6 +57,10 @@ namespace sqlite2orm {
                                         bool starReadsPlainStruct);
     std::optional<std::string> starLeadingSourceAlias(const CodeGeneratorContext& context,
                                                       const SelectNode& selectNode);
+    bool starReadsLeadingSourceAlias(const SelectNode& selectNode);
+    std::vector<SelectColumn> cteBodyResultColumns(const CodeGeneratorContext& context,
+                                                   const SelectNode& selectNode,
+                                                   std::vector<CodegenWarning>& warnings);
     std::vector<std::string> sourcesWrittenWithoutAlias(const CodeGeneratorContext& context,
                                                         const std::vector<FromClauseItem>& fromClause,
                                                         const SelectFromSources& sources,

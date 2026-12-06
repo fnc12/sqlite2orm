@@ -272,19 +272,121 @@ namespace sqlite2orm {
      */
     std::optional<std::string> starLeadingSourceAlias(const CodeGeneratorContext& context,
                                                       const SelectNode& selectNode) {
-        const auto& fromClause = selectNode.fromClause;
-        if (fromClause.empty()) {
+        if (!starReadsLeadingSourceAlias(selectNode)) {
             return std::nullopt;
         }
-        const auto& leading = fromClause.front().table;
-        if (!leading.alias || (!fromClauseHasUnaliasedSource(fromClause, leading.tableName) &&
-                               !subqueryReadsAliasPastPlainTable(selectNode, *leading.alias, leading.tableName))) {
-            return std::nullopt;
-        }
-        if (const TableAliasInfo* alias = context.fromSourceAlias(leading)) {
+        if (const TableAliasInfo* alias = context.fromSourceAlias(selectNode.fromClause.front().table)) {
             return alias->ormAliasType;
         }
         return std::nullopt;
+    }
+
+    /** Whether a bare `*` of `selectNode` reads its leading source through the alias, as `starLeadingSourceAlias` tells. */
+    bool starReadsLeadingSourceAlias(const SelectNode& selectNode) {
+        const auto& fromClause = selectNode.fromClause;
+        if (fromClause.empty()) {
+            return false;
+        }
+        const auto& leading = fromClause.front().table;
+        return leading.alias && (fromClauseHasUnaliasedSource(fromClause, leading.tableName) ||
+                                 subqueryReadsAliasPastPlainTable(selectNode, *leading.alias, leading.tableName));
+    }
+
+    /**
+     *  The result columns the driving SELECT of a CTE is generated from. A star that reads a table
+     *  through an alias would be `asterisk<alias_a<T>>()`, which sqlite_orm does not compile inside
+     *  a CTE: it reads the columns of a CTE back with `extract_colref_expressions`, whose
+     *  `asterisk_t` overload looks the table up with `pick_table`, and an alias is no table. Such
+     *  a star — `x.*` of an aliased table, or a bare `*` whose leading source is read through its
+     *  alias — stands for the columns it reads, each written `x.col`, the form an explicit list
+     *  of them already has: `alias_column<alias_a<T>>(&T::col)`. A bare `*` stands for every
+     *  source of the FROM, each by its alias or else by its name. The star stays where the batch
+     *  does not declare the columns of a source it reads, or reads one that is no table — a CTE,
+     *  a subquery, a table-valued function — and `warnings` says why its code does not compile.
+     */
+    std::vector<SelectColumn> cteBodyResultColumns(const CodeGeneratorContext& context,
+                                                   const SelectNode& selectNode,
+                                                   std::vector<CodegenWarning>& warnings) {
+        // The columns of `source`, each qualified by `qualifier`; nothing where they are unknown.
+        auto qualifiedColumns = [&](const FromTableClause& source,
+                                    std::string_view qualifier,
+                                    const AstNode* star) -> std::optional<std::vector<SelectColumn>> {
+            const std::string sourceKey = normalizeSqlIdentifier(source.tableName);
+            if (source.derivedSelect || !source.tableFunctionArgs.empty() ||
+                context.activeCteTypedefByTableKey.contains(sourceKey)) {
+                return std::nullopt;
+            }
+            const auto tableIterator = context.sourceTableColumnsByNormalizedName.find(sourceKey);
+            if (tableIterator == context.sourceTableColumnsByNormalizedName.end()) {
+                return std::nullopt;
+            }
+            std::vector<SelectColumn> columns;
+            for (const SourceTableColumn& column: tableIterator->second) {
+                auto reference = std::make_shared<QualifiedColumnRefNode>(qualifier,
+                                                                          column.sqlName,
+                                                                          star ? star->location : selectNode.location);
+                reference->sourceSpan = star ? star->sourceSpan : selectNode.sourceSpan;
+                columns.push_back(SelectColumn{std::move(reference), ""});
+            }
+            return columns;
+        };
+        auto starWarning = [](std::string_view star, const AstNode& node) {
+            return sourceSpanWarning("`" + std::string(star) +
+                                         "` in a CTE reads a table through its alias, and the batch does not declare "
+                                         "the columns of every source it reads: sqlite_orm does not compile "
+                                         "asterisk<alias_a<T>>() in a CTE (it looks the columns up with pick_table, "
+                                         "and an alias is no table), so the columns have to be spelled out",
+                                     node);
+        };
+
+        const bool isStar = selectNode.columns.size() == 1u && !selectNode.columns.front().expression;
+        if (isStar) {
+            if (!starReadsLeadingSourceAlias(selectNode)) {
+                return selectNode.columns;
+            }
+            std::vector<SelectColumn> columns;
+            for (const FromClauseItem& item: selectNode.fromClause) {
+                const FromTableClause& source = item.table;
+                auto sourceColumns = qualifiedColumns(source, source.alias ? *source.alias : source.tableName, nullptr);
+                if (!sourceColumns) {
+                    warnings.push_back(starWarning("*", selectNode));
+                    return selectNode.columns;
+                }
+                columns.insert(columns.end(),
+                               std::make_move_iterator(sourceColumns->begin()),
+                               std::make_move_iterator(sourceColumns->end()));
+            }
+            return columns;
+        }
+        std::vector<SelectColumn> columns;
+        for (const SelectColumn& column: selectNode.columns) {
+            const auto* star = dynamic_cast<const QualifiedAsteriskNode*>(column.expression.get());
+            const FromTableClause* aliasedSource = nullptr;
+            if (star && !star->schemaName) {
+                for (const FromClauseItem& item: selectNode.fromClause) {
+                    if (item.table.alias &&
+                        normalizeSqlIdentifier(*item.table.alias) == normalizeSqlIdentifier(star->tableName)) {
+                        aliasedSource = &item.table;
+                        break;
+                    }
+                }
+            }
+            if (!aliasedSource ||
+                context.activeCteTypedefByTableKey.contains(normalizeSqlIdentifier(aliasedSource->tableName))) {
+                columns.push_back(column);
+                continue;
+            }
+            auto sourceColumns = qualifiedColumns(*aliasedSource, star->tableName, star);
+            if (!sourceColumns) {
+                warnings.push_back(starWarning(star->tableName + ".*", *star));
+                columns.push_back(column);
+                continue;
+            }
+            columns.insert(columns.end(),
+                           std::make_move_iterator(sourceColumns->begin()),
+                           std::make_move_iterator(sourceColumns->end()));
+        }
+        return columns;
     }
 
     /**

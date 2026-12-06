@@ -51,6 +51,18 @@ namespace sqlite2orm {
             return names;
         }
 
+        /** The WITHOUT ROWID tables of the batch, keyed as `collectSourceTables` keys their columns. */
+        std::set<std::string> collectTablesWithoutRowid(const std::vector<ParseResult>& parseResults) {
+            std::set<std::string> names;
+            for (const ParseResult& parseResult: parseResults) {
+                const auto* createTable = dynamic_cast<const CreateTableNode*>(parseResult.astNodePointer.get());
+                if (createTable && createTable->withoutRowid) {
+                    names.insert(normalizeSqlIdentifier(stripIdentifierQuotes(createTable->tableName)));
+                }
+            }
+            return names;
+        }
+
         /** The names of the virtual tables the batch creates, normalized. */
         std::set<std::string> collectVirtualTableNames(const std::vector<ParseResult>& parseResults) {
             std::set<std::string> names;
@@ -70,13 +82,14 @@ namespace sqlite2orm {
     }
 
     ProcessSqlResult processSql(std::string_view sql, const CodeGenPolicy* policy) {
-        return processSqlWithSourceTables(sql, policy, {});
+        return processSqlWithSourceTables(sql, policy, {}, {});
     }
 
     ProcessSqlResult
     processSqlWithSourceTables(std::string_view sql,
                                const CodeGenPolicy* policy,
-                               const std::map<std::string, std::vector<SourceTableColumn>>& sourceTables) {
+                               const std::map<std::string, std::vector<SourceTableColumn>>& sourceTables,
+                               const std::set<std::string>& sourceTablesWithoutRowid) {
         ProcessSqlResult out;
         try {
             Tokenizer tokenizer;
@@ -104,6 +117,7 @@ namespace sqlite2orm {
         CodeGenerator codeGenerator;
         codeGenerator.codeGenPolicy = policy;
         codeGenerator.context().sourceTableColumnsByNormalizedName = sourceTables;
+        codeGenerator.context().sourceTablesWithoutRowid = sourceTablesWithoutRowid;
         out.codegen = codeGenerator.generate(*out.parseResult.astNodePointer);
         return out;
     }
@@ -150,6 +164,7 @@ namespace sqlite2orm {
                       const std::vector<std::vector<ValidationError>>& validationErrors,
                       const CodeGenPolicy* policy,
                       const std::map<std::string, std::vector<SourceTableColumn>>& sourceTables,
+                      const std::set<std::string>& sourceTablesWithoutRowid,
                       const std::set<std::string>& schemaObjectNames,
                       const std::set<std::string>& virtualTableNames,
                       UngeneratableNames& ungeneratable) {
@@ -164,6 +179,7 @@ namespace sqlite2orm {
                 codeGenerator.codeGenPolicy = policy;
                 CodeGeneratorContext& context = codeGenerator.context();
                 context.sourceTableColumnsByNormalizedName = sourceTables;
+                context.sourceTablesWithoutRowid = sourceTablesWithoutRowid;
                 context.schemaObjectNames = schemaObjectNames;
                 context.virtualTableNames = virtualTableNames;
                 context.batchVariableUses = batchVariableUses;
@@ -219,6 +235,7 @@ namespace sqlite2orm {
         }
 
         const auto sourceTables = collectSourceTables(parseResults);
+        const auto sourceTablesWithoutRowid = collectTablesWithoutRowid(parseResults);
         const auto schemaObjectNames = collectSchemaObjectNames(parseResults);
         const auto virtualTableNames = collectVirtualTableNames(parseResults);
         std::vector<std::vector<ValidationError>> validationErrors(parseResults.size());
@@ -247,6 +264,7 @@ namespace sqlite2orm {
                                       validationErrors,
                                       policy,
                                       sourceTables,
+                                      sourceTablesWithoutRowid,
                                       schemaObjectNames,
                                       virtualTableNames,
                                       ungeneratable);

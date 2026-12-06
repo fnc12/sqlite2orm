@@ -361,6 +361,12 @@ namespace sqlite2orm {
 
         /** Normalized table/view name → columns; filled from CREATE TABLE statements seen in this batch. */
         std::map<std::string, std::vector<SourceTableColumn>> sourceTableColumnsByNormalizedName;
+        /**
+         *  Normalized names of the known sources a qualified `rowid` does not reach: WITHOUT ROWID
+         *  tables and views. sqlite3 3.51 resolves `u.rowid` over `FROM users AS u, w AS U` to
+         *  `users` when `w` is either, and refuses it as ambiguous over two rowid tables.
+         */
+        std::set<std::string> sourceTablesWithoutRowid;
 
         /**
          *  Columns of the table whose own constraints are being generated: normalized SQL name →
@@ -759,7 +765,7 @@ namespace sqlite2orm {
          */
         std::string cteColumnMemberPointer(std::string_view cteKeyNorm, std::string_view columnName) const;
 
-        void registerSourceTable(std::string_view tableName, std::vector<SourceTableColumn> columns);
+        void registerSourceTable(std::string_view tableName, std::vector<SourceTableColumn> columns, bool hasRowid);
 
         /** Records that `tableName`, an identifier as a statement spelled it, is left out of the generated storage. */
         void markUngeneratableTable(std::string_view tableName);
@@ -803,6 +809,9 @@ namespace sqlite2orm {
 
         /** Whether the batch declared a table or a view of this name, so that its columns are known. */
         bool isSourceTableKnown(std::string_view tableName) const;
+
+        /** Whether the batch declared a table of this name that has a row id a qualifier reaches. */
+        bool sourceTableHasRowid(std::string_view tableName) const;
 
         /**
          *  The terms of the PRIMARY KEY of a known source table, a column once per term naming it —
@@ -915,7 +924,8 @@ namespace sqlite2orm {
         /**
          *  The alias a column qualified with `tableName` is written through — `alias_column<…>` or
          *  `a->*&T::x` — or null where the qualifier names no alias, or the alias of a source that
-         *  `isWrittenWithoutAlias`: such a column is the plain table's, `&T::x`.
+         *  `isWrittenWithoutAlias`: such a column is the plain table's, `&T::x`. A correlated column
+         *  of an enclosing query (`qualifierEnclosingScope`) is answered in that query's aliases.
          */
         const TableAliasInfo* qualifierAlias(const QualifiedColumnRefNode& reference) const;
 
@@ -946,6 +956,29 @@ namespace sqlite2orm {
 
         /** What `qualifierCteTableKey` and `qualifierCteIsReadByNearerFrom` answer from. */
         QualifierCteSource qualifierCteSource(const QualifiedColumnRefNode& reference) const;
+
+        /**
+         *  Whether the sources of one FROM that `reference.tableName` names leave the column to a
+         *  query around it: they are all known and none of them has it — `u.nick` of `FROM users
+         *  AS u WHERE EXISTS (SELECT 1 FROM orders AS U WHERE U.title = u.nick)` is the enclosing
+         *  row's, since `orders` declares no `nick`. False where the FROM names no source so.
+         */
+        bool qualifiedSourcesLackColumn(const std::optional<std::vector<std::string>>& sourceTables,
+                                        const std::optional<std::vector<ColumnSource>>& columnSources,
+                                        const QualifiedColumnRefNode& reference) const;
+
+        /** `qualifierAlias` among the aliases of one query, the one at hand or one around it. */
+        const TableAliasInfo* qualifierAliasIn(const SqlNameMap<TableAliasInfo>& activeAliases,
+                                               const std::vector<FromSourceAlias>& sourceAliases,
+                                               const std::vector<std::string>& writtenWithoutAlias,
+                                               const QualifiedColumnRefNode& reference) const;
+
+        /**
+         *  Of the aliased sources a qualifier names, the ones SQLite reads the column from: those
+         *  declaring it, or else, for a name of the row id, those that have one.
+         */
+        std::vector<const TableAliasInfo*> sourcesAnsweringFor(const std::vector<const TableAliasInfo*>& sources,
+                                                               std::string_view columnName) const;
 
         /**
          *  Registers the aliased `source` of the FROM at hand, read through `info`. The alias goes

@@ -1516,3 +1516,50 @@ TEST_CASE("codegen: a subquery's aliased table name qualifies the row an UPDATE 
             "from<alias_a<Users>>(), where(alias_column<alias_a<Users>>(&Users::id) == &Posts::user_id and "
             "alias_column<alias_a<Users>>(&Users::id) < &Users::id))))))));");
 }
+
+// The alias of an UPDATE or a DELETE answers for a column a subquery qualifies with it where the
+// subquery's source named alike has no such column: sqlite3 3.51.0 resolves `u.nick` under `FROM
+// orders AS U` (or `AS u`) to the row being changed. The reference came out
+// `alias_column<alias_a<Orders>>(&Orders::nick)` (card 620).
+TEST_CASE("codegen: a column a subquery's alias does not declare qualifies the alias of an UPDATE or a DELETE") {
+    const std::string schema = "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT, nick TEXT); "
+                               "CREATE TABLE orders(id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT, name TEXT); ";
+    const std::string removeByNick = "storage.remove_all<Users>(where(exists(select(1, from<alias_a<Orders>>(), "
+                                     "where(alias_column<alias_a<Orders>>(&Orders::title) == &Users::nick)))));";
+    REQUIRE(generateLastOfBatch(
+                schema + "DELETE FROM users AS u WHERE EXISTS (SELECT 1 FROM orders AS U WHERE U.title = u.nick);")
+                .code == removeByNick);
+    REQUIRE(generateLastOfBatch(
+                schema + "DELETE FROM users AS u WHERE EXISTS (SELECT 1 FROM orders AS u WHERE u.title = u.nick);")
+                .code == removeByNick);
+    REQUIRE(generateLastOfBatch(schema + "UPDATE users AS u SET name = 'x' WHERE EXISTS (SELECT 1 FROM orders AS U "
+                                         "WHERE U.title = u.nick);")
+                .code == "storage.update_all(set(c(&Users::name) = \"x\"), where(exists(select(1, "
+                         "from<alias_a<Orders>>(), where(alias_column<alias_a<Orders>>(&Orders::title) == "
+                         "&Users::nick)))));");
+    REQUIRE(generateLastOfBatch(schema + "DELETE FROM users AS u WHERE EXISTS (SELECT 1 FROM orders AS U WHERE EXISTS "
+                                         "(SELECT 1 FROM orders AS o WHERE o.title = u.nick AND o.id = U.id));")
+                .code == "storage.remove_all<Users>(where(exists(select(1, from<alias_a<Orders>>(), "
+                         "where(exists(select(1, from<alias_b<Orders>>(), where(alias_column<alias_b<Orders>>("
+                         "&Orders::title) == &Users::nick and alias_column<alias_b<Orders>>(&Orders::id) == "
+                         "alias_column<alias_a<Orders>>(&Orders::id)))))))));");
+}
+
+// The same through a CTE the subquery reads under the alias of the DELETE: `u.nick` under `FROM c
+// AS U` is the row being deleted, since `c` has no `nick` (card 620).
+TEST_CASE("codegen: a column a subquery's CTE does not declare qualifies the alias of a DELETE") {
+    const auto result = generateLastOfBatch("CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT, nick TEXT);\n"
+                                            "WITH c(z) AS (SELECT 'x') DELETE FROM users AS u WHERE EXISTS (SELECT 1 "
+                                            "FROM c AS U WHERE U.z = u.nick);");
+    REQUIRE(result.code == "using namespace sqlite_orm::literals;\n"
+                           "using cte_0 = decltype(1_ctealias);\n"
+                           "constexpr auto c__z = colalias_a{};\n"
+                           "storage.with(cte<cte_0>(\"z\").as(select(\"x\" >>= c__z)), "
+                           "remove_all<Users>(where(exists(select(1, from<cte_0>(), where(column<cte_0>(c__z) == "
+                           "&Users::nick))))));");
+    REQUIRE(result.warnings ==
+            std::vector<CodegenWarning>{
+                {"WITH … DML: second argument omits the `storage.` prefix (sqlite_orm::with / with_recursive)"},
+                {"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using namespace "
+                 "sqlite_orm::literals` scope for `_ctealias`"}});
+}

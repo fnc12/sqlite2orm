@@ -3471,7 +3471,7 @@ TEST_CASE("codegen: a subquery names a column of an enclosing query's alias thro
     REQUIRE(generate("SELECT a.name FROM users a WHERE EXISTS (SELECT 1 FROM users WHERE users.id = a.id + 1);") ==
             "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::name), from<alias_a<Users>>(), "
             "where(exists(select(1, from<Users>(), where(c(&Users::id) == "
-            "c(alias_column<alias_a<Users>>(&Users::id)) + 1)))));");
+            "alias_column<alias_a<Users>>(&Users::id) + 1)))));");
     REQUIRE(generate("SELECT * FROM users a JOIN posts b ON a.id = b.user_id WHERE EXISTS (SELECT 1 FROM posts p "
                      "WHERE p.user_id = b.user_id AND p.title = a.name);") ==
             "auto rows = storage.get_all<Users>(join<alias_b<Posts>>(on(c(&Users::id) == "
@@ -3514,6 +3514,117 @@ TEST_CASE("codegen: a subquery's aliased table name qualifies the enclosing quer
     REQUIRE(generate("SELECT id FROM users WHERE EXISTS (SELECT 1 FROM users x, users WHERE x.id > users.id);") ==
             "auto rows = storage.select(&Users::id, from<Users>(), where(exists(select(1, from<alias_a<Users>, "
             "Users>(), where(alias_column<alias_a<Users>>(&Users::id) > &Users::id)))));");
+}
+
+// A subquery's source named like the enclosing query's alias answers for a qualified column only
+// where it has that column: sqlite3 3.51.0 resolves `u.nick` under `FROM orders AS U` (or `AS u`)
+// to the enclosing `users AS u`, since `orders` declares no `nick`, while `u.name` and `u.rowid`
+// stay the subquery's own. The reference came out `alias_column<alias_b<Orders>>(&Orders::nick)`
+// and the subquery lost its FROM (card 620).
+TEST_CASE("codegen: a column a subquery's alias does not declare qualifies the enclosing alias of that name") {
+    const std::string schema = "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT, nick TEXT); "
+                               "CREATE TABLE orders(id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT, name TEXT); "
+                               "CREATE TABLE w(k TEXT PRIMARY KEY) WITHOUT ROWID;\n";
+    const std::string enclosingNick =
+        "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::id), from<alias_a<Users>>(), "
+        "where(exists(select(1, from<alias_b<Orders>>(), where(alias_column<alias_b<Orders>>(&Orders::title) == "
+        "alias_column<alias_a<Users>>(&Users::nick))))));";
+    const auto caseApart = generateLastOfBatch(
+        schema + "SELECT id FROM users AS u WHERE EXISTS (SELECT 1 FROM orders AS U WHERE U.title = u.nick)");
+    REQUIRE(caseApart.code == enclosingNick);
+    REQUIRE(caseApart.warnings.empty());
+    const auto sameSpelling = generateLastOfBatch(
+        schema + "SELECT id FROM users AS u WHERE EXISTS (SELECT 1 FROM orders AS u WHERE u.title = u.nick)");
+    REQUIRE(sameSpelling.code == enclosingNick);
+    REQUIRE(sameSpelling.warnings.empty());
+    REQUIRE(generateLastOfBatch(schema + "SELECT id FROM users AS u WHERE EXISTS (SELECT 1 FROM orders AS \"U\" "
+                                         "WHERE U.name = u.name)")
+                .code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::id), from<alias_a<Users>>(), "
+                         "where(exists(select(1, where(alias_column<alias_b<Orders>>(&Orders::name) == "
+                         "alias_column<alias_b<Orders>>(&Orders::name))))));");
+    REQUIRE(generateLastOfBatch(
+                schema + "SELECT id FROM users AS u WHERE EXISTS (SELECT 1 FROM orders AS U WHERE U.id = u.rowid)")
+                .code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::id), from<alias_a<Users>>(), "
+                         "where(exists(select(1, where(alias_column<alias_b<Orders>>(&Orders::id) == "
+                         "alias_column<alias_b<Orders>>(&Orders::rowid))))));");
+    // A WITHOUT ROWID table has no row id for the qualifier to reach.
+    REQUIRE(generateLastOfBatch(schema +
+                                "SELECT id FROM users AS u WHERE EXISTS (SELECT 1 FROM w AS U WHERE U.k = u.rowid)")
+                .code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::id), from<alias_a<Users>>(), "
+                         "where(exists(select(1, from<alias_b<W>>(), where(alias_column<alias_b<W>>(&W::k) == "
+                         "alias_column<alias_a<Users>>(&Users::rowid))))));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT id FROM users AS u WHERE EXISTS (SELECT 1 FROM orders AS U WHERE "
+                                         "EXISTS (SELECT 1 FROM orders AS o WHERE o.title = u.nick AND o.id = U.id))")
+                .code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::id), from<alias_a<Users>>(), "
+                         "where(exists(select(1, from<alias_b<Orders>>(), where(exists(select(1, "
+                         "from<alias_c<Orders>>(), where(alias_column<alias_c<Orders>>(&Orders::title) == "
+                         "alias_column<alias_a<Users>>(&Users::nick) and alias_column<alias_c<Orders>>(&Orders::id) == "
+                         "alias_column<alias_b<Orders>>(&Orders::id)))))))));");
+}
+
+// A CTE a subquery reads under the qualifier's name answers only for the columns it has: sqlite3
+// 3.51.0 resolves `u.nick` under `FROM c AS U`, `FROM c AS u` and a CTE named `u` itself to the
+// enclosing `users AS u`. The reference came out `column<cte_0>("nick")` (card 620).
+TEST_CASE("codegen: a column a subquery's CTE does not declare qualifies the enclosing alias of that name") {
+    const std::string schema = "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT, nick TEXT);\n";
+    const std::vector<CodegenWarning> withWarning{
+        {"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using namespace "
+         "sqlite_orm::literals` scope for `_ctealias`"}};
+    const std::string enclosingNick =
+        "using namespace sqlite_orm::literals;\n"
+        "using cte_0 = decltype(1_ctealias);\n"
+        "constexpr auto c__z = colalias_a{};\n"
+        "auto rows = storage.with(cte<cte_0>(\"z\").as(select(\"x\" >>= c__z)), "
+        "select(alias_column<alias_a<Users>>(&Users::id), from<alias_a<Users>>(), where(exists(select(1, "
+        "from<cte_0>(), where(column<cte_0>(c__z) == alias_column<alias_a<Users>>(&Users::nick)))))));";
+    const auto caseApart = generateLastOfBatch(schema + "WITH c(z) AS (SELECT 'x') SELECT id FROM users AS u WHERE "
+                                                        "EXISTS (SELECT 1 FROM c AS U WHERE U.z = u.nick)");
+    REQUIRE(caseApart.code == enclosingNick);
+    REQUIRE(caseApart.warnings == withWarning);
+    const auto sameSpelling = generateLastOfBatch(schema + "WITH c(z) AS (SELECT 'x') SELECT id FROM users AS u "
+                                                           "WHERE EXISTS (SELECT 1 FROM c AS u WHERE u.z = u.nick)");
+    REQUIRE(sameSpelling.code == enclosingNick);
+    REQUIRE(sameSpelling.warnings == withWarning);
+    const auto namedByAs = generateLastOfBatch(schema + "WITH c AS (SELECT 'x' AS z) SELECT id FROM users AS u "
+                                                        "WHERE EXISTS (SELECT 1 FROM c AS U WHERE U.z = u.nick)");
+    REQUIRE(namedByAs.code == enclosingNick);
+    REQUIRE(namedByAs.warnings == withWarning);
+    const auto cteNamedAlike = generateLastOfBatch(schema + "WITH u(z) AS (SELECT 'x') SELECT id FROM users AS u "
+                                                            "WHERE EXISTS (SELECT 1 FROM u WHERE u.z = u.nick)");
+    REQUIRE(cteNamedAlike.code ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "constexpr auto u__z = colalias_a{};\n"
+            "auto rows = storage.with(cte<cte_0>(\"z\").as(select(\"x\" >>= u__z)), "
+            "select(alias_column<alias_a<Users>>(&Users::id), from<alias_a<Users>>(), where(exists(select(1, "
+            "from<cte_0>(), where(column<cte_0>(u__z) == alias_column<alias_a<Users>>(&Users::nick)))))));");
+    REQUIRE(cteNamedAlike.warnings == withWarning);
+}
+
+// SQLite reads a name of the row id qualified by two sources of the FROM from each of them that
+// has a row id: sqlite3 3.51.0 refuses `u.rowid` over `FROM users AS u, orders AS U` as ambiguous
+// and takes it as `users`'s where the other source is a WITHOUT ROWID table or a view (card 620).
+TEST_CASE("codegen: a row id qualified by two sources of the FROM is ambiguous where both have one") {
+    const std::string schema = "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT, nick TEXT); "
+                               "CREATE TABLE orders(id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT, name TEXT); "
+                               "CREATE TABLE w(k TEXT PRIMARY KEY) WITHOUT ROWID; "
+                               "CREATE VIEW v AS SELECT id AS a FROM users;\n";
+    const auto ambiguous = generateLastOfBatch(schema + "SELECT u.rowid FROM users AS u, orders AS U");
+    REQUIRE(ambiguous.code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::rowid), "
+                              "from<alias_a<Users>, alias_b<Orders>>());");
+    REQUIRE(ambiguous.warnings == std::vector<CodegenWarning>{CodegenWarning{
+                                      "SQLite reports ambiguous column name: u.rowid — more than one source of the "
+                                      "FROM is named u",
+                                      SourceLocation{2, 8},
+                                      7}});
+    const auto withoutRowid = generateLastOfBatch(schema + "SELECT u.rowid FROM w AS u, users AS U");
+    REQUIRE(withoutRowid.code == "auto rows = storage.select(alias_column<alias_b<Users>>(&Users::rowid), "
+                                 "from<alias_a<W>, alias_b<Users>>());");
+    REQUIRE(withoutRowid.warnings.empty());
+    const auto view = generateLastOfBatch(schema + "SELECT u.rowid FROM users AS u, v AS U");
+    REQUIRE(view.code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::rowid), "
+                         "from<alias_a<Users>, alias_b<V>>());");
+    REQUIRE(view.warnings.empty());
 }
 
 // Under a bare `*` the aliased leading source is the plain `"users"`, and a subquery reading

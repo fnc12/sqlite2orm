@@ -1264,6 +1264,22 @@ TEST_CASE("codegen: WITH reads each source of a FROM reading one CTE under sever
                                           "cte_0>>(&Users::id) == alias_column<alias_b<cte_0>>(&Users::id) + 1)));");
         REQUIRE(result.warnings == std::vector<CodegenWarning>{withWarning});
     }
+    // A column naming no source is the left source's under USING and NATURAL, as SQLite answers
+    // it: the plain CTE is no source of that FROM, and `"1"."id"` failed to prepare.
+    {
+        const auto result = generateFull("WITH c AS (SELECT id FROM users) SELECT id FROM c x JOIN c y USING (id);");
+        REQUIRE(result.code == prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
+                                          "select(alias_column<alias_a<cte_0>>(&Users::id), from<alias_a<cte_0>>(), "
+                                          "join<alias_b<cte_0>>(using_(column<cte_0>(&Users::id)))));");
+        REQUIRE(result.warnings == std::vector<CodegenWarning>{withWarning});
+    }
+    {
+        const auto result = generateFull("WITH c AS (SELECT id FROM users) SELECT id FROM c x NATURAL JOIN c y;");
+        REQUIRE(result.code == prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
+                                          "select(alias_column<alias_a<cte_0>>(&Users::id), from<alias_a<cte_0>>(), "
+                                          "natural_join<alias_b<cte_0>>()));");
+        REQUIRE(result.warnings == std::vector<CodegenWarning>{withWarning});
+    }
     // An unaliased source stays the plain CTE beside the aliased ones.
     {
         const auto result = generateFull("WITH c AS (SELECT id FROM users) SELECT count(*) FROM c, c AS y, c AS z;");

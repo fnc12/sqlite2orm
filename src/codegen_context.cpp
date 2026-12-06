@@ -406,7 +406,10 @@ namespace sqlite2orm {
                 continue;
             }
             if (declaringSource) {
-                return firstSource;
+                // Sources of a CTE the FROM reads under several names, each through its own alias:
+                // `id` of `FROM c AS x JOIN c AS y USING (id)` is the left one's, as SQLite answers
+                // it. The plain CTE is no source of that FROM at all.
+                return declaringSource->cteTableKey && declaringSource->alias ? *declaringSource : firstSource;
             }
             declaringSource = &source;
         }

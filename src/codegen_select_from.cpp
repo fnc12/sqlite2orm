@@ -526,6 +526,9 @@ namespace sqlite2orm {
             context.recordEmittedTableType(sourceType);
         }
         if (!fromTypes) {
+            // The FROM sqlite_orm infers reads every recordset the select names, a subquery's
+            // and a correlated reference's included.
+            context.rowIdReads.recordLevelSources(context.queryLevel, context.emittedTableTypes);
             return {};
         }
         // The plain table behind the row id of an aliased source is a source the FROM sqlite_orm
@@ -535,6 +538,7 @@ namespace sqlite2orm {
                 fromTypes->push_back(plainType);
             }
         }
+        context.rowIdReads.recordLevelSources(context.queryLevel, {fromTypes->begin(), fromTypes->end()});
         return explicitFromClause(*fromTypes);
     }
 

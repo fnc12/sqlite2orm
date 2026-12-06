@@ -4,6 +4,7 @@
 #include <sqlite2orm/codegen_policy.h>
 #include <sqlite2orm/codegen_result.h>
 
+#include "row_id_read_log.h"
 #include "spanned_code.h"
 #include "sql_identifier_less.h"
 
@@ -98,6 +99,8 @@ namespace sqlite2orm {
         SqlNameMap<TableAliasInfo> activeTableAliases;
         std::vector<FromSourceAlias> fromSourceAliases;
         std::vector<std::string> sourcesWrittenWithoutAlias;
+        /** The `RowIdReadLog` level of the query, 0 where it opened none. */
+        size_t queryLevel = 0;
     };
 
     /**
@@ -641,6 +644,18 @@ namespace sqlite2orm {
          *  such a mention is recorded the way `recordCorrelatedTableType` records one.
          */
         bool generatingCorrelatedColumn = false;
+
+        /**
+         *  The `RowIdReadLog` levels of the queries the code at hand is written in, the innermost
+         *  last (`QueryLevelScope`), and the level names are resolved in: the innermost one, but
+         *  the enclosing query's while a correlated reference is generated (`CorrelatedColumnScope`).
+         *  `statementQueryLevel` is the level of the UPDATE or the DELETE being generated, which a
+         *  subquery reaches the row of through the statement's alias with no scope of its own.
+         */
+        std::vector<size_t> queryLevels;
+        size_t queryLevel = 0;
+        size_t statementQueryLevel = 0;
+        RowIdReadLog rowIdReads;
 
         /**
          *  How many MATCH nodes have been generated so far. An operator compares the count before

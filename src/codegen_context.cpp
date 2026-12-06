@@ -395,7 +395,8 @@ namespace sqlite2orm {
                                this->fromTableAliasToStructName,
                                this->activeTableAliases,
                                this->fromSourceAliases,
-                               this->sourcesWrittenWithoutAlias};
+                               this->sourcesWrittenWithoutAlias,
+                               this->queryLevel};
     }
 
     ColumnSource CodeGeneratorContext::implicitColumnSource(std::string_view columnName) const {
@@ -1264,6 +1265,10 @@ namespace sqlite2orm {
         if (typeName.empty() || this->emittingMatchField) {
             return;
         }
+        this->rowIdReads.recordCorrelatedRead(typeName,
+                                              this->queryLevels,
+                                              this->generatingCorrelatedColumn ? this->queryLevel
+                                                                               : this->statementQueryLevel);
         this->emittedTableTypes.insert(std::move(typeName));
     }
 
@@ -1395,6 +1400,7 @@ namespace sqlite2orm {
         this->customFunctions.clear();
         this->comments.clear();
         this->generatedPlaceholders.clear();
+        this->rowIdReads.clear();
     }
 
 }  // namespace sqlite2orm

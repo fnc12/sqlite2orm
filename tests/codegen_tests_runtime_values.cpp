@@ -720,6 +720,10 @@ namespace {
                    "    return stream << t.id;\n"
                    "}\n"
                    "\n"
+                   "std::ostream& operator<<(std::ostream& stream, const std::tuple<int64_t, std::string>& row) {\n"
+                   "    return stream << std::get<0>(row);\n"
+                   "}\n"
+                   "\n"
                    "int main() {\n"
                    "    using namespace sqlite_orm;\n"
                    "    auto storage = make_storage(\"\", make_virtual_table<Docs>(\"docs\", "
@@ -3483,6 +3487,34 @@ TEST_CASE("runtime: a subquery reads the row of an enclosing query's alias") {
                 "where(alias_column<alias_b<T>>(&T::id) == c(&T::id) + 1)))));",
             });
     REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"2", "1", "2", "1", "1", "1"});
+}
+
+// A star whose aliased source a subquery reads past a FROM of its own reading the table plain keeps
+// the alias. Written as the plain `"t"` the generated `a.id` was the subquery's `id`: `t.id = t.id +
+// 1` holds for no row (card 630). Expected rows checked against sqlite3 3.51.0 over the fixture;
+// the `asterisk<alias_a<T>>()` row is printed by its id.
+TEST_CASE("runtime: a star keeps the alias a subquery reads past the plain table") {
+    const std::vector<std::string> statements{
+        generate("SELECT * FROM t a WHERE EXISTS (SELECT 1 FROM t WHERE t.id = a.id + 1);"),
+        generate("SELECT * FROM t a WHERE EXISTS (SELECT * FROM t b WHERE b.id = a.id + 1);"),
+        generate("SELECT * FROM t a WHERE EXISTS (SELECT 1 FROM u WHERE EXISTS (SELECT 1 FROM t WHERE t.n = u.m AND "
+                 "t.id = a.id - 1));"),
+        generate("SELECT * FROM t a ORDER BY (SELECT count(*) FROM t WHERE t.id > a.id);"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(asterisk<alias_a<T>>(), from<alias_a<T>>(), where(exists(select(1, "
+                "from<T>(), where(c(&T::id) == alias_column<alias_a<T>>(&T::id) + 1)))));",
+                "auto rows = storage.select(asterisk<alias_a<T>>(), from<alias_a<T>>(), "
+                "where(exists(select(asterisk<T>(), from<T>(), where(c(&T::id) == alias_column<alias_a<T>>(&T::id) + "
+                "1)))));",
+                "auto rows = storage.select(asterisk<alias_a<T>>(), from<alias_a<T>>(), where(exists(select(1, "
+                "from<U>(), where(exists(select(1, from<T>(), where(c(&T::n) == &U::m and c(&T::id) == "
+                "alias_column<alias_a<T>>(&T::id) - 1))))))));",
+                "auto rows = storage.select(asterisk<alias_a<T>>(), from<alias_a<T>>(), order_by(select(count<T>(), "
+                "from<T>(), where(c(&T::id) > alias_column<alias_a<T>>(&T::id)))));",
+            });
+    REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"1", "1", "2", "2,1"});
 }
 
 // A table a subquery reads under an alias only names the enclosing query's source of that

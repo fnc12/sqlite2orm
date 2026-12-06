@@ -37,6 +37,7 @@ namespace sqlite2orm {
         // `abs((SELECT b FROM u)) >>= c__y`, not `abs(select(&U::b >>= c__y))`.
         const std::vector<std::string> anchorCteBindings =
             std::exchange(this->context.pendingAnchorCteBindings, std::vector<std::string>{});
+        const bool drivesCte = std::exchange(this->context.pendingCteDrivingSelect, false);
         struct SubselectAliasRestore {
             CodeGeneratorContext* ctx;
             SqlNameMap<std::string> savedAliases;
@@ -242,6 +243,11 @@ namespace sqlite2orm {
             }
         }
 
+        // The driving SELECT of a CTE spells out a star sqlite_orm cannot read the CTE's columns
+        // off (see `cteBodyResultColumns`); every other select keeps the result columns written.
+        const std::vector<SelectColumn> resultColumns =
+            drivesCte ? cteBodyResultColumns(this->context, selectNode, subWarnings) : selectNode.columns;
+
         auto expressionCode = [&](const AstNode& node) -> std::string {
             auto result = this->coordinator.generateNode(node);
             subWarnings.insert(subWarnings.end(),
@@ -266,7 +272,7 @@ namespace sqlite2orm {
         // The warnings the ordinary SELECT gives such a column are the arm's own to give, since
         // they depend on nothing but the column and the sources this arm resolves it against.
         auto colExprAsResultColumn = [&](size_t colIndex, const std::string& expr) -> std::string {
-            const AstNode& columnExpression = *selectNode.columns.at(colIndex).expression;
+            const AstNode& columnExpression = *resultColumns.at(colIndex).expression;
             // An EXISTS has no result type in sqlite_orm wherever its select is read — a compound
             // arm, an IN list, a CTE — so its CAST is no widening any caller decides: without it
             // the select does not compile. It is `bool`, like `not exists(…)`, and no arm moves.
@@ -326,11 +332,11 @@ namespace sqlite2orm {
         // unnamed.
         const bool collectsAliasColumnMembers = cteBodySelect && this->context.collectingAnchorCteAliasColumnMembers;
         if (collectsAliasColumnMembers) {
-            this->context.anchorCteAliasColumnMembers.assign(selectNode.columns.size(), std::string{});
-            this->context.anchorCteColumnMembers.assign(selectNode.columns.size(), std::string{});
+            this->context.anchorCteAliasColumnMembers.assign(resultColumns.size(), std::string{});
+            this->context.anchorCteColumnMembers.assign(resultColumns.size(), std::string{});
         }
         auto resultColumnCode = [&](size_t colIndex) -> std::string {
-            const AstNode& columnExpression = *selectNode.columns.at(colIndex).expression;
+            const AstNode& columnExpression = *resultColumns.at(colIndex).expression;
             const std::string code = cteColumnOrPlaceholder(columnExpression, expressionCode(columnExpression));
             const std::string resultColumn = colExprAsResultColumn(colIndex, code);
             if (collectsAliasColumnMembers && resultColumn == code &&
@@ -344,7 +350,7 @@ namespace sqlite2orm {
             return colExprWithBinding(colIndex, resultColumn);
         };
 
-        bool isStar = selectNode.columns.size() == 1 && !selectNode.columns.at(0).expression;
+        bool isStar = resultColumns.size() == 1 && !resultColumns.at(0).expression;
         const std::optional<std::string> starAlias =
             isStar ? starLeadingSourceAlias(this->context, selectNode) : std::nullopt;
         const bool starReadsPlainStruct = isStar && !starAlias;
@@ -385,7 +391,7 @@ namespace sqlite2orm {
             // `asterisk<T>()` is the form for a result list that is a `*` and nothing else, so a
             // `*` standing next to other columns leaves the subquery unmapped; the caller places
             // the placeholder and underlines the subquery it stands for.
-            for (const auto& column: selectNode.columns) {
+            for (const auto& column: resultColumns) {
                 if (!column.expression) {
                     subWarnings.push_back(
                         sourceSpanWarning("a `*` result column next to other result columns is not mapped "
@@ -401,22 +407,22 @@ namespace sqlite2orm {
                 // `on(...)` or a `using_(...)` declare a constructor and no default one; `from_t`,
                 // `limit_t`, a cross or natural join and a named window hold nothing and do.
                 this->context.recordFormWithoutDefaultConstructor("DISTINCT");
-                if (selectNode.columns.size() == 1) {
+                if (resultColumns.size() == 1) {
                     columnPart = "distinct(" + resultColumnCode(0) + ")";
                 } else {
                     columnPart = "distinct(columns(";
-                    for (size_t i = 0; i < selectNode.columns.size(); ++i) {
+                    for (size_t i = 0; i < resultColumns.size(); ++i) {
                         if (i > 0)
                             columnPart += ", ";
                         columnPart += resultColumnCode(i);
                     }
                     columnPart += "))";
                 }
-            } else if (selectNode.columns.size() == 1) {
+            } else if (resultColumns.size() == 1) {
                 columnPart = resultColumnCode(0);
             } else {
                 columnPart = "columns(";
-                for (size_t i = 0; i < selectNode.columns.size(); ++i) {
+                for (size_t i = 0; i < resultColumns.size(); ++i) {
                     if (i > 0)
                         columnPart += ", ";
                     columnPart += resultColumnCode(i);
@@ -428,12 +434,12 @@ namespace sqlite2orm {
             this->context.collectingAnchorCteAliasColumnMembers = false;
             // The CTE's column is named by the alias, or else by the column the result reads, and
             // sqlite_orm refers to it through the member that column is read through.
-            for (size_t colIndex = 0; colIndex < selectNode.columns.size(); ++colIndex) {
+            for (size_t colIndex = 0; colIndex < resultColumns.size(); ++colIndex) {
                 const std::string& member = this->context.anchorCteColumnMembers.at(colIndex);
                 if (member.empty()) {
                     continue;
                 }
-                const SelectColumn& column = selectNode.columns.at(colIndex);
+                const SelectColumn& column = resultColumns.at(colIndex);
                 std::string columnName;
                 if (!column.alias.empty()) {
                     columnName = toLowerAscii(stripColumnAliasQuotes(column.alias));

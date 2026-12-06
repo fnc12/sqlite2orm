@@ -373,6 +373,7 @@ namespace sqlite2orm {
         }
         if (isColumnNameTokenAt(0) && peekToken(1).type == TokenType::dot && isColumnNameTokenAt(2) &&
             peekToken(3).type == TokenType::dot && peekToken(4).type == TokenType::star) {
+            const size_t firstTokenIndex = this->tokenStream.currentPosition();
             auto location = current().location;
             std::string schemaName = std::string(current().value);
             advanceToken();
@@ -381,18 +382,21 @@ namespace sqlite2orm {
             advanceToken();
             advanceToken();
             advanceToken();
-            return SelectColumn{
-                std::make_shared<QualifiedAsteriskNode>(std::move(schemaName), std::move(tableName), location),
-                ""};
+            auto star = std::make_shared<QualifiedAsteriskNode>(std::move(schemaName), std::move(tableName), location);
+            star->sourceSpan = this->tokenStream.consumedSpanFrom(firstTokenIndex);
+            return SelectColumn{std::move(star), ""};
         }
         if (isColumnNameToken() && !atEnd() && peekToken(1).type == TokenType::dot &&
             peekToken(2).type == TokenType::star) {
+            const size_t firstTokenIndex = this->tokenStream.currentPosition();
             std::string tableName = std::string(current().value);
             auto location = current().location;
             advanceToken();
             advanceToken();
             advanceToken();
-            return SelectColumn{std::make_shared<QualifiedAsteriskNode>(std::move(tableName), location), ""};
+            auto star = std::make_shared<QualifiedAsteriskNode>(std::move(tableName), location);
+            star->sourceSpan = this->tokenStream.consumedSpanFrom(firstTokenIndex);
+            return SelectColumn{std::move(star), ""};
         }
         auto expr = this->parser.parseExpression();
         if (!expr)

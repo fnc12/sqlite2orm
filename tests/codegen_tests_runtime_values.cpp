@@ -4362,6 +4362,33 @@ TEST_CASE("runtime: an EXISTS argument of a function typed by its arguments read
                                                                       "1"});
 }
 
+// sqlite_orm types a scalar MAX or MIN by its first argument alone, so `max(c(&Users::a) > 1,
+// &Users::a)` read 2 and 3 back as `true` and `max(1, 2.5)` read 2.5 back as 2 (card 625). The first
+// argument is cast to the common number of the arguments now. Expected rows checked against sqlite3
+// 3.51.0 over the same three rows; `max(3, 2.5)` is the INTEGER 3 there, read back as the `double` 3.
+TEST_CASE("runtime: a scalar max or min reads back the value SQLite answers whatever its first argument is typed") {
+    const std::vector<std::string> statements{
+        generate("SELECT max(a > 1, a) FROM users;"),
+        generate("SELECT min(a > 1, 0.5) FROM users;"),
+        generate("SELECT min(a > 1, 2) FROM users;"),
+        generate("SELECT max(1, 2.5) FROM users;"),
+        generate("SELECT max(3, 2.5) FROM users;"),
+        generate("SELECT coalesce(max(a > 2, 2.5), 0) FROM users;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(max(cast<int64_t>(c(&Users::a) > 1), &Users::a));",
+                "auto rows = storage.select(min(cast<double>(c(&Users::a) > 1), 0.5));",
+                "auto rows = storage.select(min(cast<int>(c(&Users::a) > 1), 2));",
+                "auto rows = storage.select(max(cast<double>(1), 2.5), from<Users>());",
+                "auto rows = storage.select(max(cast<double>(3), 2.5), from<Users>());",
+                "auto rows = storage.select(as_optional(coalesce<double>(max(cast<double>(c(&Users::a) > 2), 2.5), "
+                "0)));",
+            });
+    REQUIRE(selectedRowValues(statements) ==
+            std::vector<std::string>{"1,2,3", "0,0.5,0.5", "0,1,1", "2.5,2.5,2.5", "3,3,3", "2.5,2.5,2.5"});
+}
+
 // A condition next to a text or a NULL in a COALESCE, IFNULL or NULLIF, and such a call nested in
 // another one, did not compile: codegen typed neither, and spelled no result type (card 626). Read
 // back through the type now spelled, a condition comes back as SQLite's 0 or 1, as text where a

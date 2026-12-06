@@ -567,6 +567,25 @@ TEST_CASE("codegen: a view column over NULLIF takes the type of its first argume
                  11}});
 }
 
+// A scalar MAX or MIN is generated with its first argument cast to the common number of its
+// arguments, and the field of a view column computed with one is that same type: typed by the
+// first argument, `max(i > 1, i)` was a `bool` field (card 625).
+TEST_CASE("codegen: a view column over a scalar max or min takes the common number of its arguments") {
+    const auto result =
+        generateLastOfBatch("CREATE TABLE t(i INTEGER, r REAL);\n"
+                            "CREATE VIEW v AS SELECT max(i > 1, i) AS c1, min(i, r) AS c2, max(r, i) AS c3 FROM t;");
+    REQUIRE(result.code ==
+            "struct [[= \"v\"_orm_name]] V {\n"
+            "    std::optional<int64_t> c1;\n"
+            "    std::optional<double> c2;\n"
+            "    std::optional<double> c3;\n"
+            "};\n"
+            "\n"
+            "auto storage = make_storage(\"\",\n"
+            "    make_view<V>(select(columns(max(cast<int64_t>(c(&T::i) > 1), &T::i), min(cast<double>(&T::i), &T::r), "
+            "max(&T::r, &T::i)))));");
+}
+
 TEST_CASE("codegen: CREATE VIEW - a hex literal too big leaves the view ungenerated") {
     auto result = generateFull("CREATE VIEW v AS SELECT 0x10000000000000000;");
     REQUIRE(result.code == "/* CREATE VIEW v — not supported for sqlite_orm */");

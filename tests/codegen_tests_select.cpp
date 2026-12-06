@@ -2577,6 +2577,76 @@ TEST_CASE("codegen: an EXISTS argument a function is typed by is cast to a bool"
             "auto rows = storage.select(coalesce(not (exists(select(&Orders::b))), 2), from<Users>());");
 }
 
+// sqlite_orm types a scalar MAX or MIN by its first argument alone, so `max(c(&Users::a) > 1,
+// &Users::a)` read 2 and 3 back as `true` and `max(1, 2.5)` read 2.5 back as 2 (card 625). The first
+// argument is cast to the common number of the arguments. Values checked in "runtime: a scalar max
+// or min reads back the value SQLite answers whatever its first argument is typed".
+TEST_CASE("codegen: the first argument of a scalar max or min is cast to the common number of its arguments") {
+    REQUIRE(generate("SELECT max(1, 2.5);") == "auto rows = storage.select(max(cast<double>(1), 2.5));");
+    REQUIRE(generate("SELECT min(a > 1, 2) FROM users;") ==
+            "auto rows = storage.select(min(cast<int>(c(&Users::a) > 1), 2));");
+    REQUIRE(generate("SELECT max(a > 1, 2, 0.5) FROM users;") ==
+            "auto rows = storage.select(max(cast<double>(c(&Users::a) > 1), 2, 0.5));");
+    // A condition widens to `int64_t` next to an argument whose type is not known: the CAST of 0,
+    // 1 or NULL to INTEGER loses nothing.
+    REQUIRE(generate("SELECT max(a > 1, a) FROM users;") ==
+            "auto rows = storage.select(max(cast<int64_t>(c(&Users::a) > 1), &Users::a));");
+    REQUIRE(generateLastOfBatch("CREATE TABLE users(a INTEGER, r REAL); SELECT min(a, r) FROM users;").code ==
+            "auto rows = storage.select(min(cast<double>(&Users::a), &Users::r));");
+    REQUIRE(generateLastOfBatch("CREATE TABLE users(a INTEGER, r REAL); SELECT max(a > 1, a) FROM users;").code ==
+            "auto rows = storage.select(max(cast<int64_t>(c(&Users::a) > 1), &Users::a));");
+    REQUIRE(generate("SELECT max(EXISTS (SELECT b FROM orders), 2.5) FROM users;") ==
+            "auto rows = storage.select(max(cast<double>(exists(select(&Orders::b))), 2.5), from<Users>());");
+    // A call around reads its type off the CAST.
+    REQUIRE(generate("SELECT coalesce(max(1, 2.5), 1);") ==
+            "auto rows = storage.select(as_optional(coalesce<double>(max(cast<double>(1), 2.5), 1)));");
+    // Nothing to widen: the first argument is the widest number already, the others carry none,
+    // their type is not known next to a number, or the call is the aggregate.
+    REQUIRE(generate("SELECT max(2.5, 1);") == "auto rows = storage.select(max(2.5, 1));");
+    REQUIRE(generate("SELECT max(a > 1, a < 2) FROM users;") ==
+            "auto rows = storage.select(max(c(&Users::a) > 1, c(&Users::a) < 2));");
+    REQUIRE(generate("SELECT max(1, NULL);") == "auto rows = storage.select(max(1, nullptr));");
+    REQUIRE(generate("SELECT min(1, a) FROM users;") == "auto rows = storage.select(min(1, &Users::a));");
+    REQUIRE(generateLastOfBatch("CREATE TABLE users(a INTEGER, r REAL); SELECT max(r, a) FROM users;").code ==
+            "auto rows = storage.select(max(&Users::r, &Users::a));");
+    REQUIRE(generate("SELECT max(a > 1) FROM users;") == "auto rows = storage.select(max(c(&Users::a) > 1));");
+
+    REQUIRE(generateFull("SELECT max(1, 2.5);").comments ==
+            std::vector<CodegenComment>{CodegenComment{
+                "The first argument of a scalar MAX or MIN is generated as `cast<T>(…)` with `T` the common type of "
+                "the numbers its arguments carry: sqlite_orm types the call by its first argument alone, so "
+                "`max(c(&T::a) > 1, &T::a)` read 2 back as `true` and `max(1, 2.5)` read 2.5 back as 2. The CAST "
+                "keeps the value SQLite compares; a REAL it makes of an integer is read back as the same `double` "
+                "either way.",
+                SourceLocation{1, 12},
+                1}});
+}
+
+// A text or a BLOB after a number in a scalar MAX or MIN comes back as a number, which a CAST cannot
+// mend without changing what SQLite compares: `max(5, '10')` is '10', `max('5', '10')` is '5'. The
+// result column reports it instead (card 625).
+TEST_CASE("codegen: a text after a number in a scalar max or min warns in a result column") {
+    REQUIRE(generateFull("SELECT max(1, 'a');").warnings ==
+            std::vector<CodegenWarning>{
+                {"result column computed with `max` comes back as a number where SQLite answers with its text "
+                 "argument, a `const char*`: sqlite_orm types a scalar `max` by its first argument alone — an "
+                 "`int` —, and SQLite orders a text above every number and a BLOB above both. Put the text argument "
+                 "first or spell the arguments as one type",
+                 SourceLocation{1, 8},
+                 3}});
+    REQUIRE(generateFull("SELECT min(1.5, x'00');").warnings ==
+            std::vector<CodegenWarning>{
+                {"result column computed with `min` comes back as a number where SQLite answers with its BLOB "
+                 "argument, a `std::vector<char>`: sqlite_orm types a scalar `min` by its first argument alone — a "
+                 "`double` —, and SQLite orders a text above every number and a BLOB above both. Put the BLOB "
+                 "argument first or spell the arguments as one type",
+                 SourceLocation{1, 8},
+                 3}});
+    // A text first reads a number back as its digits, and a WHERE hands the value to nobody.
+    REQUIRE(generateFull("SELECT max('a', 1);").warnings.empty());
+    REQUIRE(generateFull("SELECT a FROM users WHERE max(1, 'a') = 'a';").warnings.empty());
+}
+
 // sqlite_orm declares every condition `bool`, and an EXISTS a call reduces with its other arguments
 // is cast to one, but codegen left such an argument untyped: next to a text or a NULL there is no
 // `std::common_type`, and `coalesce(&T::b, c(&T::a) > 1)` did not compile while codegen reported

@@ -66,6 +66,51 @@ namespace sqlite2orm {
             return namesAliasedExpression ? list : CteColumnList{};
         }
 
+        /**
+         *  The normalized names of the columns a `*` of a CTE's driving SELECT stands for, or a `t.*`
+         *  when `qualifier` is set: every column of each source the star reads, in order. Such a
+         *  source is a table the batch declares, or an earlier CTE the batch names every column of.
+         *  Nothing when the star reads a source whose columns the batch does not say — a view, a
+         *  subquery, a table-valued function, a table it does not declare.
+         */
+        std::optional<std::vector<std::string>> starColumnNames(const CodeGeneratorContext& context,
+                                                                const SelectNode& select,
+                                                                const QualifiedAsteriskNode* qualifier) {
+            std::vector<std::string> names;
+            bool readsSource = false;
+            for (const FromClauseItem& item: select.fromClause) {
+                const FromTableClause& source = item.table;
+                if (qualifier && normalizeSqlIdentifier(source.alias ? *source.alias : source.tableName) !=
+                                     normalizeSqlIdentifier(qualifier->tableName)) {
+                    continue;
+                }
+                readsSource = true;
+                if (source.derivedSelect || !source.tableFunctionArgs.empty()) {
+                    return std::nullopt;
+                }
+                const std::string sourceKey = normalizeSqlIdentifier(source.tableName);
+                if (context.activeCteTypedefByTableKey.contains(sourceKey)) {
+                    if (!context.cteKeysNamingEveryColumn.contains(sourceKey)) {
+                        return std::nullopt;
+                    }
+                    const std::vector<std::string>& cteNames = context.cteResultColumnNamesByTableKey.at(sourceKey);
+                    names.insert(names.end(), cteNames.begin(), cteNames.end());
+                    continue;
+                }
+                const auto tableIterator = context.sourceTableColumnsByNormalizedName.find(sourceKey);
+                if (tableIterator == context.sourceTableColumnsByNormalizedName.end()) {
+                    return std::nullopt;
+                }
+                for (const SourceTableColumn& column: tableIterator->second) {
+                    names.push_back(normalizeSqlIdentifier(column.sqlName));
+                }
+            }
+            if (!readsSource) {
+                return std::nullopt;
+            }
+            return names;
+        }
+
     }
 
     WithCodeGenerator::WithCodeGenerator(CodeGenerator& coordinator, CodeGeneratorContext& context) :
@@ -276,6 +321,19 @@ namespace sqlite2orm {
                     } else if (auto* qualifiedRef =
                                    dynamic_cast<const QualifiedColumnRefNode*>(column.expression.get())) {
                         resultColumnNames.push_back(normalizeSqlIdentifier(qualifiedRef->columnName));
+                    } else if (!column.expression ||
+                               dynamic_cast<const QualifiedAsteriskNode*>(column.expression.get())) {
+                        // A star carries the columns of the sources it reads: `SELECT * FROM orders`
+                        // has no `nick` where `orders` declares none.
+                        const auto starNames =
+                            starColumnNames(this->context,
+                                            *anchorSelect,
+                                            dynamic_cast<const QualifiedAsteriskNode*>(column.expression.get()));
+                        if (starNames) {
+                            resultColumnNames.insert(resultColumnNames.end(), starNames->begin(), starNames->end());
+                        } else {
+                            namesEveryColumn = false;
+                        }
                     } else {
                         namesEveryColumn = false;
                     }

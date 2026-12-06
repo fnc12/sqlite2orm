@@ -3603,6 +3603,42 @@ TEST_CASE("codegen: a column a subquery's CTE does not declare qualifies the enc
     REQUIRE(cteNamedAlike.warnings == withWarning);
 }
 
+// A CTE written as `SELECT *` carries the columns of the tables its star reads: sqlite3 3.51.0
+// resolves `u.nick` under `FROM c AS U` over `c AS (SELECT * FROM orders)` to the enclosing `users
+// AS u`, since `orders` declares no `nick`, as it does a bare `nick` under `FROM c`. The reference
+// came out `column<cte_0>(&Orders::nick)` and the subquery lost its FROM (card 632).
+TEST_CASE("codegen: a column a subquery's star CTE does not carry qualifies the enclosing alias of that name") {
+    const std::string schema = "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT, nick TEXT); "
+                               "CREATE TABLE orders(id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT, name TEXT);\n";
+    const std::vector<CodegenWarning> withWarning{
+        {"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using namespace "
+         "sqlite_orm::literals` scope for `_ctealias`"}};
+    const std::string enclosingNick =
+        "using namespace sqlite_orm::literals;\n"
+        "using cte_0 = decltype(1_ctealias);\n"
+        "auto rows = storage.with(cte<cte_0>().as(select(asterisk<Orders>())), "
+        "select(alias_column<alias_a<Users>>(&Users::id), from<alias_a<Users>>(), where(exists(select(1, "
+        "from<cte_0>(), where(column<cte_0>(&Orders::title) == alias_column<alias_a<Users>>(&Users::nick)))))));";
+    const auto caseApart = generateLastOfBatch(schema + "WITH c AS (SELECT * FROM orders) SELECT id FROM users AS u "
+                                                        "WHERE EXISTS (SELECT 1 FROM c AS U WHERE U.title = u.nick)");
+    REQUIRE(caseApart.code == enclosingNick);
+    REQUIRE(caseApart.warnings == withWarning);
+    const auto sameSpelling =
+        generateLastOfBatch(schema + "WITH c AS (SELECT * FROM orders) SELECT id FROM users AS "
+                                     "u WHERE EXISTS (SELECT 1 FROM c AS u WHERE u.title = u.nick)");
+    REQUIRE(sameSpelling.code == enclosingNick);
+    REQUIRE(sameSpelling.warnings == withWarning);
+    const auto qualifiedStar = generateLastOfBatch(schema + "WITH c AS (SELECT orders.* FROM orders) SELECT id FROM "
+                                                            "users AS u WHERE EXISTS (SELECT 1 FROM c AS U WHERE "
+                                                            "U.title = u.nick)");
+    REQUIRE(qualifiedStar.code == enclosingNick);
+    REQUIRE(qualifiedStar.warnings == withWarning);
+    const auto unqualified = generateLastOfBatch(schema + "WITH c AS (SELECT * FROM orders) SELECT id FROM users AS u "
+                                                          "WHERE EXISTS (SELECT 1 FROM c WHERE title = nick)");
+    REQUIRE(unqualified.code == enclosingNick);
+    REQUIRE(unqualified.warnings == withWarning);
+}
+
 // SQLite reads a name of the row id qualified by two sources of the FROM from each of them that
 // has a row id: sqlite3 3.51.0 refuses `u.rowid` over `FROM users AS u, orders AS U` as ambiguous
 // and takes it as `users`'s where the other source is a WITHOUT ROWID table or a view (card 620).
@@ -4610,6 +4646,27 @@ TEST_CASE("codegen: SELECT - a double-quoted name over a CTE repeating a column 
                               "auto rows = storage.with(cte<cte_0>(\"x\", \"X\").as(select("
                               "columns(&T::v >>= c__x, &T::v >>= c__X))), "
                               "select(column<cte_0>(&T::x_1)));");
+}
+
+// A CTE written as `SELECT *` over a table carries that table's columns, so a double-quoted name
+// the table does not declare is the string SQLite reads it as: sqlite3 3.51.0 answers 10 and 11 to
+// `'nick' = "nick"` over `c AS (SELECT * FROM orders)`. It used to be written
+// `column<cte_0>(&Orders::nick)`, a member `Orders` does not declare (card 632 review); a name the
+// table declares stays a column.
+TEST_CASE("codegen: SELECT - a double-quoted name a star CTE's table does not declare is a string") {
+    constexpr std::string_view schema =
+        "CREATE TABLE orders(id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT, name TEXT); ";
+    constexpr std::string_view prefix = "using namespace sqlite_orm::literals;\n"
+                                        "using cte_0 = decltype(1_ctealias);\n";
+    REQUIRE(generateLastOfBatch(std::string(schema) +
+                                "WITH c AS (SELECT * FROM orders) SELECT id FROM c WHERE 'nick' = \"nick\";")
+                .code == std::string(prefix) + "auto rows = storage.with(cte<cte_0>().as(select(asterisk<Orders>())), "
+                                               "select(column<cte_0>(&Orders::id), where(c(\"nick\") == \"nick\")));");
+    REQUIRE(generateLastOfBatch(std::string(schema) +
+                                "WITH c AS (SELECT * FROM orders) SELECT id FROM c WHERE \"title\" = 't1';")
+                .code == std::string(prefix) + "auto rows = storage.with(cte<cte_0>().as(select(asterisk<Orders>())), "
+                                               "select(column<cte_0>(&Orders::id), "
+                                               "where(column<cte_0>(&Orders::title) == \"t1\")));");
 }
 
 // Only the double quote carries the misfeature: sqlite3 3.51.0 refuses the same name in backticks

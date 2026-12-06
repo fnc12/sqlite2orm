@@ -6,6 +6,7 @@
 #include <sqlite2orm/codegen_result.h>
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -54,8 +55,8 @@ namespace sqlite2orm {
     SelectFromSources selectFromSources(CodeGeneratorContext& context,
                                         const std::vector<FromClauseItem>& fromClause,
                                         bool starReadsPlainStruct);
-    const TableAliasInfo* starLeadingSourceAlias(const CodeGeneratorContext& context,
-                                                 const std::vector<FromClauseItem>& fromClause);
+    std::optional<std::string> starLeadingSourceAlias(const CodeGeneratorContext& context,
+                                                      const SelectNode& selectNode);
     std::vector<std::string> sourcesWrittenWithoutAlias(const CodeGeneratorContext& context,
                                                         const std::vector<FromClauseItem>& fromClause,
                                                         const SelectFromSources& sources,

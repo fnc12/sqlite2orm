@@ -254,8 +254,8 @@ namespace sqlite2orm {
         };
 
         bool isStar = selectNode.columns.size() == 1 && !selectNode.columns.at(0).expression;
-        const TableAliasInfo* starAlias =
-            isStar ? starLeadingSourceAlias(this->context, selectNode.fromClause) : nullptr;
+        const std::optional<std::string> starAlias =
+            isStar ? starLeadingSourceAlias(this->context, selectNode) : std::nullopt;
         const bool starReadsPlainStruct = isStar && !starAlias;
         // The sources of this select, settled before a single clause is generated: the `count(*)`
         // branch asks whether the FROM is going to be written out before it may name an alias, and
@@ -601,7 +601,7 @@ namespace sqlite2orm {
                                                    selectNode,
                                                    std::move(carried));
         }
-        const std::string& starRowType = starAlias ? starAlias->ormAliasType
+        const std::string& starRowType = starAlias ? *starAlias
                                          : this->context.implicitSingleSourceCteTypedef
                                              ? *this->context.implicitSingleSourceCteTypedef
                                              : this->context.structName;

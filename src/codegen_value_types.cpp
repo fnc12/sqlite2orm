@@ -1389,18 +1389,20 @@ namespace sqlite2orm {
     namespace {
 
         /**
-         *  The warning a column read back through a scalar MAX or MIN carries where its first
-         *  argument carries a number and a later one a text or a BLOB. sqlite_orm reads the call
-         *  back as the first argument's type, and SQLite orders every text above every number and
-         *  every BLOB above both, so `max(1, 'a')` answers 'a', which comes back as 0. A CAST of
-         *  the first argument would change what SQLite compares — `max(5, '10')` is '10' and
-         *  `max('5', '10')` is '5' — so the call is left as it is and the loss reported.
+         *  The warning a column read back through a scalar MAX carries where its first argument
+         *  carries a number and a later one a text or a BLOB. sqlite_orm reads the call back as the
+         *  first argument's type, and SQLite orders every text above every number and every BLOB
+         *  above both, so `max(1, 'a')` answers 'a', which comes back as 0. A CAST of the first
+         *  argument would change what SQLite compares — `max(5, '10')` is '10' and
+         *  `max('5', '10')` is '5' — so the call is left as it is and the loss reported. A scalar
+         *  MIN takes no warning: by the same order it answers the number, or NULL, never the text
+         *  or the BLOB — `min(1.5, x'00')` is 1.5.
          */
         std::optional<CodegenWarning> scalarMaxMinTextArgumentWarning(const FunctionCallNode& functionCall,
                                                                       std::string_view subject,
                                                                       const ReferencedColumnResolver& resolveColumn) {
             const std::string lowerName = toLowerAscii(functionCall.name);
-            if ((lowerName != "max" && lowerName != "min") || functionCall.star || functionCall.arguments.size() < 2) {
+            if (lowerName != "max" || functionCall.star || functionCall.arguments.size() < 2) {
                 return std::nullopt;
             }
             const std::optional<ArgumentCppType> first =

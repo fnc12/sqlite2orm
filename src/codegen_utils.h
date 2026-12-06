@@ -1208,8 +1208,8 @@ namespace sqlite2orm {
      *  a value is read back into, and a call in a WHERE or an ORDER BY hands its value to nobody.
      *  `subject` names the column the message opens with — `"result column"` for a column of a
      *  SELECT, `"view v: column `c`"` for a field of a view's struct, which is read back through
-     *  that same spelled type. A scalar MAX or MIN whose first argument carries a number and a
-     *  later one a text or a BLOB carries a warning too: it is read back as that number.
+     *  that same spelled type. A scalar MAX whose first argument carries a number and a later
+     *  one a text or a BLOB carries a warning too: it is read back as that number.
      */
     std::optional<CodegenWarning> commonArgumentTypeWarning(const AstNode& astNode,
                                                             std::string_view subject,

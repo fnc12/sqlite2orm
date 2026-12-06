@@ -1233,57 +1233,113 @@ TEST_CASE("codegen: WITH resolves a column qualified with the alias of a CTE sou
                        "select(alias_column<alias_a<Users>>(&Users::name)));");
 }
 
-// A FROM that reads one CTE under several names has them all come out as the one plain CTE, since
-// generated code writes no alias for a CTE source: `x.id = y.id + 1` compares a row with itself and
-// the query answers no rows where SQLite answers some. That is reported, once for each such CTE, in
-// the outer query, a JOIN and a subquery alike, and at a column of the CTE of an enclosing query a
-// correlated subquery reads as well (card 615; the aliases themselves are card 627).
-TEST_CASE("codegen: WITH reports a FROM that reads one CTE under several names") {
+// A FROM that reads one CTE under several names reads each aliased source through an alias of its
+// own, `alias_a<cte_0>`, which sqlite_orm writes as `"1" "a"`. They all came out as the one plain
+// CTE before: `x.id = y.id + 1` compared a row with itself and the query answered no rows where
+// SQLite answers some (cards 615, 627). Only sources the SQL leaves unaliased are still the one
+// plain CTE, which is reported once for each such CTE, in the outer query and a subquery alike.
+TEST_CASE("codegen: WITH reads each source of a FROM reading one CTE under several names through its alias") {
     const std::string prologue = "using namespace sqlite_orm::literals;\n"
                                  "using cte_0 = decltype(1_ctealias);\n";
     const CodegenWarning withWarning{"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and "
                                      "`using namespace sqlite_orm::literals` scope for `_ctealias`"};
-    const std::string twoNames = "the FROM reads CTE `c` as `x` and `y`; generated code writes no alias for a CTE "
-                                 "source, so sqlite_orm reads them as one and the query answers other rows than "
-                                 "SQLite's";
+    {
+        const auto result = generateFull("WITH c AS (SELECT upper(name) AS nm FROM users) SELECT x.nm, y.nm FROM c AS "
+                                         "x JOIN c AS y ON x.nm = y.nm;");
+        REQUIRE(
+            result.code ==
+            prologue +
+                "constexpr auto c__nm = colalias_a{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"nm\").as(select(upper(&Users::name) "
+                ">>= c__nm)), select(columns(alias_column<alias_a<cte_0>>(c__nm), "
+                "alias_column<alias_b<cte_0>>(c__nm)), from<alias_a<cte_0>>(), join<alias_b<cte_0>>(on(alias_column<"
+                "alias_a<cte_0>>(c__nm) == alias_column<alias_b<cte_0>>(c__nm)))));");
+        REQUIRE(result.warnings == std::vector<CodegenWarning>{withWarning});
+    }
     {
         const auto result =
             generateFull("WITH c AS (SELECT id FROM users) SELECT x.id FROM c AS x, c AS y WHERE x.id = y.id + 1;");
         REQUIRE(result.code == prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
-                                          "select(column<cte_0>(&Users::id), where(column<cte_0>(&Users::id) == "
-                                          "column<cte_0>(&Users::id) + 1)));");
-        REQUIRE(result.warnings == std::vector<CodegenWarning>{{twoNames}, withWarning});
+                                          "select(alias_column<alias_a<cte_0>>(&Users::id), where(alias_column<alias_a<"
+                                          "cte_0>>(&Users::id) == alias_column<alias_b<cte_0>>(&Users::id) + 1)));");
+        REQUIRE(result.warnings == std::vector<CodegenWarning>{withWarning});
     }
-    {
-        const auto result = generateFull(
-            "WITH c AS (SELECT upper(name) AS nm FROM users) SELECT x.nm FROM c AS x JOIN c AS y ON x.nm < y.nm;");
-        REQUIRE(result.code == prologue + "constexpr auto c__nm = colalias_a{};\n"
-                                          "auto rows = storage.with(cte<cte_0>(\"nm\").as(select(upper(&Users::name) "
-                                          ">>= c__nm)), select(column<cte_0>(c__nm), join<cte_0>(on(column<cte_0>("
-                                          "c__nm) < column<cte_0>(c__nm)))));");
-        REQUIRE(result.warnings == std::vector<CodegenWarning>{{twoNames}, withWarning});
-    }
+    // An unaliased source stays the plain CTE beside the aliased ones.
     {
         const auto result = generateFull("WITH c AS (SELECT id FROM users) SELECT count(*) FROM c, c AS y, c AS z;");
         REQUIRE(result.code == prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
-                                          "select(count<cte_0>()));");
-        REQUIRE(result.warnings ==
-                std::vector<CodegenWarning>{{"the FROM reads CTE `c` as `c`, `y` and `z`; generated code writes no "
-                                             "alias for a CTE source, so sqlite_orm reads them as one and the query "
-                                             "answers other rows than SQLite's"},
-                                            withWarning});
+                                          "select(count<cte_0>(), from<cte_0, alias_a<cte_0>, alias_b<cte_0>>()));");
+        REQUIRE(result.warnings == std::vector<CodegenWarning>{withWarning});
     }
     {
         const auto result = generateFull("WITH c AS (SELECT id FROM users) SELECT id FROM users WHERE id IN (SELECT "
                                          "x.id FROM c x, c y WHERE x.id < y.id);");
         REQUIRE(result.code == prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
                                           "select(&Users::id, from<Users>(), where(in(&Users::id, "
-                                          "select(column<cte_0>(&Users::id), where(column<cte_0>(&Users::id) < "
-                                          "column<cte_0>(&Users::id)))))));");
-        REQUIRE(result.warnings == std::vector<CodegenWarning>{{twoNames}, withWarning});
+                                          "select(alias_column<alias_a<cte_0>>(&Users::id), where(alias_column<alias_a<"
+                                          "cte_0>>(&Users::id) < alias_column<alias_b<cte_0>>(&Users::id)))))));");
+        REQUIRE(result.warnings == std::vector<CodegenWarning>{withWarning});
     }
-    // A correlated subquery reading the CTE of the enclosing query is such a FROM too: the column
-    // of the enclosing query is written as one of the subquery's CTE, which SQL shadows.
+    // A bare `*` reads its leading source as the plain CTE, `asterisk<cte_0>()`, and so are its
+    // columns. A join of an aliased source writes the FROM out (`joinsAliasedCteSource`).
+    {
+        const auto result = generateFull("WITH c AS (SELECT id FROM users) SELECT * FROM c x JOIN c y ON x.id < y.id;");
+        REQUIRE(result.code ==
+                prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
+                           "select(asterisk<cte_0>(), from<cte_0>(), join<alias_b<cte_0>>(on(column<cte_0>(&Users::id) "
+                           "< alias_column<alias_b<cte_0>>(&Users::id)))));");
+        REQUIRE(result.warnings == std::vector<CodegenWarning>{withWarning});
+    }
+    // A subquery reading the CTE once reads the plain CTE, which an aliased source of the enclosing
+    // query is not: the correlated column needs no warning.
+    {
+        const auto result = generateFull("WITH c AS (SELECT id FROM users) SELECT x.id FROM c x JOIN c y ON x.id < "
+                                         "y.id WHERE EXISTS (SELECT 1 FROM c AS z WHERE z.id > y.id);");
+        REQUIRE(result.code ==
+                prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
+                           "select(alias_column<alias_a<cte_0>>(&Users::id), from<alias_a<cte_0>>(), "
+                           "join<alias_b<cte_0>>(on(alias_column<alias_a<cte_0>>(&Users::id) < alias_column<alias_b<"
+                           "cte_0>>(&Users::id))), where(exists(select(1, from<cte_0>(), where(column<cte_0>(&Users::"
+                           "id) > alias_column<alias_b<cte_0>>(&Users::id)))))));");
+        REQUIRE(result.warnings == std::vector<CodegenWarning>{withWarning});
+    }
+    // Sources left unaliased have no alias to be read through.
+    {
+        const auto result = generateFull("WITH c AS (SELECT id FROM users) SELECT count(*) FROM c, c;");
+        REQUIRE(result.code == prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
+                                          "select(count<cte_0>()));");
+        REQUIRE(result.warnings ==
+                std::vector<CodegenWarning>{{"the FROM reads CTE `c` more than once with no alias; sqlite_orm reads "
+                                             "those sources as one and the query answers other rows than SQLite's"},
+                                            withWarning});
+    }
+    // The C++20 alias styles declare an alias of the CTE.
+    {
+        CodeGenPolicy policy;
+        policy.chosenAlternativeValueByCategory["table_alias_style"] = "cpp20";
+        const auto result = generateWithPolicy(
+            "WITH c AS (SELECT id FROM users) SELECT x.id FROM c AS x, c AS y WHERE x.id = y.id + 1;",
+            policy);
+        REQUIRE(result.code == prologue + "constexpr orm_table_alias auto x = \"x\"_alias.for_<cte_0>();\n"
+                                          "constexpr orm_table_alias auto y = \"y\"_alias.for_<cte_0>();\n"
+                                          "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
+                                          "select(x->*&Users::id, where(x->*&Users::id == y->*&Users::id + 1)));");
+    }
+    {
+        CodeGenPolicy policy;
+        policy.chosenAlternativeValueByCategory["with_cte_style"] = "cpp20_monikers";
+        const auto result = generateWithPolicy(
+            "WITH c AS (SELECT id FROM users) SELECT x.id FROM c AS x, c AS y WHERE x.id = y.id + 1;",
+            policy);
+        REQUIRE(result.code == "using namespace sqlite_orm::literals;\n"
+                               "constexpr orm_cte_moniker auto c_cte = \"c\"_cte;\n"
+                               "constexpr orm_table_alias auto x = \"x\"_alias.for_<c_cte>();\n"
+                               "constexpr orm_table_alias auto y = \"y\"_alias.for_<c_cte>();\n"
+                               "auto rows = storage.with(c_cte().as(select(&Users::id)), "
+                               "select(x->*&Users::id, where(x->*&Users::id == y->*&Users::id + 1)));");
+    }
+    // A correlated subquery reading the plain CTE of the enclosing query is such a FROM too: the
+    // column of the enclosing query is written as one of the subquery's CTE, which SQL shadows.
     const auto enclosingCte = [](const std::string& column) {
         return column + " is a column of CTE `c` of an enclosing query, and the subquery's FROM reads that CTE as "
                         "well; generated code writes no alias for a CTE source, so sqlite_orm reads them as one and "

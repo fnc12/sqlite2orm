@@ -13,6 +13,7 @@ namespace sqlite2orm {
 
     class CodeGenerator;
     class CodeGeneratorContext;
+    struct TableAliasInfo;
 
     class ExpressionCodeGenerator {
       public:
@@ -58,11 +59,13 @@ namespace sqlite2orm {
         /**
          *  A column naming no table that belongs to the CTE of `cteTypedef` — the single source of
          *  the FROM, or the one source of several declaring it. `cteTableKey` is the CTE's
-         *  normalized name.
+         *  normalized name, and `alias` the alias of the source where the FROM reads the CTE under
+         *  several names, null otherwise.
          */
         CodeGenResult generateCteColumnRef(std::string_view columnName,
                                            const std::string& cteTypedef,
-                                           const std::optional<std::string>& cteTableKey);
+                                           const std::optional<std::string>& cteTableKey,
+                                           const TableAliasInfo* alias = nullptr);
         CodeGenResult generateQualifiedColumnRef(const QualifiedColumnRefNode* qualifiedRef);
         CodeGenResult generateQualifiedAsterisk(const QualifiedAsteriskNode* qualifiedAsterisk);
         CodeGenResult generateBinaryOperator(const BinaryOperatorNode* binaryOp);

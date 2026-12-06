@@ -40,6 +40,9 @@ namespace sqlite2orm {
     JoinKind generatedJoinKind(const FromClauseItem& item);
     JoinKind emittedJoinKind(const CodeGeneratorContext& context, const FromClauseItem& item);
     bool fromClauseHasUnaliasedSource(const std::vector<FromClauseItem>& fromClause, std::string_view tableName);
+    bool cteSourceTakesAlias(const CodeGeneratorContext& context,
+                             const std::vector<FromClauseItem>& fromClause,
+                             const FromTableClause& source);
     bool generatedJoinLosesCrossJoinBarrier(const FromClauseItem& item);
     bool aliasedCrossJoinLosesBarrier(const CodeGeneratorContext& context, const FromClauseItem& item);
     CodegenWarning constrainedCrossJoinWarning(const FromClauseItem& item, std::string_view generatedType);

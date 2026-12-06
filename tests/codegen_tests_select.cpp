@@ -1,5 +1,7 @@
 #include "codegen_tests_common.hpp"
 
+#include <sqlite2orm/process.h>
+
 #include <algorithm>
 
 namespace {
@@ -3546,13 +3548,13 @@ TEST_CASE("codegen: a column a subquery's alias does not declare qualifies the e
                 schema + "SELECT id FROM users AS u WHERE EXISTS (SELECT 1 FROM orders AS U WHERE U.id = u.rowid)")
                 .code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::id), from<alias_a<Users>>(), "
                          "where(exists(select(1, where(alias_column<alias_b<Orders>>(&Orders::id) == "
-                         "alias_column<alias_b<Orders>>(&Orders::rowid))))));");
+                         "alias_column<alias_b<Orders>>(&Orders::id))))));");
     // A WITHOUT ROWID table has no row id for the qualifier to reach.
     REQUIRE(generateLastOfBatch(schema +
                                 "SELECT id FROM users AS u WHERE EXISTS (SELECT 1 FROM w AS U WHERE U.k = u.rowid)")
                 .code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::id), from<alias_a<Users>>(), "
                          "where(exists(select(1, from<alias_b<W>>(), where(alias_column<alias_b<W>>(&W::k) == "
-                         "alias_column<alias_a<Users>>(&Users::rowid))))));");
+                         "alias_column<alias_a<Users>>(&Users::id))))));");
     REQUIRE(generateLastOfBatch(schema + "SELECT id FROM users AS u WHERE EXISTS (SELECT 1 FROM orders AS U WHERE "
                                          "EXISTS (SELECT 1 FROM orders AS o WHERE o.title = u.nick AND o.id = U.id))")
                 .code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::id), from<alias_a<Users>>(), "
@@ -3610,7 +3612,7 @@ TEST_CASE("codegen: a row id qualified by two sources of the FROM is ambiguous w
                                "CREATE TABLE w(k TEXT PRIMARY KEY) WITHOUT ROWID; "
                                "CREATE VIEW v AS SELECT id AS a FROM users;\n";
     const auto ambiguous = generateLastOfBatch(schema + "SELECT u.rowid FROM users AS u, orders AS U");
-    REQUIRE(ambiguous.code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::rowid), "
+    REQUIRE(ambiguous.code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::id), "
                               "from<alias_a<Users>, alias_b<Orders>>());");
     REQUIRE(ambiguous.warnings == std::vector<CodegenWarning>{CodegenWarning{
                                       "SQLite reports ambiguous column name: u.rowid — more than one source of the "
@@ -3618,11 +3620,11 @@ TEST_CASE("codegen: a row id qualified by two sources of the FROM is ambiguous w
                                       SourceLocation{2, 8},
                                       7}});
     const auto withoutRowid = generateLastOfBatch(schema + "SELECT u.rowid FROM w AS u, users AS U");
-    REQUIRE(withoutRowid.code == "auto rows = storage.select(alias_column<alias_b<Users>>(&Users::rowid), "
+    REQUIRE(withoutRowid.code == "auto rows = storage.select(alias_column<alias_b<Users>>(&Users::id), "
                                  "from<alias_a<W>, alias_b<Users>>());");
     REQUIRE(withoutRowid.warnings.empty());
     const auto view = generateLastOfBatch(schema + "SELECT u.rowid FROM users AS u, v AS U");
-    REQUIRE(view.code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::rowid), "
+    REQUIRE(view.code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::id), "
                          "from<alias_a<Users>, alias_b<V>>());");
     REQUIRE(view.warnings.empty());
 }
@@ -4456,7 +4458,7 @@ TEST_CASE("codegen: SELECT - a double-quoted name SQLite resolves stays a column
                                 "SELECT (SELECT \"v\" FROM u) FROM t;")
                 .code == "auto rows = storage.select(select(&T::v, from<U>()), from<T>());");
     REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); SELECT \"rowid\" FROM t;").code ==
-            "auto rows = storage.select(&T::rowid);");
+            "auto rows = storage.select(rowid<T>());");
     REQUIRE(generateLastOfBatch("CREATE TABLE t (v TEXT); SELECT v AS \"q\" FROM t ORDER BY \"q\";").code ==
             "struct QAlias : sqlite_orm::alias_tag {\n"
             "    static const std::string& get() {\n"
@@ -4502,7 +4504,7 @@ TEST_CASE("codegen: SELECT - a double-quoted name no CTE source declares is a st
                                   "select(column<cte_0>(c__x)));");
     REQUIRE(generateLastOfBatch(std::string(schema) + "WITH c AS (SELECT v FROM t) SELECT \"rowid\" FROM c, t;").code ==
             std::string(prefix) +
-                "auto rows = storage.with(cte<cte_0>().as(select(&T::v)), select(&T::rowid, from<cte_0, T>()));");
+                "auto rows = storage.with(cte<cte_0>().as(select(&T::v)), select(rowid<T>(), from<cte_0, T>()));");
 }
 
 // SQLite renames a repeated column name of a CTE — the second `v` is `v:1`, the second of `x, X`
@@ -4546,4 +4548,74 @@ TEST_CASE("codegen: column_alias_style cpp20_literal keeps single quotes that ar
     REQUIRE(generateWithPolicy("SELECT 1 AS \"'b'\"", policy).code ==
             "constexpr orm_column_alias auto b = \"'b'\"_col;\n"
             "auto rows = storage.select(as<b>(1));");
+}
+
+// sqlite_orm names the row id of a table as it was spelled — `rowid<T>()`, `oid<T>()`,
+// `_rowid_<T>()` — and the struct declares no member of it. `SELECT rowid FROM users` came out
+// `&Users::rowid`, which does not compile (card 631). Such a form is no operator argument and has no
+// `operator!`, so an operator over it wraps it in `c(…)`, a predicate in a CAST to INTEGER, and a NOT
+// hides the table from the FROM sqlite_orm infers. A table declaring a column of that name, or one the batch says nothing of,
+// keeps the column.
+TEST_CASE("codegen: a row id no column declares is rowid<T>(), oid<T>() or _rowid_<T>()") {
+    const std::string schema = "CREATE TABLE users(a TEXT, nick TEXT); CREATE TABLE k(id INTEGER PRIMARY KEY, a TEXT); "
+                               "CREATE TABLE w(x TEXT PRIMARY KEY) WITHOUT ROWID;\n";
+    REQUIRE(generateLastOfBatch(schema + "SELECT rowid FROM users").code ==
+            "auto rows = storage.select(rowid<Users>());");
+    REQUIRE(generateLastOfBatch(schema + "SELECT oid, _rowid_, \"ROWID\" FROM users").code ==
+            "auto rows = storage.select(columns(oid<Users>(), _rowid_<Users>(), rowid<Users>()));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT rowid, a FROM k").code ==
+            "auto rows = storage.select(columns(rowid<K>(), &K::a));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT a FROM users WHERE rowid > 1 ORDER BY rowid DESC").code ==
+            "auto rows = storage.select(&Users::a, where(c(rowid<Users>()) > 1), order_by(rowid<Users>()).desc());");
+    REQUIRE(generateLastOfBatch(schema + "SELECT a FROM users WHERE rowid AND nick").code ==
+            "auto rows = storage.select(&Users::a, where(c(rowid<Users>()) and &Users::nick));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT 1 FROM users WHERE NOT rowid").code ==
+            "auto rows = storage.select(1, from<Users>(), where(not c(rowid<Users>())));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT rowid FROM w, users").code ==
+            "auto rows = storage.select(rowid<Users>(), from<W>(), cross_join<Users>());");
+    REQUIRE(generateLastOfBatch(schema + "SELECT users.rowid FROM users JOIN k ON k.id = users.rowid").code ==
+            "auto rows = storage.select(rowid<Users>(), join<K>(on(c(&K::id) == rowid<Users>())));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT a FROM users WHERE EXISTS (SELECT 1 FROM w WHERE w.x = users.rowid)")
+                .code == "auto rows = storage.select(&Users::a, from<Users>(), where(exists(select(1, from<W>(), "
+                         "where(c(&W::x) == rowid<Users>())))));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT a FROM users WHERE rowid IN (1, 2) OR rowid OR nick").code ==
+            "auto rows = storage.select(&Users::a, where(in(cast<int64_t>(rowid<Users>()), {1, 2}) or rowid<Users>() "
+            "or &Users::nick));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT rowid FROM users UNION SELECT oid FROM k").code ==
+            "auto rows = storage.select(union_(select(rowid<Users>()), select(oid<K>())));");
+    REQUIRE(generateLastOfBatch("CREATE TABLE r(rowid TEXT); SELECT rowid FROM r").code ==
+            "auto rows = storage.select(&R::rowid);");
+    REQUIRE(generate("SELECT rowid FROM nowhere") == "auto rows = storage.select(&Nowhere::rowid);");
+
+    CodeGenPolicy policy;
+    policy.chosenAlternativeValueByCategory["column_ref_style"] = "column_pointer";
+    const auto columnPointers = processMultiSql(schema + "SELECT a FROM users WHERE rowid > 1", &policy);
+    REQUIRE(columnPointers.back().codegen.code ==
+            "auto rows = storage.select(column<Users>(&Users::a), where(c(rowid<Users>()) > 1));");
+}
+
+// sqlite_orm has no row id of a table alias: `alias_column<A>()` takes a member of the struct alone,
+// and `rowid<A>()` writes no alias for SQLite to resolve. Over a rowid alias (`id INTEGER PRIMARY
+// KEY`) its member holds the same value; with none, the plain table's row id is written and warned
+// of. `u.rowid` under `AS u` came out `alias_column<alias_a<Users>>(&Users::rowid)` (card 631).
+TEST_CASE("codegen: a row id of an aliased source") {
+    const std::string schema =
+        "CREATE TABLE users(a TEXT, nick TEXT); CREATE TABLE k(id INTEGER PRIMARY KEY, a TEXT);\n";
+    const auto qualified = generateLastOfBatch(schema + "SELECT u.oid FROM k AS u");
+    REQUIRE(qualified.code == "auto rows = storage.select(alias_column<alias_a<K>>(&K::id));");
+    REQUIRE(qualified.warnings.empty());
+    const auto bare = generateLastOfBatch(schema + "SELECT a FROM k AS u WHERE _rowid_ > 1");
+    REQUIRE(bare.code == "auto rows = storage.select(alias_column<alias_a<K>>(&K::a), "
+                         "where(c(alias_column<alias_a<K>>(&K::id)) > 1));");
+    REQUIRE(bare.warnings.empty());
+    const auto noAlias = generateLastOfBatch(schema + "SELECT u.rowid FROM users AS u");
+    REQUIRE(noAlias.code == "auto rows = storage.select(rowid<Users>());");
+    REQUIRE(noAlias.warnings == std::vector<CodegenWarning>{
+                                    CodegenWarning{"sqlite_orm has no row id of a table alias: u.rowid is written as "
+                                                   "rowid<Users>() of plain table users, which sqlite_orm reads as "
+                                                   "a source of its own beside the alias",
+                                                   SourceLocation{2, 8},
+                                                   7}});
+    REQUIRE(generateLastOfBatch(schema + "SELECT a FROM users AS u WHERE NOT u.rowid").code ==
+            "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::a), where(not c(rowid<Users>())));");
 }

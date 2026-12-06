@@ -1563,3 +1563,21 @@ TEST_CASE("codegen: a column a subquery's CTE does not declare qualifies the ali
                 {"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using namespace "
                  "sqlite_orm::literals` scope for `_ctealias`"}});
 }
+
+// The row id of the table an UPDATE or a DELETE changes — bare, qualified with its name or with its
+// alias, or read by a subquery — is `rowid<T>()`, `oid<T>()` or `_rowid_<T>()`: the struct has no
+// member of it. It came out `&Users::rowid` (card 631).
+TEST_CASE("codegen: a row id in an UPDATE or a DELETE is rowid<T>()") {
+    const std::string schema = "CREATE TABLE users(a TEXT, nick TEXT); CREATE TABLE k(id INTEGER PRIMARY KEY, a TEXT); "
+                               "CREATE TABLE w(x TEXT PRIMARY KEY) WITHOUT ROWID; ";
+    REQUIRE(generateLastOfBatch(schema + "DELETE FROM users WHERE rowid = 2;").code ==
+            "storage.remove_all<Users>(where(c(rowid<Users>()) == 2));");
+    REQUIRE(generateLastOfBatch(schema + "DELETE FROM users AS u WHERE u.rowid = 2;").code ==
+            "storage.remove_all<Users>(where(c(rowid<Users>()) == 2));");
+    REQUIRE(generateLastOfBatch(schema + "UPDATE users SET nick = 'x' WHERE oid IN (SELECT rowid FROM k);").code ==
+            "storage.update_all(set(c(&Users::nick) = \"x\"), where(in(cast<int64_t>(oid<Users>()), "
+            "select(rowid<K>()))));");
+    REQUIRE(generateLastOfBatch(schema + "DELETE FROM users WHERE EXISTS (SELECT 1 FROM w WHERE w.x = users.rowid);")
+                .code == "storage.remove_all<Users>(where(exists(select(1, from<W>(), where(c(&W::x) == "
+                         "rowid<Users>())))));");
+}

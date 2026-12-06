@@ -255,10 +255,21 @@ namespace sqlite2orm {
             }
         }
 
+        // The IS family has the call spelling alone, and `is()`, `is_not()` and the DISTINCT FROM
+        // pair take neither `rowid<T>()` nor its `c(…)`, which no operator unwraps there. A row id
+        // goes in cast to INTEGER, the type it already has.
+        const bool isFamily = binaryOperatorString(binaryOp->binaryOperator).empty();
+        auto rowIdCallArgument = [&](const AstNode& operandNode, SpannedCode code) -> SpannedCode {
+            if (isFamily && this->context.rowIdFunctionNodes.contains(&operandNode)) {
+                return "cast<" + sqliteTypeToCpp("INTEGER") + ">(" + code + ")";
+            }
+            return code;
+        };
         auto funcName = binaryFunctionalName(binaryOp->binaryOperator);
-        SpannedCode functionalCode = std::string(funcName) + std::string(functionCallResultTypeArgument(funcName)) +
-                                     "(" + (quoteLeftCallArgument ? wrap(leftCode) : leftCode) + ", " +
-                                     (quoteRightCallArgument ? wrap(rightArgument) : rightArgument) + ")";
+        SpannedCode functionalCode =
+            std::string(funcName) + std::string(functionCallResultTypeArgument(funcName)) + "(" +
+            rowIdCallArgument(leftNode, quoteLeftCallArgument ? wrap(leftCode) : leftCode) + ", " +
+            rowIdCallArgument(rightNode, quoteRightCallArgument ? wrap(rightArgument) : rightArgument) + ")";
 
         auto op = binaryOperatorString(binaryOp->binaryOperator);
         SpannedCode wrapLeftCode = wrappedLeft + op + rightOperand;
@@ -525,7 +536,14 @@ namespace sqlite2orm {
                 operandNoWrap = true;
             }
         }
-        if (this->context.rowIdFunctionNodes.contains(&operandNode)) {
+        // `rowid<T>()` is no operator argument, and the `c(…)` of `not c(rowid<T>())` hides the
+        // table from the FROM sqlite_orm infers. A CAST to INTEGER is an operator argument the
+        // walker reads through, and the row id is an integer it leaves as it is.
+        const bool castsRowIdOperand = unaryOp->unaryOperator == UnaryOperator::logicalNot &&
+                                       this->context.rowIdFunctionNodes.contains(&operandNode);
+        if (castsRowIdOperand) {
+            operandCode = "cast<" + sqliteTypeToCpp("INTEGER") + ">(" + operandCode + ")";
+        } else if (this->context.rowIdFunctionNodes.contains(&operandNode)) {
             operandNoWrap = false;
         }
         // sqlite_orm classifies `negated_condition_t` — what a NOT and the `!predicate` spelling
@@ -589,7 +607,7 @@ namespace sqlite2orm {
         }
 
         SpannedCode operandStr;
-        if (castsNegatedOperand || castsConcatenatedOperand || castsExistsOperand) {
+        if (castsNegatedOperand || castsConcatenatedOperand || castsExistsOperand || castsRowIdOperand) {
             // A CAST delimits itself, both in C++ and in the SQL sqlite_orm serializes.
             operandStr = operandCode;
         } else if (operandIsAddedToZeroUnderNot) {

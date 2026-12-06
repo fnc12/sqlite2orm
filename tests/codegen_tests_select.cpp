@@ -4648,8 +4648,10 @@ TEST_CASE("codegen: a row id of an aliased source") {
     const auto listed = generateLastOfBatch(schema + "SELECT u.rowid FROM users u, k v");
     REQUIRE(listed.code == "auto rows = storage.select(rowid<Users>(), from<alias_a<Users>, alias_b<K>, Users>());");
     REQUIRE(listed.warnings == beside("u.rowid", SourceLocation{2, 8}, 7));
-    // A subquery writes a FROM of its own and the enclosing query pins one naming the alias alone:
-    // no FROM reads the plain table, and SQLite refuses the statement.
+    // SQLite resolves the plain table's row id to the nearest query, from the one it is written in
+    // outward, whose FROM reads that table. A subquery writes a FROM of its own and the enclosing
+    // query pins one naming the alias alone: no FROM reads the plain table, and SQLite refuses the
+    // statement.
     const auto correlated =
         generateLastOfBatch(schema + "SELECT a FROM users u WHERE EXISTS (SELECT 1 FROM k WHERE k.id = u.rowid)");
     REQUIRE(correlated.code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::a), "
@@ -4662,4 +4664,51 @@ TEST_CASE("codegen: a row id of an aliased source") {
                                "statement",
                                SourceLocation{2, 66},
                                7}});
+    // A subquery reading the plain table itself reads the row id there: the search for duplicates
+    // compares a row id of its own row with itself and finds none.
+    const auto captured = generateLastOfBatch(
+        schema + "SELECT a FROM users u WHERE EXISTS (SELECT 1 FROM users WHERE users.a = u.a AND users.rowid < "
+                 "u.rowid)");
+    REQUIRE(captured.code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::a), "
+                             "from<alias_a<Users>>(), where(exists(select(1, from<Users>(), where(c(&Users::a) == "
+                             "alias_column<alias_a<Users>>(&Users::a) and c(rowid<Users>()) < rowid<Users>())))));");
+    REQUIRE(captured.warnings ==
+            std::vector<CodegenWarning>{
+                CodegenWarning{"sqlite_orm has no row id of a table alias: u.rowid is written as rowid<Users>() of "
+                               "plain table users, which the FROM of the subquery it is written in reads, so it is "
+                               "the row id of that subquery's users, not of the alias",
+                               SourceLocation{2, 95},
+                               7}});
+    // The enclosing query reads the plain table for a row id of its own, whichever of the two is
+    // written first.
+    const auto outerReadFirst = generateLastOfBatch(
+        schema + "SELECT a, rowid FROM users u WHERE EXISTS (SELECT 1 FROM k WHERE k.id = u.rowid)");
+    REQUIRE(outerReadFirst.code == "auto rows = storage.select(columns(alias_column<alias_a<Users>>(&Users::a), "
+                                   "rowid<Users>()), where(exists(select(1, from<K>(), where(c(&K::id) == "
+                                   "rowid<Users>())))));");
+    REQUIRE(outerReadFirst.warnings ==
+            std::vector<CodegenWarning>{beside("rowid", SourceLocation{2, 11}, 5).front(),
+                                        beside("u.rowid", SourceLocation{2, 73}, 7).front()});
+    const auto outerReadLast = generateLastOfBatch(
+        schema + "SELECT a FROM users u WHERE EXISTS (SELECT 1 FROM k WHERE k.id = u.rowid) ORDER BY rowid");
+    REQUIRE(outerReadLast.code == "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::a), "
+                                  "where(exists(select(1, from<K>(), where(c(&K::id) == rowid<Users>())))), "
+                                  "order_by(rowid<Users>()));");
+    REQUIRE(outerReadLast.warnings == std::vector<CodegenWarning>{beside("u.rowid", SourceLocation{2, 66}, 7).front(),
+                                                                  beside("rowid", SourceLocation{2, 84}, 5).front()});
+    // The plain table a subquery's FROM gets for the row id of its alias is the nearer one to a
+    // reference of the subquery to that table of an enclosing query, too: the DELETE compares a row
+    // id of the subquery's row with itself and removes nothing.
+    const auto pinned = generateLastOfBatch(
+        schema +
+        "DELETE FROM users WHERE EXISTS (SELECT 1 FROM users x WHERE x.a = users.a AND x.rowid < users.rowid)");
+    REQUIRE(pinned.code == "storage.remove_all<Users>(where(exists(select(1, where(alias_column<alias_a<Users>>("
+                           "&Users::a) == &Users::a and c(rowid<Users>()) < rowid<Users>())))));");
+    REQUIRE(pinned.warnings == std::vector<CodegenWarning>{CodegenWarning{
+                                   "sqlite_orm has no row id of a table alias: x.rowid is written as rowid<Users>() of "
+                                   "plain table users, which sqlite_orm reads as a source of its own beside the alias, "
+                                   "and a reference of the subquery to the row of an enclosing query reads this source "
+                                   "in its place",
+                                   SourceLocation{2, 79},
+                                   7}});
 }

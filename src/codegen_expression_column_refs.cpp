@@ -170,26 +170,24 @@ namespace sqlite2orm {
         // alias for SQLite to resolve. The plain table's row id is the one form that compiles, and
         // sqlite_orm reads that table as one more source of the FROM, a FROM written out included
         // (`ownRowIdPlainTableTypes`). Not from a subquery, though: the subquery writes its own
-        // FROM, the enclosing query pins one naming the alias alone, and the plain table is a
-        // source of neither — SQLite refuses the statement.
-        const bool correlatedReference = this->context.generatingCorrelatedColumn;
-        this->context.recordEmittedTableType(structName);
-        if (!correlatedReference) {
+        // FROM and pins nothing of the enclosing query's. Which FROM the row id ends up reading is
+        // known once the statement is generated, and so is the warning (`RowIdReadLog`).
+        if (!this->context.generatingCorrelatedColumn) {
             this->context.ownRowIdPlainTableTypes.insert(structName);
         }
+        this->context.recordEmittedTableType(structName);
         this->context.rowIdFunctionNodes.insert(&reference);
-        const std::string written =
-            reference.sourceSpan.text.empty() ? std::string(columnName) : reference.sourceSpan.text;
-        const std::string plainTable = stripIdentifierQuotes(tableName);
-        const std::string consequence = correlatedReference
-                                            ? ", which no FROM of the statement reads, and SQLite refuses the statement"
-                                            : ", which sqlite_orm reads as a source of its own beside the alias";
-        return CodeGenResult{
-            function + "<" + structName + ">()",
-            {},
-            {sourceSpanWarning("sqlite_orm has no row id of a table alias: " + written + " is written as " + function +
-                                   "<" + structName + ">() of plain table " + plainTable + consequence,
-                               reference)}};
+        std::string code = function + "<" + structName + ">()";
+        this->context.rowIdReads.recordAliasRowId(RowIdReadLog::AliasRowId{
+            &reference,
+            reference.sourceSpan,
+            reference.sourceSpan.text.empty() ? std::string(columnName) : reference.sourceSpan.text,
+            code,
+            structName,
+            stripIdentifierQuotes(tableName),
+            this->context.queryLevels,
+            this->context.queryLevel});
+        return CodeGenResult{std::move(code), {}};
     }
 
     CodeGenResult ExpressionCodeGenerator::generateCteColumnRef(std::string_view columnName,

@@ -30,6 +30,10 @@ namespace sqlite2orm {
         const size_t commentMark = this->context.commentMark();
         const size_t placeholderMark = this->context.placeholderMark();
         CreateViewParts parts = this->viewParts(node);
+        std::vector<CodegenWarning> rowIdWarnings = this->context.rowIdReads.takeWarnings();
+        parts.warnings.insert(parts.warnings.end(),
+                              std::make_move_iterator(rowIdWarnings.begin()),
+                              std::make_move_iterator(rowIdWarnings.end()));
         if (!parts.makeViewExpression.empty() && this->context.placeheldInExpressionSince(placeholderMark)) {
             // The body holds a construct with no sqlite_orm form, and the placeholder standing for
             // it is a comment: `make_view<V>(select(/* (SELECT ...) */))` is not C++. The view is

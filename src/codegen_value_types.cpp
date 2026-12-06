@@ -679,6 +679,9 @@ namespace sqlite2orm {
         std::optional<ArgumentCppType> generatedArgumentCppType(const AstNode& argument,
                                                                 const ReferencedColumnResolver& resolveColumn);
 
+        std::optional<ArgumentCppType> reducedCallCppType(const FunctionCallNode& functionCall,
+                                                          const ReferencedColumnResolver& resolveColumn);
+
         /**
          *  The type of a call that spells its result type — `json_extract<std::string>`, a
          *  `coalesce<std::string>` over arguments with no common type, a `nullif<int64_t>` typed by
@@ -807,6 +810,9 @@ namespace sqlite2orm {
             }
             if (const FunctionCallNode* functionCall = generatedResultCall(argument)) {
                 if (std::optional<ArgumentCppType> type = spelledCallCppType(*functionCall, resolveColumn)) {
+                    return type;
+                }
+                if (std::optional<ArgumentCppType> type = reducedCallCppType(*functionCall, resolveColumn)) {
                     return type;
                 }
             }
@@ -953,6 +959,77 @@ namespace sqlite2orm {
                 return {1, 2};
             }
             return {};
+        }
+
+        /**
+         *  The type `std::common_type` reduces two argument types to, for a pair that has one and
+         *  does not narrow to an `std::optional<bool>` — see `argumentTypesHaveACommonType` and
+         *  `commonTypeNarrowsToBool`: the other one next to a NULL, the `std::optional` one where
+         *  one of them is read back through one — the plain value converts into it, and an
+         *  `std::optional<bool>` into the wider `std::optional` —, and the wider number otherwise.
+         */
+        ArgumentCppType commonArgumentCppType(const ArgumentCppType& first, const ArgumentCppType& second) {
+            if (first.kind == ArgumentTypeKind::null) {
+                return second;
+            }
+            if (second.kind == ArgumentTypeKind::null) {
+                return first;
+            }
+            if (!first.optionalFieldType.empty() &&
+                (second.optionalFieldType.empty() || second.optionalFieldType == "bool")) {
+                return first;
+            }
+            if (!second.optionalFieldType.empty()) {
+                return second;
+            }
+            ArgumentCppType type = first;
+            if (type.kind == ArgumentTypeKind::arithmetic) {
+                type.arithmeticType = std::string(arithmeticCommonType(first.arithmeticType, second.arithmeticType));
+            }
+            return type;
+        }
+
+        /**
+         *  The type of a COALESCE, IFNULL, NULLIF or IIF that sqlite_orm types itself — the common
+         *  type of the arguments it reduces — where every one of those is typed here, and empty
+         *  for every other call. One that has to spell its result type is `spelledCallCppType`'s,
+         *  so the arguments reaching here have a common type. Checked against the pinned headers:
+         *  `coalesce(nullif(&T::a, 1), "y")` and `coalesce(nullif(c(&T::a) > 1, 1), "y")` do not
+         *  compile, `coalesce<std::string>(…)` over them does.
+         */
+        std::optional<ArgumentCppType> reducedCallCppType(const FunctionCallNode& functionCall,
+                                                          const ReferencedColumnResolver& resolveColumn) {
+            if (functionCall.star || functionCall.over || functionCall.filterWhere) {
+                return std::nullopt;
+            }
+            const std::string lowerName = toLowerAscii(functionCall.name);
+            std::optional<ArgumentCppType> common;
+            for (size_t index: commonArgumentTypeIndexes(lowerName, functionCall.arguments.size())) {
+                const AstNodePointer& argument = functionCall.arguments.at(index);
+                if (!argument) {
+                    return std::nullopt;
+                }
+                std::optional<ArgumentCppType> type = generatedArgumentCppType(*argument, resolveColumn);
+                if (!type || type->heldByPointer) {
+                    return std::nullopt;
+                }
+                common = common ? commonArgumentCppType(*common, *type) : std::move(*type);
+            }
+            if (!common) {
+                return std::nullopt;
+            }
+            std::string commonType;
+            if (!common->optionalFieldType.empty()) {
+                commonType = "std::optional<" + common->optionalFieldType + ">";
+            } else if (common->kind == ArgumentTypeKind::arithmetic) {
+                commonType = common->arithmeticType;
+            } else if (common->kind == ArgumentTypeKind::null) {
+                commonType = "std::nullptr_t";
+            }
+            common->description = commonType.empty()
+                                      ? "a `" + lowerName + "` call typed like " + common->description
+                                      : "a `" + lowerName + "` call typed `" + commonType + "`";
+            return common;
         }
 
         /**

@@ -69,8 +69,8 @@ namespace sqlite2orm {
         /**
          *  The normalized names of the columns a `*` of a CTE's driving SELECT stands for, or a `t.*`
          *  when `qualifier` is set: every column of each source the star reads, in order. Such a
-         *  source is a table or a view of the batch, or an earlier CTE the batch names every column
-         *  of. Nothing when the star reads a source whose columns the batch does not say — a
+         *  source is a table the batch declares, or an earlier CTE the batch names every column of.
+         *  Nothing when the star reads a source whose columns the batch does not say — a view, a
          *  subquery, a table-valued function, a table it does not declare.
          */
         std::optional<std::vector<std::string>> starColumnNames(const CodeGeneratorContext& context,

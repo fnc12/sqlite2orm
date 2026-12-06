@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <unordered_set>
 
 namespace sqlite2orm {
 
@@ -281,7 +282,10 @@ namespace sqlite2orm {
         return std::nullopt;
     }
 
-    /** Whether a bare `*` of `selectNode` reads its leading source through the alias, as `starLeadingSourceAlias` tells. */
+    /**
+     *  Whether a bare `*` of `selectNode` reads its leading source through the alias, as
+     *  `starLeadingSourceAlias` tells.
+     */
     bool starReadsLeadingSourceAlias(const SelectNode& selectNode) {
         const auto& fromClause = selectNode.fromClause;
         if (fromClause.empty()) {
@@ -300,7 +304,10 @@ namespace sqlite2orm {
      *  a star — `x.*` of an aliased table, or a bare `*` whose leading source is read through its
      *  alias — stands for the columns it reads, each written `x.col`, the form an explicit list
      *  of them already has: `alias_column<alias_a<T>>(&T::col)`. A bare `*` stands for every
-     *  source of the FROM, each by its alias or else by its name. The star stays where the batch
+     *  source of the FROM, each by its alias or else by its name, the way SQLite expands it: a
+     *  source joined `USING (…)` leaves out the columns it names, and a NATURAL one the columns
+     *  it shares with the sources before it, so `FROM users AS x JOIN users USING (id)` reads
+     *  `x.id, x.name, x.nick, users.name, users.nick` (measured on 3.51.0). The star stays where the batch
      *  does not declare the columns of a source it reads, or reads one that is no table — a CTE,
      *  a subquery, a table-valued function — and `warnings` says why its code does not compile.
      */
@@ -345,6 +352,8 @@ namespace sqlite2orm {
                 return selectNode.columns;
             }
             std::vector<SelectColumn> columns;
+            // The columns of the sources before the current one, by name, for a NATURAL join to match.
+            std::unordered_set<std::string> leftColumnKeys;
             for (const FromClauseItem& item: selectNode.fromClause) {
                 const FromTableClause& source = item.table;
                 auto sourceColumns = qualifiedColumns(source, source.alias ? *source.alias : source.tableName, nullptr);
@@ -352,9 +361,22 @@ namespace sqlite2orm {
                     warnings.push_back(starWarning("*", selectNode));
                     return selectNode.columns;
                 }
-                columns.insert(columns.end(),
-                               std::make_move_iterator(sourceColumns->begin()),
-                               std::make_move_iterator(sourceColumns->end()));
+                std::unordered_set<std::string> mergedColumnKeys;
+                if (item.leadingJoin == JoinKind::naturalInnerJoin || item.leadingJoin == JoinKind::naturalLeftJoin) {
+                    mergedColumnKeys = leftColumnKeys;
+                }
+                for (const std::string& name: item.usingColumnNames) {
+                    mergedColumnKeys.insert(normalizeSqlIdentifier(name));
+                }
+                for (SelectColumn& column: *sourceColumns) {
+                    const auto& reference = static_cast<const QualifiedColumnRefNode&>(*column.expression);
+                    std::string columnKey = normalizeSqlIdentifier(reference.columnName);
+                    if (mergedColumnKeys.contains(columnKey)) {
+                        continue;
+                    }
+                    leftColumnKeys.insert(std::move(columnKey));
+                    columns.push_back(std::move(column));
+                }
             }
             return columns;
         }
@@ -577,6 +599,36 @@ namespace sqlite2orm {
         }
 
         /**
+         *  Whether the FROM sqlite_orm infers would drop an aliased source because a NATURAL join
+         *  brings in the same table. `natural_join<T>()` names no column, so the table it erases
+         *  from the ones collected is the first of its name the code mentions — the alias, where
+         *  the code reads the table through the alias alone: `FROM t AS x NATURAL JOIN t` read as
+         *  `x.Id` came out as `SELECT "a"."Id" NATURAL JOIN "t"`, with no FROM at all — `SQL
+         *  logic error`. `natural_join<alias_b<T>>()` is written as the plain table and does the
+         *  same. A `from<alias_a<T>>()` keeps the aliased source.
+         */
+        bool inferredFromDropsAliasedSource(const CodeGeneratorContext& context,
+                                            const std::vector<FromClauseItem>& fromClause) {
+            const auto emissions = fromItemEmissions(context, fromClause, 0u);
+            for (size_t joinIndex = 1; joinIndex < fromClause.size(); ++joinIndex) {
+                const JoinKind kind = emittedJoinKind(context, fromClause.at(joinIndex));
+                if (emissions.at(joinIndex) != FromItemEmission::joinClause ||
+                    (kind != JoinKind::naturalInnerJoin && kind != JoinKind::naturalLeftJoin)) {
+                    continue;
+                }
+                const auto tableKey = normalizeSqlIdentifier(fromClause.at(joinIndex).table.tableName);
+                for (size_t index = 0; index < joinIndex; ++index) {
+                    const auto& table = fromClause.at(index).table;
+                    if (emissions.at(index) == FromItemEmission::inferred && table.alias &&
+                        context.fromSourceAlias(table) && normalizeSqlIdentifier(table.tableName) == tableKey) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /**
          *  Whether a join clause brings in a source of a CTE the FROM reads under several names,
          *  `join<alias_b<cte_0>>(…)`. The FROM sqlite_orm infers for such a join drops the wrong
          *  source of the CTE — `FROM c AS x JOIN c AS y ON x.m < y.m` came out as `FROM "1" "b"
@@ -615,7 +667,8 @@ namespace sqlite2orm {
      *  up are already generated, and `count<alias_a<T>>()` carries no table at all, so without
      *  the clause the select would go out with no FROM whatsoever. A self-join of a plain source
      *  with an aliased one pins the FROM too: the inferred one would DROP the plain source, and so
-     *  does a join of an aliased CTE source, whose inferred FROM drops the wrong one.
+     *  do a NATURAL join of the table an aliased source reads, whose inferred FROM drops the
+     *  alias, and a join of an aliased CTE source, whose inferred FROM drops the wrong one.
      */
     std::string selectExplicitFrom(CodeGeneratorContext& context,
                                    const SelectNode& selectNode,
@@ -638,6 +691,7 @@ namespace sqlite2orm {
             fromTypes = sources.implicitTypes;
         } else if (!sources.implicitTypes.empty() &&
                    (inferredFromDropsUnaliasedSource(context, selectNode.fromClause) ||
+                    inferredFromDropsAliasedSource(context, selectNode.fromClause) ||
                     joinsAliasedCteSource(context, selectNode.fromClause))) {
             fromTypes = sources.implicitTypes;
         }

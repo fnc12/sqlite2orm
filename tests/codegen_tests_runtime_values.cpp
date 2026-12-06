@@ -4602,3 +4602,25 @@ TEST_CASE("runtime: a row id no column declares") {
                                                                          "hello world,x",
                                                                          "x"});
 }
+
+// The row id of an alias with no rowid alias is the plain table's, and SQLite reads that one from the
+// nearest query whose FROM reads the plain table, as warned. A subquery reading the table itself is
+// such a query, and so is one sqlite_orm gives the table for the row id of an alias of its own: both
+// compare a row id of the subquery's row with itself. sqlite3 3.51.0 answers `bye` for the SELECT
+// and leaves `hello world` after the DELETE; the generated code selects no row and removes none.
+TEST_CASE("runtime: a row id of an alias a subquery's FROM reads in its place") {
+    const std::string schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, n TEXT); CREATE TABLE u(m TEXT); ";
+    const std::vector<std::string> statements{
+        generateLastOfBatch(schema + "SELECT m FROM u AS v WHERE EXISTS (SELECT 1 FROM u WHERE u.rowid < v.rowid);")
+            .code,
+        generateLastOfBatch(schema + "DELETE FROM u WHERE EXISTS (SELECT 1 FROM u x WHERE x.rowid < u.rowid);").code +
+            " " + generate("SELECT m FROM u;"),
+    };
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select(alias_column<alias_a<U>>(&U::m), from<alias_a<U>>(), "
+                              "where(exists(select(1, from<U>(), where(c(rowid<U>()) < rowid<U>())))));",
+                              "storage.remove_all<U>(where(exists(select(1, where(c(rowid<U>()) < rowid<U>()))))); "
+                              "auto rows = storage.select(&U::m);",
+                          });
+    REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"", "hello world,bye"});
+}

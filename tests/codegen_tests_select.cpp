@@ -4648,6 +4648,27 @@ TEST_CASE("codegen: SELECT - a double-quoted name over a CTE repeating a column 
                               "select(column<cte_0>(&T::x_1)));");
 }
 
+// A CTE written as `SELECT *` over a table carries that table's columns, so a double-quoted name
+// the table does not declare is the string SQLite reads it as: sqlite3 3.51.0 answers 10 and 11 to
+// `'nick' = "nick"` over `c AS (SELECT * FROM orders)`. It used to be written
+// `column<cte_0>(&Orders::nick)`, a member `Orders` does not declare (card 632 review); a name the
+// table declares stays a column.
+TEST_CASE("codegen: SELECT - a double-quoted name a star CTE's table does not declare is a string") {
+    constexpr std::string_view schema =
+        "CREATE TABLE orders(id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT, name TEXT); ";
+    constexpr std::string_view prefix = "using namespace sqlite_orm::literals;\n"
+                                        "using cte_0 = decltype(1_ctealias);\n";
+    REQUIRE(generateLastOfBatch(std::string(schema) +
+                                "WITH c AS (SELECT * FROM orders) SELECT id FROM c WHERE 'nick' = \"nick\";")
+                .code == std::string(prefix) + "auto rows = storage.with(cte<cte_0>().as(select(asterisk<Orders>())), "
+                                               "select(column<cte_0>(&Orders::id), where(c(\"nick\") == \"nick\")));");
+    REQUIRE(generateLastOfBatch(std::string(schema) +
+                                "WITH c AS (SELECT * FROM orders) SELECT id FROM c WHERE \"title\" = 't1';")
+                .code == std::string(prefix) + "auto rows = storage.with(cte<cte_0>().as(select(asterisk<Orders>())), "
+                                               "select(column<cte_0>(&Orders::id), "
+                                               "where(column<cte_0>(&Orders::title) == \"t1\")));");
+}
+
 // Only the double quote carries the misfeature: sqlite3 3.51.0 refuses the same name in backticks
 // or in brackets ("no such column: abc"), so the spelling decides and not the lookup alone.
 TEST_CASE("codegen: SELECT - a backquoted or bracketed name no source declares stays a column") {

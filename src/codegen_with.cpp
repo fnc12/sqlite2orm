@@ -325,10 +325,10 @@ namespace sqlite2orm {
                                dynamic_cast<const QualifiedAsteriskNode*>(column.expression.get())) {
                         // A star carries the columns of the sources it reads: `SELECT * FROM orders`
                         // has no `nick` where `orders` declares none.
-                        const auto starNames = starColumnNames(
-                            this->context,
-                            *anchorSelect,
-                            dynamic_cast<const QualifiedAsteriskNode*>(column.expression.get()));
+                        const auto starNames =
+                            starColumnNames(this->context,
+                                            *anchorSelect,
+                                            dynamic_cast<const QualifiedAsteriskNode*>(column.expression.get()));
                         if (starNames) {
                             resultColumnNames.insert(resultColumnNames.end(), starNames->begin(), starNames->end());
                         } else {

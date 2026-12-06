@@ -165,10 +165,14 @@ namespace sqlite2orm {
                 }
                 std::string mappedStructName = structForFromTable(ft.tableName);
                 this->context.fromTableAliasToStructName[ft.tableName] = mappedStructName;
-                if (ft.alias && !isCteKey(ft.tableName)) {
+                const bool cteTakesAlias = cteSourceTakesAlias(this->context, selectNode.fromClause, ft);
+                if (ft.alias && (!isCteKey(ft.tableName) || cteTakesAlias)) {
                     // The table name reaches the aliased source too, unless the FROM also reads
-                    // the table unaliased: that source is the one the bare name qualifies.
-                    const bool tableNameNamesAlias = !fromClauseHasUnaliasedSource(selectNode.fromClause, ft.tableName);
+                    // the table unaliased: that source is the one the bare name qualifies. The
+                    // name of a CTE does not reach it: SQLite answers `c.id` under `FROM c AS x`
+                    // with "no such column".
+                    const bool tableNameNamesAlias =
+                        !cteTakesAlias && !fromClauseHasUnaliasedSource(selectNode.fromClause, ft.tableName);
                     bool aliasIsNew = false;
                     if (this->context.useCpp20TableAliasStyle()) {
                         std::string varName = toCppIdentifier(*ft.alias);

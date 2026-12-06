@@ -406,7 +406,10 @@ namespace sqlite2orm {
                 continue;
             }
             if (declaringSource) {
-                return firstSource;
+                // Sources of a CTE the FROM reads under several names, each through its own alias:
+                // `id` of `FROM c AS x JOIN c AS y USING (id)` is the left one's, as SQLite answers
+                // it. The plain CTE is no source of that FROM at all.
+                return declaringSource->cteTableKey && declaringSource->alias ? *declaringSource : firstSource;
             }
             declaringSource = &source;
         }
@@ -502,10 +505,6 @@ namespace sqlite2orm {
         return this->qualifierCteSource(reference).cteTableKey;
     }
 
-    bool CodeGeneratorContext::qualifierCteIsReadByNearerFrom(const QualifiedColumnRefNode& reference) const {
-        return this->qualifierCteSource(reference).readByNearerFrom;
-    }
-
     CodeGeneratorContext::QualifierCteSource
     CodeGeneratorContext::qualifierCteSource(const QualifiedColumnRefNode& reference) const {
         const std::string qualifier = normalizeSqlIdentifier(reference.tableName);
@@ -530,7 +529,7 @@ namespace sqlite2orm {
                        : nullptr;
         };
         if (const ColumnSource* source = namesSourceAnswering(this->selectSourceTables, this->selectColumnSources)) {
-            return QualifierCteSource{source->cteTableKey, false};
+            return QualifierCteSource{source->cteTableKey, false, source->alias};
         }
         auto readsCte = [](const std::optional<std::vector<ColumnSource>>& columnSources,
                            const std::string& cteTableKey) {
@@ -552,7 +551,8 @@ namespace sqlite2orm {
              ++scope) {
             if (const ColumnSource* source = namesSourceAnswering(scope->sourceTables, scope->columnSources)) {
                 bool readByNearerFrom = false;
-                if (source->cteTableKey) {
+                // A source read through an alias of its own is no plain CTE a nearer FROM shadows.
+                if (source->cteTableKey && !source->alias) {
                     readByNearerFrom = readsCte(this->selectColumnSources, *source->cteTableKey) ||
                                        std::any_of(this->enclosingColumnNameScopes.rbegin(),
                                                    scope,
@@ -560,7 +560,7 @@ namespace sqlite2orm {
                                                        return readsCte(nearer.columnSources, *source->cteTableKey);
                                                    });
                 }
-                return QualifierCteSource{source->cteTableKey, readByNearerFrom};
+                return QualifierCteSource{source->cteTableKey, readByNearerFrom, source->alias};
             }
         }
         return QualifierCteSource{cteOfName(), false};

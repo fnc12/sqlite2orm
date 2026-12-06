@@ -53,6 +53,26 @@ namespace sqlite2orm {
     }
 
     /**
+     *  Whether the aliased `source` of `fromClause` is a CTE the FROM reads more than once. Such
+     *  a source is read through an alias of its own, `alias_a<cte_0>`, which sqlite_orm writes as
+     *  `"1" "a"`: written as the plain CTE, `FROM c AS x JOIN c AS y ON x.nm = y.nm` would compare
+     *  a row with itself. A CTE the FROM reads once keeps its plain typedef, all its columns need.
+     */
+    bool cteSourceTakesAlias(const CodeGeneratorContext& context,
+                             const std::vector<FromClauseItem>& fromClause,
+                             const FromTableClause& source) {
+        const auto cteKey = normalizeSqlIdentifier(source.tableName);
+        if (!source.alias || source.derivedSelect || !source.tableFunctionArgs.empty() ||
+            context.activeCteTypedefByTableKey.find(cteKey) == context.activeCteTypedefByTableKey.end()) {
+            return false;
+        }
+        return std::count_if(fromClause.begin(), fromClause.end(), [&](const FromClauseItem& item) {
+                   return !item.table.derivedSelect && item.table.tableFunctionArgs.empty() &&
+                          normalizeSqlIdentifier(item.table.tableName) == cteKey;
+               }) > 1;
+    }
+
+    /**
      *  Whether the join generated for `item` gives up the reordering barrier the SQL asked
      *  for. A comma and a written `CROSS JOIN` both parse as `crossJoin` and answer the same
      *  rows, but only the keyword keeps SQLite from reordering the tables: measured on 3.51.0
@@ -436,6 +456,23 @@ namespace sqlite2orm {
             return false;
         }
 
+        /**
+         *  Whether a join clause brings in a source of a CTE the FROM reads under several names,
+         *  `join<alias_b<cte_0>>(…)`. The FROM sqlite_orm infers for such a join drops the wrong
+         *  source of the CTE — `FROM c AS x JOIN c AS y ON x.m < y.m` came out as `FROM "1" "b"
+         *  JOIN "1" "b"`, which SQLite refuses — so the FROM is written out.
+         */
+        bool joinsAliasedCteSource(const CodeGeneratorContext& context, const std::vector<FromClauseItem>& fromClause) {
+            const auto emissions = fromItemEmissions(context, fromClause, 0u);
+            for (size_t joinIndex = 1; joinIndex < fromClause.size(); ++joinIndex) {
+                if (emissions.at(joinIndex) == FromItemEmission::joinClause &&
+                    cteSourceTakesAlias(context, fromClause, fromClause.at(joinIndex).table)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
     }  // namespace
 
     /**
@@ -457,7 +494,8 @@ namespace sqlite2orm {
      *  already named. The second half cannot be vetoed: the forms that took `canNameInferredFromSources`
      *  up are already generated, and `count<alias_a<T>>()` carries no table at all, so without
      *  the clause the select would go out with no FROM whatsoever. A self-join of a plain source
-     *  with an aliased one pins the FROM too: the inferred one would DROP the plain source.
+     *  with an aliased one pins the FROM too: the inferred one would DROP the plain source, and so
+     *  does a join of an aliased CTE source, whose inferred FROM drops the wrong one.
      */
     std::string selectExplicitFrom(CodeGeneratorContext& context,
                                    const SelectNode& selectNode,
@@ -479,7 +517,9 @@ namespace sqlite2orm {
         } else if (!sources.implicitTypes.empty() && clausesNameEveryMention(sources, context.ownEmittedTableTypes) &&
                    implicitFromDiffers(sources, context.emittedTableTypes, context.ownVisibleEmittedTableTypes)) {
             explicitFrom = explicitFromClause(sources.implicitTypes);
-        } else if (!sources.implicitTypes.empty() && inferredFromDropsUnaliasedSource(context, selectNode.fromClause)) {
+        } else if (!sources.implicitTypes.empty() &&
+                   (inferredFromDropsUnaliasedSource(context, selectNode.fromClause) ||
+                    joinsAliasedCteSource(context, selectNode.fromClause))) {
             explicitFrom = explicitFromClause(sources.implicitTypes);
         }
         for (const auto& sourceType: sources.allTypes) {
@@ -506,12 +546,12 @@ namespace sqlite2orm {
     }
 
     /**
-     *  The warnings of a FROM that reads one CTE more than once, one for each such CTE, read off
-     *  the `columnSources` of the FROM. Generated code writes no alias for a CTE source, so
-     *  sqlite_orm reads every such source as the one plain CTE: `FROM c AS x, c AS y` comes out
-     *  as a single `"cte_0"` — or as two of them nothing tells apart — and `x.id = y.id + 1`
-     *  compares a row with itself. The FROM names its sources with no node of their own, so the
-     *  warning goes out with no anchor.
+     *  The warnings of a FROM that reads one CTE more than once with no alias, one for each such
+     *  CTE, read off the `columnSources` of the FROM. An aliased source is read through an alias
+     *  of its own (`cteSourceTakesAlias`); the unaliased ones are all the one plain CTE to
+     *  sqlite_orm — `FROM c, c` comes out as a single `"1"` — so the query answers other rows.
+     *  The FROM names its sources with no node of their own, so the warning goes out with no
+     *  anchor.
      */
     std::vector<CodegenWarning> cteReadUnderSeveralNamesWarnings(const SelectNode& selectNode,
                                                                  const std::vector<ColumnSource>& columnSources) {
@@ -525,26 +565,19 @@ namespace sqlite2orm {
             if (!cteTableKey || std::find(reported.begin(), reported.end(), *cteTableKey) != reported.end()) {
                 continue;
             }
-            std::vector<std::string> names;
-            for (size_t otherIndex = sourceIndex; otherIndex < columnSources.size(); ++otherIndex) {
-                if (columnSources[otherIndex].cteTableKey == cteTableKey) {
-                    const FromTableClause& table = selectNode.fromClause[otherIndex].table;
-                    names.push_back("`" + (table.alias ? *table.alias : table.tableName) + "`");
-                }
-            }
-            if (names.size() < 2u) {
+            const auto unaliased = std::count_if(columnSources.begin() + static_cast<std::ptrdiff_t>(sourceIndex),
+                                                 columnSources.end(),
+                                                 [&](const ColumnSource& source) {
+                                                     return source.cteTableKey == cteTableKey && !source.alias;
+                                                 });
+            if (unaliased < 2) {
                 continue;
             }
             reported.push_back(*cteTableKey);
-            std::string listed;
-            for (size_t nameIndex = 0; nameIndex < names.size(); ++nameIndex) {
-                listed += nameIndex == 0u ? "" : nameIndex + 1u == names.size() ? " and " : ", ";
-                listed += names[nameIndex];
-            }
-            warnings.push_back(CodegenWarning{
-                "the FROM reads CTE `" + selectNode.fromClause[sourceIndex].table.tableName + "` as " + listed +
-                "; generated code writes no alias for a CTE source, so sqlite_orm reads them as one and "
-                "the query answers other rows than SQLite's"});
+            warnings.push_back(CodegenWarning{"the FROM reads CTE `" +
+                                              selectNode.fromClause[sourceIndex].table.tableName +
+                                              "` more than once with no alias; sqlite_orm reads those sources as one "
+                                              "and the query answers other rows than SQLite's"});
         }
         return warnings;
     }
@@ -563,8 +596,13 @@ namespace sqlite2orm {
                 std::string cteKey = normalizeSqlIdentifier(fromTable.tableName);
                 if (const auto cteIterator = context.activeCteTypedefByTableKey.find(cteKey);
                     cteIterator != context.activeCteTypedefByTableKey.end()) {
+                    // A CTE the FROM reads more than once is read through the alias of each source.
+                    std::optional<TableAliasInfo> alias;
+                    if (const TableAliasInfo* sourceAlias = context.fromSourceAlias(fromTable)) {
+                        alias = *sourceAlias;
+                    }
                     columnSources.push_back(
-                        ColumnSource{cteIterator->second, std::nullopt, std::move(cteKey), fromTable.alias});
+                        ColumnSource{cteIterator->second, std::move(alias), std::move(cteKey), fromTable.alias});
                     continue;
                 }
             }

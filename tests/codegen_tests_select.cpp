@@ -2622,10 +2622,11 @@ TEST_CASE("codegen: the first argument of a scalar max or min is cast to the com
                 1}});
 }
 
-// A text or a BLOB after a number in a scalar MAX or MIN comes back as a number, which a CAST cannot
-// mend without changing what SQLite compares: `max(5, '10')` is '10', `max('5', '10')` is '5'. The
-// result column reports it instead (card 625).
-TEST_CASE("codegen: a text after a number in a scalar max or min warns in a result column") {
+// A text or a BLOB after a number in a scalar MAX comes back as a number, which a CAST cannot mend
+// without changing what SQLite compares: `max(5, '10')` is '10', `max('5', '10')` is '5'. The result
+// column reports it instead (card 625). A scalar MIN answers the number or NULL, never the text or
+// the BLOB, so it reports nothing: `min(1.5, x'00')` is 1.5, `min(1, 'a')` is 1.
+TEST_CASE("codegen: a text or a BLOB after a number in a scalar max warns in a result column") {
     REQUIRE(generateFull("SELECT max(1, 'a');").warnings ==
             std::vector<CodegenWarning>{
                 {"result column computed with `max` comes back as a number where SQLite answers with its text "
@@ -2634,14 +2635,16 @@ TEST_CASE("codegen: a text after a number in a scalar max or min warns in a resu
                  "first or spell the arguments as one type",
                  SourceLocation{1, 8},
                  3}});
-    REQUIRE(generateFull("SELECT min(1.5, x'00');").warnings ==
+    REQUIRE(generateFull("SELECT max(1.5, x'00');").warnings ==
             std::vector<CodegenWarning>{
-                {"result column computed with `min` comes back as a number where SQLite answers with its BLOB "
-                 "argument, a `std::vector<char>`: sqlite_orm types a scalar `min` by its first argument alone — a "
+                {"result column computed with `max` comes back as a number where SQLite answers with its BLOB "
+                 "argument, a `std::vector<char>`: sqlite_orm types a scalar `max` by its first argument alone — a "
                  "`double` —, and SQLite orders a text above every number and a BLOB above both. Put the BLOB "
                  "argument first or spell the arguments as one type",
                  SourceLocation{1, 8},
                  3}});
+    REQUIRE(generateFull("SELECT min(1.5, x'00');").warnings.empty());
+    REQUIRE(generateFull("SELECT min(1, 'a');").warnings.empty());
     // A text first reads a number back as its digits, and a WHERE hands the value to nobody.
     REQUIRE(generateFull("SELECT max('a', 1);").warnings.empty());
     REQUIRE(generateFull("SELECT a FROM users WHERE max(1, 'a') = 'a';").warnings.empty());

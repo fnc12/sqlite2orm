@@ -1026,9 +1026,8 @@ namespace sqlite2orm {
             } else if (common->kind == ArgumentTypeKind::null) {
                 commonType = "std::nullptr_t";
             }
-            common->description = commonType.empty()
-                                      ? "a `" + lowerName + "` call typed like " + common->description
-                                      : "a `" + lowerName + "` call typed `" + commonType + "`";
+            common->description = commonType.empty() ? "a `" + lowerName + "` call typed like " + common->description
+                                                     : "a `" + lowerName + "` call typed `" + commonType + "`";
             return common;
         }
 

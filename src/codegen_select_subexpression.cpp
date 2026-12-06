@@ -345,8 +345,8 @@ namespace sqlite2orm {
         };
 
         bool isStar = selectNode.columns.size() == 1 && !selectNode.columns.at(0).expression;
-        const TableAliasInfo* starAlias =
-            isStar ? starLeadingSourceAlias(this->context, selectNode.fromClause) : nullptr;
+        const std::optional<std::string> starAlias =
+            isStar ? starLeadingSourceAlias(this->context, selectNode) : std::nullopt;
         const bool starReadsPlainStruct = isStar && !starAlias;
         // A subquery answers for its own sources the way the outer select does, and settles them
         // at the same point, before the first clause is generated.
@@ -376,7 +376,7 @@ namespace sqlite2orm {
                 subWarnings.push_back("SELECT * subexpression requires FROM for sqlite_orm asterisk<...>()");
                 return CodeGenResult{{}, std::move(subDecisionPoints), std::move(subWarnings)};
             }
-            const std::string& subStarRow = starAlias ? starAlias->ormAliasType
+            const std::string& subStarRow = starAlias ? *starAlias
                                             : this->context.implicitSingleSourceCteTypedef
                                                 ? *this->context.implicitSingleSourceCteTypedef
                                                 : this->context.structName;
@@ -672,7 +672,7 @@ namespace sqlite2orm {
         // The same single point, with the same criterion, for a subquery: a correlated reference
         // to the enclosing table widens the FROM sqlite_orm infers here just like any other
         // mention, and an alias of its own is lost there just the same.
-        const std::string& subStarRowType = starAlias ? starAlias->ormAliasType
+        const std::string& subStarRowType = starAlias ? *starAlias
                                             : this->context.implicitSingleSourceCteTypedef
                                                 ? *this->context.implicitSingleSourceCteTypedef
                                                 : this->context.structName;

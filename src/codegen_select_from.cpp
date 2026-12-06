@@ -1,6 +1,7 @@
 #include "codegen_select_from.h"
 #include "codegen_context.h"
 #include "codegen_utils.h"
+#include "correlated_alias_reads.h"
 #include <sqlite2orm/utils.h>
 
 #include <algorithm>
@@ -236,6 +237,12 @@ namespace sqlite2orm {
                 }
             }
         }
+        // A struct some source of the clause reads plainly is named by that clause, aliased
+        // sources of the same table beside it or not: in `FROM users a JOIN users ON …` the
+        // `&Users::id` of the join is the joined row's, and pinning the FROM keeps it so.
+        for (const auto& type: sources.covered) {
+            sources.aliasBaseStructs.erase(type);
+        }
         if (fromClause.empty()) {
             return sources;
         }
@@ -250,24 +257,34 @@ namespace sqlite2orm {
     }
 
     /**
-     *  The alias a bare `*` has to read its leading source through, or null where the plain struct
-     *  does. `get_all<T>()` and `asterisk<T>()` write the leading source as a plain `"t"`, which is
-     *  all an aliased one needs as long as nothing else in the FROM answers to that name: its
-     *  qualified columns are then the plain table's (`FROM users a JOIN users b ON a.id = b.id`
+     *  The alias type a bare `*` has to read its leading source through, or nothing where the plain
+     *  struct does. `get_all<T>()` and `asterisk<T>()` write the leading source as a plain `"t"`,
+     *  which is all an aliased one needs as long as nothing else in the FROM answers to that name:
+     *  its qualified columns are then the plain table's (`FROM users a JOIN users b ON a.id = b.id`
      *  runs as `FROM "users" JOIN "users" "b" ON "users"."id" = "b"."id"`). Where the FROM also
      *  reads the table unaliased, the name is taken — `FROM "users" JOIN "users"` is ambiguous to
-     *  SQLite — and the star reads the alias, `asterisk<alias_a<T>>()`.
+     *  SQLite — and the star reads the alias, `asterisk<alias_a<T>>()`. So it does where a subquery
+     *  reads the alias past a FROM of its own that reads the table plain: in `FROM users a WHERE
+     *  EXISTS (SELECT 1 FROM users WHERE users.id = a.id + 1)` the plain `"users"."id"` would be
+     *  the inner row's, so the source is settled before a single subquery is generated. A copy of
+     *  the type rather than the `TableAliasInfo`: generating a subquery swaps the alias maps of the
+     *  context, and a pointer into them is left dangling.
      */
-    const TableAliasInfo* starLeadingSourceAlias(const CodeGeneratorContext& context,
-                                                 const std::vector<FromClauseItem>& fromClause) {
+    std::optional<std::string> starLeadingSourceAlias(const CodeGeneratorContext& context,
+                                                      const SelectNode& selectNode) {
+        const auto& fromClause = selectNode.fromClause;
         if (fromClause.empty()) {
-            return nullptr;
+            return std::nullopt;
         }
         const auto& leading = fromClause.front().table;
-        if (!leading.alias || !fromClauseHasUnaliasedSource(fromClause, leading.tableName)) {
-            return nullptr;
+        if (!leading.alias || (!fromClauseHasUnaliasedSource(fromClause, leading.tableName) &&
+                               !subqueryReadsAliasPastPlainTable(selectNode, *leading.alias, leading.tableName))) {
+            return std::nullopt;
         }
-        return context.fromSourceAlias(leading);
+        if (const TableAliasInfo* alias = context.fromSourceAlias(leading)) {
+            return alias->ormAliasType;
+        }
+        return std::nullopt;
     }
 
     /**

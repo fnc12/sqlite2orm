@@ -64,6 +64,7 @@ add_library(sqlite2orm_lib
     src/select_scope_columns.cpp
     src/expression_subquery_scope.cpp
     src/constant_nullness.cpp
+    src/correlated_alias_reads.cpp
     src/correlated_column_scope.cpp
     src/query_level_scope.cpp
     src/row_id_read_log.cpp

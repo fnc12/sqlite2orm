@@ -3629,20 +3629,99 @@ TEST_CASE("codegen: a row id qualified by two sources of the FROM is ambiguous w
     REQUIRE(view.warnings.empty());
 }
 
-// Under a bare `*` the aliased leading source is the plain `"users"`, and a subquery reading
-// `users` unaliased names its own row by that name: the generated `a.id` is the subquery's `id`,
-// and SQLite's is the outer row's. Warned of, anchored on the reference.
-TEST_CASE("codegen: a star's aliased source a subquery reads plainly as well is warned of") {
+// Under a bare `*` the aliased leading source would be the plain `"users"`, and a subquery reading
+// `users` unaliased names its own row by that name: the generated `a.id` was the subquery's `id`,
+// and SQLite's is the outer row's, so only a warning was left (card 630). The form of the star is
+// settled before a single subquery is generated: one reading the alias past a FROM of its own that
+// reads the table plain — unaliased, leading a bare `*`, NATURAL joined — at any depth and in any
+// clause keeps the alias, `asterisk<alias_a<T>>()`, the one form that takes one.
+TEST_CASE("codegen: a star keeps its leading alias a subquery reads past the plain table") {
     const auto result =
         generateFull("SELECT * FROM users a WHERE EXISTS (SELECT 1 FROM users WHERE users.id = a.id + 1);");
     REQUIRE(result.code ==
-            "auto rows = storage.get_all<Users>(where(exists(select(1, where(c(&Users::id) == c(&Users::id) + 1)))));");
+            "auto rows = storage.select(asterisk<alias_a<Users>>(), from<alias_a<Users>>(), where(exists(select(1, "
+            "from<Users>(), where(c(&Users::id) == alias_column<alias_a<Users>>(&Users::id) + 1)))));");
+    REQUIRE(result.warnings.empty());
+    REQUIRE(std::none_of(result.decisionPoints.begin(), result.decisionPoints.end(), [](const DecisionPoint& point) {
+        return point.category == "api_level";
+    }));
+    REQUIRE(generate("SELECT * FROM users a WHERE EXISTS (SELECT 1 FROM users WHERE users.id = A.id + 1);") ==
+            "auto rows = storage.select(asterisk<alias_a<Users>>(), from<alias_a<Users>>(), where(exists(select(1, "
+            "from<Users>(), where(c(&Users::id) == alias_column<alias_a<Users>>(&Users::id) + 1)))));");
+    REQUIRE(generate("SELECT * FROM users a WHERE a.id IN (SELECT users.id FROM users WHERE users.id > a.id);") ==
+            "auto rows = storage.select(asterisk<alias_a<Users>>(), from<alias_a<Users>>(), "
+            "where(in(alias_column<alias_a<Users>>(&Users::id), select(&Users::id, from<Users>(), "
+            "where(c(&Users::id) > alias_column<alias_a<Users>>(&Users::id))))));");
+    REQUIRE(generate("SELECT * FROM users a WHERE (SELECT max(users.id) FROM users WHERE users.name = a.name) > 0;") ==
+            "auto rows = storage.select(asterisk<alias_a<Users>>(), from<alias_a<Users>>(), "
+            "where(c(select(max(&Users::id), from<Users>(), where(c(&Users::name) == "
+            "alias_column<alias_a<Users>>(&Users::name)))) > 0));");
+    REQUIRE(generate("SELECT * FROM users a ORDER BY (SELECT count(*) FROM users WHERE users.id < a.id) LIMIT 2;") ==
+            "auto rows = storage.select(asterisk<alias_a<Users>>(), from<alias_a<Users>>(), "
+            "order_by(select(count<Users>(), from<Users>(), where(c(&Users::id) < "
+            "alias_column<alias_a<Users>>(&Users::id)))), limit(2));");
+}
+
+// The plain table may be read further down, by a FROM that leads a bare `*` or joins it NATURAL,
+// and the star may be a subquery's; a nearer FROM naming a source `a` itself hides the outer alias.
+TEST_CASE("codegen: a star keeps its leading alias a nested subquery reads past the plain table") {
+    REQUIRE(generate("SELECT * FROM users a WHERE EXISTS (SELECT 1 FROM posts WHERE EXISTS (SELECT 1 FROM users "
+                     "WHERE users.id = a.id));") ==
+            "auto rows = storage.select(asterisk<alias_a<Users>>(), from<alias_a<Users>>(), where(exists(select(1, "
+            "from<Posts>(), where(exists(select(1, from<Users>(), where(c(&Users::id) == "
+            "alias_column<alias_a<Users>>(&Users::id)))))))));");
+    REQUIRE(generate("SELECT * FROM users a WHERE EXISTS (SELECT * FROM users b WHERE b.id = a.id + 1);") ==
+            "auto rows = storage.select(asterisk<alias_a<Users>>(), from<alias_a<Users>>(), "
+            "where(exists(select(asterisk<Users>(), from<Users>(), where(c(&Users::id) == "
+            "alias_column<alias_a<Users>>(&Users::id) + 1)))));");
+    REQUIRE(generate("SELECT * FROM users a WHERE EXISTS (SELECT 1 FROM posts NATURAL JOIN users b WHERE "
+                     "posts.user_id = a.id);") ==
+            "auto rows = storage.select(asterisk<alias_a<Users>>(), from<alias_a<Users>>(), where(exists(select(1, "
+            "from<Posts>(), natural_join<alias_b<Users>>(), where(c(&Posts::user_id) == "
+            "alias_column<alias_a<Users>>(&Users::id))))));");
+    REQUIRE(generate("SELECT title FROM posts WHERE EXISTS (SELECT * FROM users a WHERE EXISTS (SELECT 1 FROM users "
+                     "WHERE users.id = a.id + 1));") ==
+            "auto rows = storage.select(&Posts::title, from<Posts>(), where(exists(select(asterisk<alias_a<Users>>(), "
+            "from<alias_a<Users>>(), where(exists(select(1, from<Users>(), where(c(&Users::id) == "
+            "alias_column<alias_a<Users>>(&Users::id) + 1))))))));");
+    REQUIRE(generate("SELECT * FROM users a WHERE EXISTS (SELECT 1 FROM users WHERE EXISTS (SELECT 1 FROM users a "
+                     "WHERE a.id = users.id));") ==
+            "auto rows = storage.get_all<Users>(where(exists(select(1, from<Users>(), where(exists(select(1, "
+            "from<alias_b<Users>>(), where(alias_column<alias_b<Users>>(&Users::id) == &Users::id))))))));");
+}
+
+// The alias a star reads is held while its subqueries are generated, and those swap the alias
+// maps of the context: a pointer into them was left dangling, and the statement ended in bad_alloc.
+// The FROM is written out: the plain `&Users::id` of the join was weighed as a column of the
+// aliased `a` written plainly, the FROM was left to sqlite_orm, and it collected the subquery's
+// `posts` into it — `FROM "posts", "users" "a" JOIN "users"`, three times the rows SQLite answers.
+TEST_CASE("codegen: a star reading its leading alias survives a subquery") {
+    REQUIRE(generate("SELECT * FROM users a JOIN users ON a.id = users.id WHERE EXISTS (SELECT 1 FROM posts WHERE "
+                     "posts.user_id = a.id);") ==
+            "auto rows = storage.select(asterisk<alias_a<Users>>(), from<alias_a<Users>>(), "
+            "join<Users>(on(alias_column<alias_a<Users>>(&Users::id) == &Users::id)), where(exists(select(1, "
+            "from<Posts>(), where(c(&Posts::user_id) == alias_column<alias_a<Users>>(&Users::id))))));");
+    REQUIRE(generate("SELECT a.id FROM users a JOIN users ON a.id = users.id WHERE EXISTS (SELECT 1 FROM posts WHERE "
+                     "posts.user_id = a.id);") ==
+            "auto rows = storage.select(alias_column<alias_a<Users>>(&Users::id), from<alias_a<Users>>(), "
+            "join<Users>(on(alias_column<alias_a<Users>>(&Users::id) == &Users::id)), where(exists(select(1, "
+            "from<Posts>(), where(c(&Posts::user_id) == alias_column<alias_a<Users>>(&Users::id))))));");
+}
+
+// An enclosing source NATURAL joined under an alias is still written as the plain `"users"`, and
+// a subquery reading `users` unaliased names its own row by that name: warned of, anchored on the
+// reference.
+TEST_CASE("codegen: an enclosing NATURAL joined alias a subquery reads plainly as well is warned of") {
+    const auto result = generateFull(
+        "SELECT * FROM posts NATURAL JOIN users a WHERE EXISTS (SELECT 1 FROM users WHERE users.id = a.id);");
+    REQUIRE(result.code == "auto rows = storage.get_all<Posts>(natural_join<alias_a<Users>>(), "
+                           "where(exists(select(1, where(c(&Users::id) == &Users::id)))));");
     REQUIRE(result.warnings ==
             std::vector<CodegenWarning>{CodegenWarning{
                 "a.id is a column of an enclosing query's source that sqlite_orm writes as plain table users, and a "
                 "nearer FROM reads that table with no alias as well; SQLite resolves the generated column to the "
                 "nearer row",
-                SourceLocation{1, 74},
+                SourceLocation{1, 93},
                 4}});
 }
 

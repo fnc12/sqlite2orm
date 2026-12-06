@@ -3272,6 +3272,78 @@ TEST_CASE("runtime: a star over a table alias in a CTE returns SQLite's rows") {
                                                                         "orig1,orig2"});
 }
 
+// A bare `*` read through an alias in the driving SELECT of a CTE stands for the columns SQLite
+// expands it to: a source joined `USING (…)` leaves out the columns it names, a NATURAL one the
+// columns it shares with the sources before it (card 640). Spelled out source by source it read
+// both copies, and the CTE came back with more columns than SQLite's; the column lists below
+// make SQLite refuse such a body. A NATURAL join of the table an alias reads lost the FROM
+// sqlite_orm infers, with or without a CTE, so the FROM is written out. Expected rows checked
+// against sqlite3 over the same rows.
+TEST_CASE("runtime: a bare star over USING or NATURAL in a CTE returns SQLite's columns") {
+    const std::string schema(correlatedSchema);
+    const std::vector<std::string> statements{
+        generateLastOfBatch(schema + "WITH c(a, b, d) AS (SELECT * FROM t AS x JOIN t USING(Id)) SELECT d FROM c;")
+            .code,
+        generateLastOfBatch(schema + "WITH c(a, b) AS (SELECT * FROM t AS x NATURAL JOIN t) SELECT b FROM c;").code,
+        generateLastOfBatch(schema + "WITH c AS (SELECT * FROM t AS x JOIN t USING(Id)) SELECT Id FROM c WHERE Id > 1;")
+            .code,
+        generateLastOfBatch(schema + "WITH c(a, b, d, e, f, g) AS (SELECT * FROM t AS x JOIN t ON t.Id = x.Id + 1 "
+                                     "NATURAL JOIN u) SELECT e FROM c;")
+            .code,
+        generateLastOfBatch(schema + "SELECT x.Name FROM t AS x NATURAL JOIN t WHERE x.Id > 1;").code,
+        generateLastOfBatch(schema + "SELECT x.Name FROM t AS x NATURAL JOIN t AS y;").code,
+    };
+    REQUIRE(
+        statements ==
+        std::vector<std::string>{
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "constexpr auto c__a = colalias_a{};\n"
+            "constexpr auto c__b = colalias_b{};\n"
+            "constexpr auto c__d = colalias_c{};\n"
+            "auto rows = storage.with(cte<cte_0>(\"a\", \"b\", "
+            "\"d\").as(select(columns(alias_column<alias_a<T>>(&T::Id) "
+            ">>= c__a, alias_column<alias_a<T>>(&T::Name) >>= c__b, &T::Name >>= c__d), "
+            "join<T>(using_(&T::Id)))), select(column<cte_0>(c__d)));",
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "constexpr auto c__a = colalias_a{};\n"
+            "constexpr auto c__b = colalias_b{};\n"
+            "auto rows = storage.with(cte<cte_0>(\"a\", \"b\").as(select(columns(alias_column<alias_a<T>>(&T::Id) >>= "
+            "c__a, alias_column<alias_a<T>>(&T::Name) >>= c__b), from<alias_a<T>>(), natural_join<T>())), "
+            "select(column<cte_0>(c__b)));",
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "auto rows = storage.with(cte<cte_0>(&T::Id, &T::Name, "
+            "std::ignore).as(select(columns(alias_column<alias_a<T>>(&T::Id), alias_column<alias_a<T>>(&T::Name), "
+            "&T::Name), join<T>(using_(&T::Id)))), select(column<cte_0>(&T::Id), where(column<cte_0>(&T::Id) > "
+            "1)));",
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "constexpr auto c__a = colalias_a{};\n"
+            "constexpr auto c__b = colalias_b{};\n"
+            "constexpr auto c__d = colalias_c{};\n"
+            "constexpr auto c__e = colalias_d{};\n"
+            "constexpr auto c__f = colalias_e{};\n"
+            "constexpr auto c__g = colalias_f{};\n"
+            "auto rows = storage.with(cte<cte_0>(\"a\", \"b\", \"d\", \"e\", \"f\", "
+            "\"g\").as(select(columns(alias_column<alias_a<T>>(&T::Id) >>= c__a, alias_column<alias_a<T>>(&T::Name) "
+            ">>= c__b, &T::Id >>= c__d, &T::Name >>= c__e, &U::uid >>= c__f, &U::TId >>= c__g), "
+            "join<T>(on(c(&T::Id) == alias_column<alias_a<T>>(&T::Id) + 1)), natural_join<U>())), "
+            "select(column<cte_0>(c__e)));",
+            "auto rows = storage.select(alias_column<alias_a<T>>(&T::Name), from<alias_a<T>>(), natural_join<T>(), "
+            "where(alias_column<alias_a<T>>(&T::Id) > 1));",
+            "auto rows = storage.select(alias_column<alias_a<T>>(&T::Name), from<alias_a<T>>(), "
+            "natural_join<alias_b<T>>());",
+        });
+    REQUIRE(correlatedRowValues(statements) == std::vector<std::string>{"orig1,orig2,orig3",
+                                                                        "orig1,orig2,orig3",
+                                                                        "2,3",
+                                                                        "orig2,orig2,orig2,orig3,orig3,orig3",
+                                                                        "orig2,orig3",
+                                                                        "orig1,orig2,orig3"});
+}
+
 // `match_t` holds the field it compares, and sqlite_orm walks only the pattern argument of it, so
 // a table named inside a MATCH and nowhere else left the select with no FROM to infer: `SELECT 1
 // FROM docs WHERE body MATCH 'hello'` went out as `SELECT 1 WHERE ("docs"."body" MATCH 'hello')`

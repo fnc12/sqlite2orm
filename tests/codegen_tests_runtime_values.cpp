@@ -4207,6 +4207,87 @@ TEST_CASE("runtime: an EXISTS argument of a function typed by its arguments read
                                                                       "1"});
 }
 
+// A condition next to a text or a NULL in a COALESCE, IFNULL or NULLIF, and such a call nested in
+// another one, did not compile: codegen typed neither, and spelled no result type (card 626). Read
+// back through the type now spelled, a condition comes back as SQLite's 0 or 1, as text where a
+// text takes part. Expected rows checked against sqlite3 3.37.2 and 3.51.0 over the same rows.
+TEST_CASE("runtime: a condition next to a text or a NULL in a call typed by its arguments reads back the value "
+          "SQLite answers") {
+    const std::vector<std::string> statements{
+        generate("SELECT coalesce(a > 1, 'x') FROM users;"),
+        generate("SELECT ifnull(a IN (1, 2), 'x') FROM users;"),
+        generate("SELECT coalesce(a > 1, NULL) FROM users;"),
+        generate("SELECT nullif(a > 1, 'x') FROM users;"),
+        generate("SELECT coalesce(nullif(a > 1, 1), 'y') FROM users;"),
+        generate("SELECT coalesce(nullif(EXISTS (SELECT a FROM users WHERE a > 5), 1), 'y') FROM users;"),
+        generate("SELECT coalesce(EXISTS (SELECT a FROM users WHERE a > 2), 'x') FROM users;"),
+        generateLastOfBatch("CREATE TABLE users(a INTEGER); SELECT coalesce(nullif(a, 1), 'y') FROM users;").code,
+        generate("SELECT typeof(coalesce(a > 1, 'x')) FROM users;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(as_optional(coalesce<std::string>(c(&Users::a) > 1, \"x\")));",
+                "auto rows = storage.select(as_optional(ifnull<std::string>(in(&Users::a, {1, 2}), \"x\")));",
+                "auto rows = storage.select(as_optional(coalesce<bool>(c(&Users::a) > 1, nullptr)));",
+                "auto rows = storage.select(as_optional(nullif<bool>(c(&Users::a) > 1, \"x\")));",
+                "auto rows = storage.select(as_optional(coalesce<std::string>(nullif(c(&Users::a) > 1, 1), \"y\")));",
+                "auto rows = storage.select(as_optional(coalesce<std::string>(nullif(cast<bool>(exists(select("
+                "&Users::a, where(c(&Users::a) > 5)))), 1), \"y\")), from<Users>());",
+                "auto rows = storage.select(coalesce<std::string>(cast<bool>(exists(select(&Users::a, "
+                "where(c(&Users::a) > 2)))), \"x\"), from<Users>());",
+                "auto rows = storage.select(as_optional(coalesce<std::string>(nullif(&Users::a, 1), \"y\")));",
+                "auto rows = storage.select(typeof_(coalesce<std::string>(c(&Users::a) > 1, \"x\")));",
+            });
+    REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"0,1,1",
+                                                                      "1,1,0",
+                                                                      "0,1,1",
+                                                                      "0,1,1",
+                                                                      "0,y,y",
+                                                                      "0,0,0",
+                                                                      "1,1,1",
+                                                                      "y,2,3",
+                                                                      "integer,integer,integer"});
+
+    // A text column beside a condition: `t(b TEXT, c TEXT)` holds ('x', NULL).
+    constexpr std::string_view schema = "CREATE TABLE t(b TEXT, c TEXT); CREATE TABLE u(b TEXT); ";
+    const std::vector<std::string> textStatements{
+        generateLastOfBatch(std::string(schema) + "SELECT coalesce(c, b = 'x') FROM t;").code,
+        generateLastOfBatch(std::string(schema) + "SELECT ifnull(c, b > 'y') FROM t;").code,
+    };
+    REQUIRE(textStatements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(as_optional(coalesce<std::string>(&T::c, c(&T::b) == \"x\")));",
+                "auto rows = storage.select(as_optional(ifnull<std::string>(&T::c, c(&T::b) > \"y\")));",
+            });
+    REQUIRE(twoTableRowValues(textStatements) == std::vector<std::string>{"1", "0"});
+}
+
+// A NULLIF over a condition or a constant is an `std::optional` all the same, so next to a nullable
+// column of another type the call around it spells its type (card 626). Expected rows checked
+// against sqlite3 3.37.2 and 3.51.0 over the same rows.
+TEST_CASE("runtime: a NULLIF over a condition or a constant next to a nullable column reads back the value "
+          "SQLite answers") {
+    constexpr std::string_view schema = "CREATE TABLE users(a INTEGER); ";
+    const auto lastOf = [schema](std::string_view sql) {
+        return generateLastOfBatch(std::string(schema) + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT coalesce(nullif(a > 1, 1), a) FROM users;"),
+        lastOf("SELECT ifnull(nullif(2, 3), a) FROM users;"),
+        lastOf("SELECT coalesce(nullif(1, 1), a) FROM users;"),
+        lastOf("SELECT coalesce(nullif(a > 1, a > 2), 7) FROM users;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(as_optional(coalesce<int64_t>(nullif(c(&Users::a) > 1, 1), &Users::a)));",
+                "auto rows = storage.select(as_optional(ifnull<int64_t>(nullif(2, 3), &Users::a)));",
+                "auto rows = storage.select(as_optional(coalesce<int64_t>(nullif(1, 1), &Users::a)));",
+                "auto rows = storage.select(as_optional(coalesce<int>(nullif(c(&Users::a) > 1, c(&Users::a) > 2), "
+                "7)));",
+            });
+    REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"0,2,3", "2,2,2", "1,2,3", "7,1,7"});
+}
+
 // The same shape with a column mention inside the subquery: sqlite_orm collected that mention into
 // the outer FROM and the rows came out right by accident. Writing the FROM out is what stops the
 // outer level from leaning on what a subquery named.

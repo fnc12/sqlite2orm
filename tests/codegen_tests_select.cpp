@@ -2577,6 +2577,153 @@ TEST_CASE("codegen: an EXISTS argument a function is typed by is cast to a bool"
             "auto rows = storage.select(coalesce(not (exists(select(&Orders::b))), 2), from<Users>());");
 }
 
+// sqlite_orm declares every condition `bool`, and an EXISTS a call reduces with its other arguments
+// is cast to one, but codegen left such an argument untyped: next to a text or a NULL there is no
+// `std::common_type`, and `coalesce(&T::b, c(&T::a) > 1)` did not compile while codegen reported
+// nothing (card 626). The same went for a COALESCE, IFNULL, NULLIF or IIF sqlite_orm types itself,
+// nested in another one. Values checked in "runtime: a condition next to a text or a NULL in a call
+// typed by its arguments reads back the value SQLite answers".
+TEST_CASE("codegen: a condition next to a text or a NULL spells the type of the call it is reduced in") {
+    constexpr std::string_view schema = "CREATE TABLE t(a INTEGER, b TEXT); CREATE TABLE u(b INTEGER, c TEXT); ";
+    const auto lastOf = [schema](std::string_view sql) {
+        return generateLastOfBatch(std::string(schema) + std::string(sql));
+    };
+
+    auto result = lastOf("SELECT coalesce(b, a > 1) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(&T::b, c(&T::a) > 1)));");
+    REQUIRE(result.warnings.size() == 1);
+    REQUIRE(result.warnings.at(0).message ==
+            "result column computed with `coalesce` comes back as text: sqlite_orm types the call as the common "
+            "C++ type of its arguments, and a column typed `std::optional<std::string>` next to a condition typed "
+            "`bool` has none, so the call is generated as "
+            "`coalesce<std::string>(…)` — a number comes back as its digits. Spell the result type the call answers "
+            "with where it is known");
+
+    result = lastOf("SELECT coalesce(a > 1, 'x') FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(c(&T::a) > 1, \"x\")));");
+    REQUIRE(result.warnings.size() == 1);
+    REQUIRE(result.warnings.at(0).message ==
+            "result column computed with `coalesce` comes back as text: sqlite_orm types the call as the common "
+            "C++ type of its arguments, and a condition typed `bool` next to a `const char*` has none, so the call is "
+            "generated as "
+            "`coalesce<std::string>(…)` — a number comes back as its digits. Spell the result type the call answers "
+            "with where it is known");
+
+    result = lastOf("SELECT ifnull(b, a > 1) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(ifnull<std::string>(&T::b, c(&T::a) > 1)));");
+    REQUIRE(result.warnings.size() == 1);
+
+    // Every condition is one `bool`: a NOT, an IS NULL, a BETWEEN, an IN, a LIKE, an AND.
+    REQUIRE(lastOf("SELECT coalesce(NOT a, 'x') FROM t;").code ==
+            "auto rows = storage.select(as_optional(coalesce<std::string>(not column<T>(&T::a), \"x\")));");
+    REQUIRE(lastOf("SELECT coalesce(a IS NULL, 'x') FROM t;").code ==
+            "auto rows = storage.select(coalesce<std::string>(is_null(&T::a), \"x\"));");
+    REQUIRE(lastOf("SELECT coalesce(a BETWEEN 1 AND 2, 'x') FROM t;").code ==
+            "auto rows = storage.select(as_optional(coalesce<std::string>(between(&T::a, 1, 2), \"x\")));");
+    REQUIRE(lastOf("SELECT coalesce(a IN (1, 2), 'x') FROM t;").code ==
+            "auto rows = storage.select(as_optional(coalesce<std::string>(in(&T::a, {1, 2}), \"x\")));");
+    REQUIRE(lastOf("SELECT coalesce(b LIKE 'x', 'x') FROM t;").code ==
+            "auto rows = storage.select(as_optional(coalesce<std::string>(like(&T::b, \"x\"), \"x\")));");
+    REQUIRE(lastOf("SELECT coalesce(a > 1 AND a < 5, 'x') FROM t;").code ==
+            "auto rows = storage.select(as_optional(coalesce<std::string>(c(&T::a) > 1 and c(&T::a) < 5, "
+            "\"x\")));");
+
+    // Next to a NULL every argument that carries a value carries a `bool`, and that is spelled.
+    result = lastOf("SELECT coalesce(a > 1, NULL) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<bool>(c(&T::a) > 1, nullptr)));");
+    REQUIRE(result.warnings.empty());
+    // A NULLIF answers its first argument, the condition.
+    result = lastOf("SELECT nullif(a > 1, 'x') FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(nullif<bool>(c(&T::a) > 1, \"x\")));");
+    REQUIRE(result.warnings.empty());
+
+    // The EXISTS cast to `bool` is the same type.
+    result = lastOf("SELECT coalesce(b, EXISTS (SELECT b FROM u)) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(&T::b, "
+                           "cast<bool>(exists(select(&U::b))))), from<T>());");
+    REQUIRE(result.warnings.size() == 1);
+    result = lastOf("SELECT coalesce(EXISTS (SELECT b FROM u), 'x') FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<std::string>(cast<bool>(exists(select(&U::b))), "
+                           "\"x\"), from<T>());");
+    REQUIRE(result.warnings.size() == 1);
+    REQUIRE(result.warnings.at(0).message ==
+            "result column computed with `coalesce` comes back as text: sqlite_orm types the call as the common "
+            "C++ type of its arguments, and an EXISTS cast to `bool` next to a `const char*` has none, so the call is "
+            "generated as "
+            "`coalesce<std::string>(…)` — a number comes back as its digits. Spell the result type the call answers "
+            "with where it is known");
+    result = lastOf("SELECT coalesce(EXISTS (SELECT b FROM u), NULL) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<bool>(cast<bool>(exists(select(&U::b))), "
+                           "nullptr)), from<T>());");
+    REQUIRE(result.warnings.empty());
+
+    // A call sqlite_orm types itself is typed as the common type of its arguments.
+    result = lastOf("SELECT coalesce(nullif(a > 1, 1), 'y') FROM t;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(coalesce<std::string>(nullif(c(&T::a) > 1, 1), \"y\")));");
+    REQUIRE(result.warnings.size() == 1);
+    REQUIRE(result.warnings.at(0).message ==
+            "result column computed with `coalesce` comes back as text: sqlite_orm types the call as the common "
+            "C++ type of its arguments, and a `nullif` call typed `std::optional<int>` next to a `const char*` has "
+            "none, so the call is generated as "
+            "`coalesce<std::string>(…)` — a number comes back as its digits. Spell the result type the call answers "
+            "with where it is known");
+    result = lastOf("SELECT coalesce(nullif(EXISTS (SELECT b FROM u), 1), 'y') FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(nullif(cast<bool>(exists("
+                           "select(&U::b))), 1), \"y\")), from<T>());");
+    REQUIRE(result.warnings.size() == 1);
+    result = lastOf("SELECT coalesce(nullif(a, 1), 'y') FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(nullif(&T::a, 1), \"y\")));");
+    REQUIRE(result.warnings.size() == 1);
+    REQUIRE(result.warnings.at(0).message ==
+            "result column computed with `coalesce` comes back as text: sqlite_orm types the call as the common "
+            "C++ type of its arguments, and a `nullif` call typed `std::optional<int64_t>` next to a `const char*` has "
+            "none, so the call is generated as "
+            "`coalesce<std::string>(…)` — a number comes back as its digits. Spell the result type the call answers "
+            "with where it is known");
+    REQUIRE(lastOf("SELECT coalesce(ifnull(a, 1), 'y') FROM t;").code ==
+            "auto rows = storage.select(as_optional(coalesce<std::string>(ifnull(&T::a, 1), \"y\")));");
+
+    // A NULLIF is declared the `std::optional` of its arguments' common type, a plain one included:
+    // an `std::optional<int>` next to a nullable column of another type has no common type either.
+    constexpr std::string_view realSchema = "CREATE TABLE t(a INTEGER, b TEXT, r REAL); ";
+    const auto realLastOf = [realSchema](std::string_view sql) {
+        return generateLastOfBatch(std::string(realSchema) + std::string(sql));
+    };
+    result = realLastOf("SELECT coalesce(nullif(a > 1, 1), a) FROM t;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(coalesce<int64_t>(nullif(c(&T::a) > 1, 1), &T::a)));");
+    REQUIRE(result.warnings.empty());
+    result = realLastOf("SELECT coalesce(nullif(a > 1, 1), r) FROM t;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(coalesce<double>(nullif(c(&T::a) > 1, 1), &T::r)));");
+    REQUIRE(result.warnings.empty());
+    result = realLastOf("SELECT coalesce(nullif(1, 2), r) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<double>(nullif(1, 2), &T::r)));");
+    REQUIRE(result.warnings.empty());
+    result = realLastOf("SELECT ifnull(nullif(2, 3), a) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(ifnull<int64_t>(nullif(2, 3), &T::a)));");
+    REQUIRE(result.warnings.empty());
+    // Two conditions make an `std::optional<bool>`, which would read the 7 back as `true`.
+    result = realLastOf("SELECT coalesce(nullif(a > 1, a > 2), 7) FROM t;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(coalesce<int>(nullif(c(&T::a) > 1, c(&T::a) > 2), 7)));");
+    REQUIRE(result.warnings.empty());
+    // Over a nullable column the NULLIF already is that column's `std::optional`.
+    REQUIRE(realLastOf("SELECT coalesce(nullif(a, 1), a) FROM t;").code ==
+            "auto rows = storage.select(coalesce(nullif(&T::a, 1), &T::a));");
+    REQUIRE(realLastOf("SELECT coalesce(nullif('a', 'b'), b) FROM t;").code ==
+            "auto rows = storage.select(coalesce(nullif(\"a\", \"b\"), &T::b));");
+
+    // Where a common type is there, the call is left for sqlite_orm to type.
+    REQUIRE(lastOf("SELECT coalesce(a > 1, 2) FROM t;").code ==
+            "auto rows = storage.select(coalesce(c(&T::a) > 1, 2));");
+    REQUIRE(lastOf("SELECT coalesce(a, a > 1) FROM t;").code ==
+            "auto rows = storage.select(coalesce(&T::a, c(&T::a) > 1));");
+    REQUIRE(lastOf("SELECT coalesce(nullif(a, 1), 2) FROM t;").code ==
+            "auto rows = storage.select(coalesce(nullif(&T::a, 1), 2));");
+}
+
 TEST_CASE("codegen: an EXISTS argument a function is typed by carries its comment") {
     const std::string comment =
         "An EXISTS argument of a function sqlite_orm types by its arguments is generated as "

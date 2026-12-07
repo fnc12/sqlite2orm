@@ -1770,6 +1770,11 @@ TEST_CASE("codegen: a call over an std::unique_ptr aggregate spells the type it 
     result = generateLastOfBatch(realSchema + "SELECT coalesce(max(c), lower(c)) FROM u;");
     REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(max(&U::c), lower(&U::c))));");
     REQUIRE(result.warnings.size() == 1);
+    REQUIRE(result.warnings.at(0).message ==
+            "result column computed with `coalesce` comes back as text: sqlite_orm types the call as the common C++ "
+            "type of its arguments, and a `max` call typed `std::unique_ptr<std::string>` next to a `lower` call typed "
+            "`std::string` has none, so the call is generated as `coalesce<std::string>(…)` — a number comes back "
+            "as its digits. Spell the result type the call answers with where it is known");
 
     result = generateLastOfBatch(realSchema + "SELECT coalesce(sum(b), lower(c)) FROM u;");
     REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(sum(&U::b), lower(&U::c))));");
@@ -1783,6 +1788,13 @@ TEST_CASE("codegen: a call over an std::unique_ptr aggregate spells the type it 
     result = generateLastOfBatch(realSchema + "SELECT coalesce(max(b), randomblob(2)) FROM u;");
     REQUIRE(result.code ==
             "auto rows = storage.select(as_optional(coalesce<std::vector<char>>(max(&U::b), randomblob(2))));");
+    REQUIRE(result.warnings.size() == 1);
+    REQUIRE(result.warnings.at(0).message ==
+            "result column computed with `coalesce` comes back as bytes: sqlite_orm types the call as the common C++ "
+            "type of its arguments, and a `max` call typed `std::unique_ptr<int64_t>` next to a `randomblob` call "
+            "typed `std::vector<char>` has none, so the call is generated as `coalesce<std::vector<char>>(…)` — a "
+            "number comes back as the bytes of its digits. Spell the result type the call answers with where it is "
+            "known");
 
     // The window functions proper and `count`, `avg`, `total` are declared a plain value and reduce.
     result =

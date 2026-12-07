@@ -1417,6 +1417,13 @@ TEST_CASE("codegen: WITH names the result column of a CTE, not a subquery inside
             "constexpr auto c__y = colalias_a{};\n"
             "auto rows = storage.with(cte<cte_0>(\"y\").as(select(sqlite_orm::abs(select(max(&Users::id))) >>= c__y, "
             "from<Users>())), select(column<cte_0>(c__y)));");
+    // Under an operator, where the subquery is quoted with `c()`, the name goes to the whole column too.
+    REQUIRE(generate("WITH c(y) AS (SELECT (SELECT max(id) FROM users) + 1 FROM users) SELECT y FROM c;") ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "constexpr auto c__y = colalias_a{};\n"
+            "auto rows = storage.with(cte<cte_0>(\"y\").as(select(c(select(max(&Users::id))) + 1 >>= c__y, "
+            "from<Users>())), select(column<cte_0>(c__y)));");
 }
 
 TEST_CASE("codegen: WITH legacy_colalias over a CTE read through a table alias names its member as indexed_typedef") {

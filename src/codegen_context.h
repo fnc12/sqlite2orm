@@ -414,8 +414,9 @@ namespace sqlite2orm {
         /**
          *  Set by the WITH generator before it generates the body of a CTE and taken by the first
          *  select entered, the driving SELECT of the CTE: sqlite_orm reads the columns of a CTE off
-         *  that select alone (`get_cte_driving_subselect`), so it alone spells out a star it
-         *  cannot read them off (`cteBodyResultColumns`).
+         *  that select alone (`get_cte_driving_subselect`). The DISTINCT check and the `>>=` column
+         *  names belong to it alone; the star it cannot read the columns off is spelled out in every
+         *  arm of the body (`cteBodyResultColumns`), so the arms keep one column count.
          */
         bool pendingCteDrivingSelect = false;
         /**

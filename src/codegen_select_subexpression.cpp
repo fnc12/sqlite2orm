@@ -244,9 +244,12 @@ namespace sqlite2orm {
         }
 
         // The driving SELECT of a CTE spells out a star sqlite_orm cannot read the CTE's columns
-        // off (see `cteBodyResultColumns`); every other select keeps the result columns written.
+        // off (see `cteBodyResultColumns`), and so does every other arm of a compound body, the
+        // arms of a recursive CTE among them: an arm left with `asterisk<T>()` reads the leading
+        // source alone and gives the compound fewer columns than the driving SELECT spelled out.
+        // Every other select keeps the result columns written.
         const std::vector<SelectColumn> resultColumns =
-            drivesCte ? cteBodyResultColumns(this->context, selectNode, subWarnings) : selectNode.columns;
+            cteBodySelect ? cteBodyResultColumns(this->context, selectNode, subWarnings) : selectNode.columns;
         // sqlite_orm reads the columns of a CTE off its driving SELECT with
         // `extract_colref_expressions()`, which has no overload for a `distinct_t`: the whole
         // `distinct(columns(...))` stands as one numeric alias, and the CTE built over it indexes

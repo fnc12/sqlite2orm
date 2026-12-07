@@ -1587,6 +1587,16 @@ TEST_CASE("codegen: a result column over schema columns of two C++ types spells 
     REQUIRE(result.code == "auto rows = storage.select(coalesce(&T::i, 2.5));");
     REQUIRE(result.warnings.empty());
 
+    // A NULLIF answers with its first argument alone, so only a first argument narrowed by the
+    // second one is spelled.
+    result = generateLastOfBatch("CREATE TABLE t(i INTEGER); SELECT nullif(i, 2.5) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(nullif(&T::i, 2.5));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch("CREATE TABLE t(i INTEGER); SELECT nullif(2.5, i) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(nullif<double>(2.5, &T::i)));");
+    REQUIRE(result.warnings.empty());
+
     // A plain number no wider than the `std::optional` one loses nothing in it.
     result = generateLastOfBatch("CREATE TABLE t(i INTEGER); SELECT coalesce(i, 7) FROM t;");
     REQUIRE(result.code == "auto rows = storage.select(coalesce(&T::i, 7));");

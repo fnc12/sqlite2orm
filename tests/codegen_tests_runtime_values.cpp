@@ -4918,7 +4918,7 @@ TEST_CASE("runtime: a view field over a COALESCE of an integer and a REAL reads 
          {"NULL", "3"}},
         {"CREATE VIEW w AS SELECT coalesce(n, 2.5) AS k FROM t;",
          "struct [[= \"w\"_orm_name]] W {\n"
-         "    double k = 0;\n"
+         "    double k = 0.0;\n"
          "};",
          "make_view<W>(select(coalesce(&T::n, 2.5)))",
          {"4", "4"}},

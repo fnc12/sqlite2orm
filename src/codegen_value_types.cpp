@@ -696,8 +696,13 @@ namespace sqlite2orm {
          *  `std::optional<int64_t>` and read a NULL column as `2`, while
          *  `coalesce(std::optional<int64_t>, std::optional<bool>)` and
          *  `coalesce(bool, std::optional<int64_t>)` are `std::optional<int64_t>` and keep it.
+         *  A NULLIF answers with its first argument or with NULL, never with the second one, so
+         *  only a first argument narrowed by the second loses anything: `nullif(&T::i, 7.5)` reads
+         *  back every value SQLite answers it with, `nullif(7.5, &T::i)` reads the 7.5 as 7.
          */
-        bool commonTypeNarrowsTheNumber(const ArgumentCppType& first, const ArgumentCppType& second) {
+        bool commonTypeNarrowsTheNumber(const ArgumentCppType& first,
+                                        const ArgumentCppType& second,
+                                        std::string_view lowerFunctionName) {
             const auto narrowsTheOther = [](const ArgumentCppType& optionalNumber, const ArgumentCppType& other) {
                 return optionalNumber.kind == ArgumentTypeKind::arithmetic &&
                        !optionalNumber.optionalFieldType.empty() && other.kind == ArgumentTypeKind::arithmetic &&
@@ -705,6 +710,9 @@ namespace sqlite2orm {
                        arithmeticCommonType(optionalNumber.optionalFieldType, other.arithmeticType) !=
                            optionalNumber.optionalFieldType;
             };
+            if (lowerFunctionName == "nullif") {
+                return narrowsTheOther(second, first);
+            }
             return narrowsTheOther(first, second) || narrowsTheOther(second, first);
         }
 
@@ -929,7 +937,7 @@ namespace sqlite2orm {
             for (size_t first = 0; first < types.size() && !clash; ++first) {
                 for (size_t second = first + 1; second < types.size(); ++second) {
                     if (!argumentTypesHaveACommonType(types[first], types[second]) ||
-                        commonTypeNarrowsTheNumber(types[first], types[second])) {
+                        commonTypeNarrowsTheNumber(types[first], types[second], lowerName)) {
                         clash = CommonArgumentTypeClash{types[first], types[second]};
                         break;
                     }

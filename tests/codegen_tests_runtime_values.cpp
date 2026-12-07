@@ -531,6 +531,117 @@ namespace {
     }
 
     /**
+     *  The schema `usersOrdersRowValues` runs statements over: `users` and `orders` share the column
+     *  `name`, the one a USING or a NATURAL join merges.
+     */
+    constexpr std::string_view usersOrdersSchema =
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, tag TEXT); "
+        "CREATE TABLE orders (oid INTEGER PRIMARY KEY, uid INTEGER, name TEXT, amount INTEGER); ";
+
+    /**
+     *  Builds a program around generated statements over `usersOrdersSchema`, with `users` holding
+     *  (1, 'a', 't1'), (2, 'b', 't2'), (3, 'c', NULL) and `orders` holding (10, 1, 'a', 5),
+     *  (11, 2, 'b', 7), (12, 1, 'a', 9), compiles and links it against sqlite_orm, runs it and returns
+     *  the rows each statement came back with: the columns of a row `|` separated, as sqlite3 prints
+     *  them, the rows comma separated, a NULL as `NULL`.
+     */
+    std::vector<std::string> usersOrdersRowValues(const std::vector<std::string>& statements) {
+        std::ostringstream program;
+        program << "#include <sqlite_orm/sqlite_orm.h>\n"
+                   "#include <iostream>\n"
+                   "#include <optional>\n"
+                   "#include <string>\n"
+                   "#include <tuple>\n"
+                   "\n"
+                   "struct Users {\n"
+                   "    std::optional<int64_t> id;\n"
+                   "    std::optional<std::string> name;\n"
+                   "    std::optional<std::string> tag;\n"
+                   "};\n"
+                   "\n"
+                   "struct Orders {\n"
+                   "    std::optional<int64_t> oid;\n"
+                   "    std::optional<int64_t> uid;\n"
+                   "    std::optional<std::string> name;\n"
+                   "    std::optional<int64_t> amount;\n"
+                   "};\n"
+                   "\n"
+                   "template<class V>\n"
+                   "void printValue(const V& value) {\n"
+                   "    std::cout << value;\n"
+                   "}\n"
+                   "\n"
+                   "template<class V>\n"
+                   "void printValue(const std::optional<V>& value) {\n"
+                   "    value ? printValue(*value) : void(std::cout << \"NULL\");\n"
+                   "}\n"
+                   "\n"
+                   "template<class... V>\n"
+                   "void printValue(const std::tuple<V...>& value) {\n"
+                   "    const char* separator = \"\";\n"
+                   "    std::apply([&](const auto&... column) {\n"
+                   "        ((std::cout << separator, printValue(column), separator = \"|\"), ...);\n"
+                   "    }, value);\n"
+                   "}\n"
+                   "\n"
+                   "int main() {\n"
+                   "    using namespace sqlite_orm;\n"
+                   "    auto storage = make_storage(\"\",\n"
+                   "        make_table(\"users\", make_column(\"id\", &Users::id, primary_key()), "
+                   "make_column(\"name\", &Users::name), make_column(\"tag\", &Users::tag)),\n"
+                   "        make_table(\"orders\", make_column(\"oid\", &Orders::oid, primary_key()), "
+                   "make_column(\"uid\", &Orders::uid), make_column(\"name\", &Orders::name), "
+                   "make_column(\"amount\", &Orders::amount)));\n"
+                   "    storage.sync_schema();\n"
+                   "    storage.replace(Users{1, \"a\", \"t1\"});\n"
+                   "    storage.replace(Users{2, \"b\", \"t2\"});\n"
+                   "    storage.replace(Users{3, \"c\", std::nullopt});\n"
+                   "    storage.replace(Orders{10, 1, \"a\", 5});\n"
+                   "    storage.replace(Orders{11, 2, \"b\", 7});\n"
+                   "    storage.replace(Orders{12, 1, \"a\", 9});\n";
+        for (const auto& statement: statements) {
+            program << "    {\n        " << statement
+                    << "\n        const char* separator = \"\";\n"
+                       "        for(const auto& row: rows) {\n"
+                       "            std::cout << separator;\n"
+                       "            printValue(row);\n"
+                       "            separator = \",\";\n"
+                       "        }\n"
+                       "        std::cout << '\\n';\n    }\n";
+        }
+        program << "    return 0;\n"
+                   "}\n";
+
+        const TempBuildDir dir;
+        const std::filesystem::path cpppath = dir.write("users_orders.cpp", program.str());
+        const std::filesystem::path binpath = dir.file("users_orders");
+        const std::filesystem::path outpath = dir.file("users_orders.out");
+
+        std::ostringstream cmd;
+        cmd << TempBuildDir::compilerCommand();
+        cmd << ' ' << cpppath.string();
+        cmd << ' ' << TempBuildDir::sqlite3LinkFlags() << " -o " << binpath.string();
+        cmd << " && " << binpath.string() << " > " << outpath.string();
+        cmd << " 2>&1";
+
+        const int exitCode = TempBuildDir::run(cmd.str());
+        std::vector<std::string> rows;
+        {
+            std::ifstream out(outpath);
+            for (std::string line; std::getline(out, line);) {
+                rows.push_back(line);
+            }
+        }
+        if (exitCode != 0) {
+            WARN("building the generated statements failed (exit " << exitCode
+                                                                   << "); ensure c++, sqlite_orm headers and "
+                                                                      "libsqlite3 are usable");
+        }
+        REQUIRE(exitCode == 0);
+        return rows;
+    }
+
+    /**
      *  Builds a program around generated select statements over `t(i INTEGER NOT NULL, bo
      *  BOOLEAN)` holding the one row (7, NULL), compiles and links it against sqlite_orm, runs it
      *  and returns the value each statement came back with, a NULL as `NULL`.
@@ -3281,8 +3392,9 @@ TEST_CASE("runtime: a star over a table alias in a CTE returns SQLite's rows") {
             "auto rows = storage.with_recursive(cte<cte_0>(&T::Id, "
             "&T::Name).as(union_all(select(columns(alias_column<alias_a<T>>(&T::Id), "
             "alias_column<alias_a<T>>(&T::Name)), where(alias_column<alias_a<T>>(&T::Id) == 1)), "
-            "select(asterisk<alias_a<T>>(), join<cte_0>(on(alias_column<alias_a<T>>(&T::Id) == column<cte_0>(&T::Id) + "
-            "1))))), select(column<cte_0>(&T::Name)));",
+            "select(columns(alias_column<alias_a<T>>(&T::Id), alias_column<alias_a<T>>(&T::Name)), "
+            "join<cte_0>(on(alias_column<alias_a<T>>(&T::Id) == column<cte_0>(&T::Id) + 1))))), "
+            "select(column<cte_0>(&T::Name)));",
             "using namespace sqlite_orm::literals;\n"
             "using cte_0 = decltype(1_ctealias);\n"
             "constexpr auto c__a = colalias_a{};\n"
@@ -3491,6 +3603,74 @@ TEST_CASE("runtime: a bare star over a join in a CTE returns the columns of ever
             });
     REQUIRE(correlatedRowValues(statements) ==
             std::vector<std::string>{"100,200,NULL", "1,2", "100,200,NULL", "100,200", "9"});
+}
+
+// `users` and `orders` share `name`, so a USING or a NATURAL join merges it and the CTE reads one
+// `name` where the source columns hold two (card 649). Every arm of a compound body spells its star
+// out the way the driving SELECT does: an arm left with `asterisk<Users>()` gave the UNION fewer
+// columns than the driving SELECT, and SQLite refused to prepare it. Expected rows checked against
+// sqlite3 3.51 over the same rows.
+TEST_CASE("runtime: a bare star over a join merging a shared column in a CTE returns SQLite's rows") {
+    const std::string schema(usersOrdersSchema);
+    const std::string onJoin = "SELECT * FROM users JOIN orders ON orders.uid = users.id";
+    const std::string usingJoin = "SELECT * FROM users LEFT JOIN orders USING(name)";
+    const std::vector<std::string> statements{
+        generateLastOfBatch(schema + "WITH c AS (" + usingJoin + ") SELECT * FROM c ORDER BY oid;").code,
+        generateLastOfBatch(schema +
+                            "WITH c AS (SELECT * FROM users NATURAL JOIN orders) SELECT * FROM c ORDER BY oid;")
+            .code,
+        generateLastOfBatch(schema + "WITH c AS (" + onJoin + " UNION ALL " + onJoin +
+                            ") SELECT * FROM c ORDER BY oid;")
+            .code,
+        generateLastOfBatch(schema + "WITH c AS (" + onJoin + " UNION " + onJoin + ") SELECT * FROM c ORDER BY oid;")
+            .code,
+        generateLastOfBatch(schema + "WITH c AS (" + usingJoin + " UNION ALL " + usingJoin +
+                            " WHERE users.id = 1) SELECT * FROM c ORDER BY oid;")
+            .code,
+        generateLastOfBatch(schema +
+                            "WITH c AS (SELECT * FROM users AS x JOIN users USING(id) UNION ALL SELECT * "
+                            "FROM users AS x JOIN users USING(id) WHERE x.id = 2) SELECT * FROM c ORDER BY id;")
+            .code,
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const std::string onColumns = "select(columns(&Users::id, &Users::name, &Users::tag, &Orders::oid, &Orders::uid, "
+                                  "&Orders::name, &Orders::amount), join<Orders>(on(c(&Orders::uid) == &Users::id)))";
+    const std::string usingColumns = "select(columns(&Users::id, &Users::name, &Users::tag, &Orders::oid, "
+                                     "&Orders::uid, &Orders::amount), left_join<Orders>(using_(&Orders::name))";
+    const std::string aliasColumns =
+        "select(columns(alias_column<alias_a<Users>>(&Users::id), alias_column<alias_a<Users>>(&Users::name), "
+        "alias_column<alias_a<Users>>(&Users::tag), &Users::name, &Users::tag), join<Users>(using_(&Users::id))";
+    const std::string byOid = "select(asterisk<cte_0>(), order_by(column<cte_0>(&Orders::oid))));";
+    REQUIRE(
+        statements ==
+        std::vector<std::string>{
+            prefix + "auto rows = storage.with(cte<cte_0>().as(" + usingColumns + ")), " + byOid,
+            prefix +
+                "auto rows = storage.with(cte<cte_0>().as(select(columns(&Users::id, &Users::name, "
+                "&Users::tag, &Orders::oid, &Orders::uid, &Orders::amount), natural_join<Orders>())), " +
+                byOid,
+            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(" + onColumns + ", " + onColumns + ")), " +
+                byOid,
+            prefix + "auto rows = storage.with(cte<cte_0>().as(union_(" + onColumns + ", " + onColumns + ")), " + byOid,
+            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(" + usingColumns + "), " + usingColumns +
+                ", where(c(&Users::id) == 1)))), " + byOid,
+            prefix +
+                "auto rows = storage.with(cte<cte_0>(&Users::id, &Users::name, &Users::tag, std::ignore, "
+                "std::ignore).as(union_all(" +
+                aliasColumns + "), " + aliasColumns +
+                ", where(alias_column<alias_a<Users>>(&Users::id) == 2)))), select(asterisk<cte_0>(), "
+                "order_by(column<cte_0>(&Users::id))));",
+        });
+    REQUIRE(usersOrdersRowValues(statements) ==
+            std::vector<std::string>{
+                "3|c|NULL|NULL|NULL|NULL,1|a|t1|10|1|5,2|b|t2|11|2|7,1|a|t1|12|1|9",
+                "1|a|t1|10|1|5,2|b|t2|11|2|7,1|a|t1|12|1|9",
+                "1|a|t1|10|1|a|5,1|a|t1|10|1|a|5,2|b|t2|11|2|b|7,2|b|t2|11|2|b|7,1|a|t1|12|1|a|9,1|a|t1|12|1|a|9",
+                "1|a|t1|10|1|a|5,2|b|t2|11|2|b|7,1|a|t1|12|1|a|9",
+                "3|c|NULL|NULL|NULL|NULL,1|a|t1|10|1|5,1|a|t1|10|1|5,2|b|t2|11|2|7,1|a|t1|12|1|9,1|a|t1|12|1|9",
+                "1|a|t1|a|t1,2|b|t2|b|t2,2|b|t2|b|t2,3|c|NULL|c|NULL",
+            });
 }
 
 // `match_t` holds the field it compares, and sqlite_orm walks only the pattern argument of it, so

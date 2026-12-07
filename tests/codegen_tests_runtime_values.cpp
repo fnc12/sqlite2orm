@@ -388,6 +388,12 @@ namespace {
                    "    }\n"
                    "}\n"
                    "\n"
+                   // `asterisk<cte_0>()` over a CTE of one column reads its row as a tuple of one.
+                   "template<class V>\n"
+                   "void printValue(const std::tuple<V>& value) {\n"
+                   "    printValue(std::get<0>(value));\n"
+                   "}\n"
+                   "\n"
                    "int main() {\n"
                    "    using namespace sqlite_orm;\n"
                    "    auto storage = make_storage(\"\",\n"
@@ -3298,6 +3304,63 @@ TEST_CASE("runtime: a star over a table alias in a CTE returns SQLite's rows") {
                                                                         "orig1,orig2,orig3",
                                                                         "orig1,orig2",
                                                                         "orig1,orig2"});
+}
+
+// A DISTINCT in the driving SELECT of a CTE: sqlite_orm reads the columns of a CTE back with
+// `extract_colref_expressions`, which has no overload for a `distinct_t`, and its column names with
+// a collector that leaves a column under DISTINCT unnamed (card 644). One unaliased column is named
+// by the member the CTE is given — a column of the table, one read through an alias, the driving arm
+// of a compound — and an expression keeps its numeric alias; a DISTINCT over a column of another CTE
+// is read by its star. The cross join repeats every name three times, so the rows show the DISTINCT
+// held. Expected rows checked against sqlite3 over the same rows.
+TEST_CASE("runtime: a DISTINCT over one column in the driving SELECT of a CTE returns SQLite's rows") {
+    const std::string schema(correlatedSchema);
+    const std::vector<std::string> statements{
+        generateLastOfBatch(schema + "WITH c AS (SELECT DISTINCT Name FROM t, u) SELECT Name FROM c ORDER BY Name;")
+            .code,
+        generateLastOfBatch(schema +
+                            "WITH c AS (SELECT DISTINCT x.Name FROM t AS x, u) SELECT Name FROM c ORDER BY Name;")
+            .code,
+        generateLastOfBatch(schema + "WITH c AS (SELECT DISTINCT TId % 2 FROM u) SELECT * FROM c;").code,
+        generateLastOfBatch(schema + "WITH c AS (SELECT DISTINCT Name FROM t, u UNION ALL SELECT Name FROM t WHERE "
+                                     "Id = 1) SELECT Name FROM c ORDER BY Name;")
+            .code,
+        generateLastOfBatch(
+            schema +
+            "WITH d AS (SELECT Name FROM t, u), c AS (SELECT DISTINCT Name FROM d) SELECT * FROM c ORDER BY 1;")
+            .code,
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>(&T::Name).as(select(distinct(&T::Name), cross_join<U>())), "
+                "select(column<cte_0>(&T::Name), order_by(column<cte_0>(&T::Name))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>(&T::Name).as(select(distinct(alias_column<alias_a<T>>(&T::Name)), "
+                "from<alias_a<T>, U>())), select(column<cte_0>(&T::Name), order_by(column<cte_0>(&T::Name))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>().as(select(distinct(c(&U::TId) % 2))), "
+                "select(asterisk<cte_0>()));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>(&T::Name).as(union_all(select(distinct(&T::Name), "
+                "cross_join<U>()), select(&T::Name, where(c(&T::Id) == 1)))), select(column<cte_0>(&T::Name), "
+                "order_by(column<cte_0>(&T::Name))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "using cte_1 = decltype(2_ctealias);\n"
+                "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(&T::Name, cross_join<U>())), "
+                "cte<cte_1>().as(select(distinct(column<cte_0>(&T::Name))))), select(asterisk<cte_1>(), "
+                "order_by(1)));",
+            });
+    REQUIRE(correlatedRowValues(statements) == std::vector<std::string>{"orig1,orig2,orig3",
+                                                                        "orig1,orig2,orig3",
+                                                                        "1,0",
+                                                                        "orig1,orig1,orig2,orig3",
+                                                                        "orig1,orig2,orig3"});
 }
 
 // A bare `*` read through an alias in the driving SELECT of a CTE stands for the columns SQLite

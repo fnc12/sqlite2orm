@@ -247,6 +247,24 @@ namespace sqlite2orm {
         // off (see `cteBodyResultColumns`); every other select keeps the result columns written.
         const std::vector<SelectColumn> resultColumns =
             drivesCte ? cteBodyResultColumns(this->context, selectNode, subWarnings) : selectNode.columns;
+        // sqlite_orm reads the columns of a CTE off its driving SELECT with
+        // `extract_colref_expressions()`, which has no overload for a `distinct_t`: the whole
+        // `distinct(columns(...))` stands as one numeric alias, and the CTE built over it indexes
+        // past that one-element tuple. The column names come out of the same select through
+        // `cte_column_names_collector<distinct_t>`, which serializes the DISTINCT with the column
+        // and leaves the column unnamed. A DISTINCT over one unaliased result column is the form
+        // that survives both — an expression under its numeric alias, a column under the member
+        // the CTE is given below — while a `*`, several columns, an alias or a CTE column list do not.
+        const bool distinctDrivesCte = drivesCte && selectNode.distinct;
+        if (distinctDrivesCte && (resultColumns.size() != 1u || !resultColumns.front().expression ||
+                                  !resultColumns.front().alias.empty() || !anchorCteBindings.empty())) {
+            subWarnings.push_back(sourceSpanWarning(
+                "DISTINCT in the driving SELECT of a CTE is mapped to sqlite_orm only over a single result column "
+                "with no alias and no CTE column list: sqlite_orm reads the columns of a CTE with "
+                "extract_colref_expressions(), which declares no overload for distinct(...)",
+                selectNode));
+            return CodeGenResult{{}, std::move(subDecisionPoints), std::move(subWarnings)};
+        }
 
         auto expressionCode = [&](const AstNode& node) -> std::string {
             auto result = this->coordinator.generateNode(node);
@@ -429,6 +447,12 @@ namespace sqlite2orm {
                 }
                 columnPart += ")";
             }
+        }
+        if (collectsAliasColumnMembers && distinctDrivesCte &&
+            this->context.anchorCteAliasColumnMembers.front().empty()) {
+            // The collector leaves a column under DISTINCT unnamed, and sqlite_orm then finds no
+            // column of that name when the CTE is read; the member names it instead.
+            this->context.anchorCteAliasColumnMembers.front() = this->context.anchorCteColumnMembers.front();
         }
         if (collectsAliasColumnMembers) {
             this->context.collectingAnchorCteAliasColumnMembers = false;

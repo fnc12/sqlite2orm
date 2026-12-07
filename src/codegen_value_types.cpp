@@ -685,19 +685,25 @@ namespace sqlite2orm {
 
         /**
          *  Whether the common type `std::common_type` reduces these two argument types to is an
-         *  `std::optional<bool>` that one of them carries a wider number than. That is the type of
-         *  an `std::optional<bool>` next to any plain number but a `bool` — a NOT NULL column or a
-         *  constant: the number converts into the `std::optional<bool>`, and nothing converts back.
-         *  The value read through it is then a `bool`, and SQLite's `7` comes back as `true`.
+         *  `std::optional` of a number that the other one carries a wider number than. That is the
+         *  type of an `std::optional` next to any plain number — a NOT NULL column or a constant —
+         *  that `arithmeticCommonType` takes past it: the number converts into the
+         *  `std::optional`, and nothing converts back. The value read through it is then the
+         *  narrower number, so SQLite's `7` comes back as `true` and its `2.5` as `2`.
          *  Checked against the pinned headers: `coalesce(int64_t, std::optional<bool>)` and
-         *  `coalesce(std::optional<bool>, 7)` are `std::optional<bool>`, while
+         *  `coalesce(std::optional<bool>, 7)` are `std::optional<bool>`, and
+         *  `coalesce(std::optional<int64_t>, 2.5)` and `ifnull(std::optional<int64_t>, 2.5)` are
+         *  `std::optional<int64_t>` and read a NULL column as `2`, while
          *  `coalesce(std::optional<int64_t>, std::optional<bool>)` and
          *  `coalesce(bool, std::optional<int64_t>)` are `std::optional<int64_t>` and keep it.
          */
-        bool commonTypeNarrowsToBool(const ArgumentCppType& first, const ArgumentCppType& second) {
-            const auto narrowsTheOther = [](const ArgumentCppType& optionalBool, const ArgumentCppType& other) {
-                return optionalBool.optionalFieldType == "bool" && other.kind == ArgumentTypeKind::arithmetic &&
-                       other.optionalFieldType.empty() && other.arithmeticType != "bool";
+        bool commonTypeNarrowsTheNumber(const ArgumentCppType& first, const ArgumentCppType& second) {
+            const auto narrowsTheOther = [](const ArgumentCppType& optionalNumber, const ArgumentCppType& other) {
+                return optionalNumber.kind == ArgumentTypeKind::arithmetic &&
+                       !optionalNumber.optionalFieldType.empty() && other.kind == ArgumentTypeKind::arithmetic &&
+                       other.optionalFieldType.empty() &&
+                       arithmeticCommonType(optionalNumber.optionalFieldType, other.arithmeticType) !=
+                           optionalNumber.optionalFieldType;
             };
             return narrowsTheOther(first, second) || narrowsTheOther(second, first);
         }
@@ -730,8 +736,8 @@ namespace sqlite2orm {
 
         /**
          *  The type `std::common_type` reduces two argument types to, for a pair that has one and
-         *  does not narrow to an `std::optional<bool>` — see `argumentTypesHaveACommonType` and
-         *  `commonTypeNarrowsToBool`: the other one next to a NULL, the `std::optional` one where
+         *  does not narrow to an `std::optional` of a smaller number — see `argumentTypesHaveACommonType` and
+         *  `commonTypeNarrowsTheNumber`: the other one next to a NULL, the `std::optional` one where
          *  one of them is read back through one — the plain value converts into it, and an
          *  `std::optional<bool>` into the wider `std::optional` —, and the wider number otherwise.
          */
@@ -808,7 +814,7 @@ namespace sqlite2orm {
 
         /**
          *  The first pair of a call's reduced arguments that has no common C++ type, or one whose
-         *  common type is an `std::optional<bool>` that drops the number the other carries.
+         *  common type is an `std::optional` that drops the number the other carries.
          */
         struct CommonArgumentTypeClash {
             ArgumentCppType first;
@@ -911,13 +917,19 @@ namespace sqlite2orm {
             }
             // The first pair without a common type is the one the report names; a COALESCE can
             // be written with more arguments than two, and every pair of them has to reduce. A
-            // pair whose common type is an `std::optional<bool>` below the number one of them
-            // carries counts as one without: spelling the number keeps the value it would lose.
+            // pair whose common type is an `std::optional` below the number one of them carries
+            // counts as one without: spelling the number keeps the value it would lose.
+            const bool everyPairReduces =
+                std::all_of(types.begin(), types.end(), [&types](const ArgumentCppType& left) {
+                    return std::all_of(types.begin(), types.end(), [&left](const ArgumentCppType& right) {
+                        return &left == &right || argumentTypesHaveACommonType(left, right);
+                    });
+                });
             std::optional<CommonArgumentTypeClash> clash;
             for (size_t first = 0; first < types.size() && !clash; ++first) {
                 for (size_t second = first + 1; second < types.size(); ++second) {
                     if (!argumentTypesHaveACommonType(types[first], types[second]) ||
-                        commonTypeNarrowsToBool(types[first], types[second])) {
+                        commonTypeNarrowsTheNumber(types[first], types[second])) {
                         clash = CommonArgumentTypeClash{types[first], types[second]};
                         break;
                     }
@@ -944,11 +956,15 @@ namespace sqlite2orm {
                 }
                 if (widest.empty()) {
                     widest = std::string(valueType);
-                } else if (holdsPointer && type.kind == ArgumentTypeKind::arithmetic &&
+                } else if ((holdsPointer || everyPairReduces) && type.kind == ArgumentTypeKind::arithmetic &&
                            cppFieldTypeKind(widest) == ArgumentTypeKind::arithmetic) {
                     // A pointer makes the call spell a type sqlite_orm would otherwise reduce the
                     // values to itself, and it reduces an `int64_t` next to a `double` to the
-                    // `double`: `coalesce(sum(b), 1.5)` is `coalesce<double>`, not text.
+                    // `double`: `coalesce(sum(b), 1.5)` is `coalesce<double>`, not text. So does an
+                    // `std::optional` narrower than a plain number beside it, the one clash left
+                    // where every pair reduces: `coalesce(i, 2.5)` over a nullable INTEGER is
+                    // `coalesce<double>`, the type sqlite_orm gives `coalesce(n, 2.5)` over a NOT
+                    // NULL one.
                     widest = std::string(arithmeticCommonType(widest, valueType));
                 } else {
                     widest = widerInferredCppType(widest, valueType);

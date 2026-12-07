@@ -1572,6 +1572,26 @@ TEST_CASE("codegen: a result column over schema columns of two C++ types spells 
     REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<double>(&T::f, 2.5)));");
     REQUIRE(result.warnings.empty());
 
+    // So is any other `std::optional` next to a wider plain number: `coalesce(&T::i, 2.5)` is an
+    // `std::optional<int64_t>`, which reads the 2.5 back as 2. The call spells the `double`
+    // sqlite_orm gives the same call over a NOT NULL column.
+    result = generateLastOfBatch("CREATE TABLE t(i INTEGER); SELECT coalesce(i, 2.5) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<double>(&T::i, 2.5)));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch("CREATE TABLE t(i INTEGER); SELECT ifnull(i, 2.5) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(ifnull<double>(&T::i, 2.5)));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch("CREATE TABLE t(i INTEGER NOT NULL); SELECT coalesce(i, 2.5) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce(&T::i, 2.5));");
+    REQUIRE(result.warnings.empty());
+
+    // A plain number no wider than the `std::optional` one loses nothing in it.
+    result = generateLastOfBatch("CREATE TABLE t(i INTEGER); SELECT coalesce(i, 7) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce(&T::i, 7));");
+    REQUIRE(result.warnings.empty());
+
     // A plain `bool` next to it keeps the `std::optional<bool>`, which loses nothing, and so does
     // a plain `bool` next to a nullable number, whose common type is the nullable number.
     result = generateLastOfBatch("CREATE TABLE t(b BOOLEAN NOT NULL, f BOOLEAN); SELECT coalesce(b, f) FROM t;");

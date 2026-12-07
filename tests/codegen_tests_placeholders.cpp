@@ -912,6 +912,13 @@ TEST_CASE("codegen: a subquery as a whole column of a CTE leaves the statement o
             "constexpr auto c__y = colalias_a{};\n"
             "auto rows = storage.with(cte<cte_0>(\"y\").as(select(c(select(&U::b)) + 1 >>= c__y, from<T>())), "
             "select(column<cte_0>(c__y)));");
+    // A column list names the same column, not the subquery under the operator.
+    REQUIRE(generate("WITH x(v) AS (SELECT (SELECT b FROM u) + 1 FROM t) SELECT v FROM x") ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "constexpr auto x__v = colalias_a{};\n"
+            "auto rows = storage.with(cte<cte_0>(\"v\").as(select(c(select(&U::b)) + 1 >>= x__v, from<T>())), "
+            "select(column<cte_0>(x__v)));");
     REQUIRE(generate("WITH c AS (SELECT a FROM t WHERE a > (SELECT b FROM u)) SELECT a FROM c") ==
             "using namespace sqlite_orm::literals;\n"
             "using cte_0 = decltype(1_ctealias);\n"

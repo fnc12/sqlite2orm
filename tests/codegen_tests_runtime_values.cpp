@@ -3051,7 +3051,7 @@ TEST_CASE("runtime: a CTE column named by AS returns SQLite's rows") {
 
 // An expression a CTE names by `AS` is read through no member, so the outer reference to it named
 // `&Users::m`, a member `Users` does not declare, and the statement did not compile (card 474); the
-// CTE now declares its column list. sqlite3 3.51 answers 20,30 / 1,2,3 / 10,20,30 / 1,2,3 / 3,3,3.
+// CTE now declares its column list. sqlite3 3.51 answers 20,30 / 1,2,3 / 10,20,30 / 1,2,3 / 3,3,3 / 4,4,4.
 TEST_CASE("runtime: a CTE column naming an expression by AS returns SQLite's rows") {
     const std::vector<std::string> statements{
         generate("WITH c AS (SELECT a * 10 AS m, a AS k FROM users) SELECT m FROM c WHERE k > 1;"),
@@ -3059,6 +3059,7 @@ TEST_CASE("runtime: a CTE column naming an expression by AS returns SQLite's row
         generate("WITH c AS (SELECT a * 10 AS m, a + 1 FROM users) SELECT m FROM c;"),
         generate("WITH RECURSIVE c AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM c WHERE n < 3) SELECT n FROM c;"),
         generate("WITH c(y) AS (SELECT abs((SELECT max(a) FROM users)) FROM users) SELECT y FROM c;"),
+        generate("WITH c(y) AS (SELECT (SELECT max(a) FROM users) + 1 FROM users) SELECT y FROM c;"),
     };
     REQUIRE(statements ==
             std::vector<std::string>{
@@ -3089,8 +3090,14 @@ TEST_CASE("runtime: a CTE column naming an expression by AS returns SQLite's row
                 "constexpr auto c__y = colalias_a{};\n"
                 "auto rows = storage.with(cte<cte_0>(\"y\").as(select(sqlite_orm::abs(select(max(&Users::a))) >>= "
                 "c__y, from<Users>())), select(column<cte_0>(c__y)));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "constexpr auto c__y = colalias_a{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"y\").as(select(c(select(max(&Users::a))) + 1 >>= c__y, "
+                "from<Users>())), select(column<cte_0>(c__y)));",
             });
-    REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"20,30", "1,2,3", "10,20,30", "1,2,3", "3,3,3"});
+    REQUIRE(selectedRowValues(statements) ==
+            std::vector<std::string>{"20,30", "1,2,3", "10,20,30", "1,2,3", "3,3,3", "4,4,4"});
 }
 
 // A FROM reading one CTE under several names reads each aliased source through an alias of its own,

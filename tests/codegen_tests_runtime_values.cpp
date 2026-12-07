@@ -4836,6 +4836,40 @@ TEST_CASE("runtime: a self-join of a plain and an aliased source returns SQLite'
     REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"1,2", "2,3", "1,2", "1,2"});
 }
 
+// Two aliased sources of one table joined to each other, a plain source of it between them or not.
+// The inferred FROM lost a source of `t` to `join<alias_b<T>>` — sqlite_orm drops the first
+// collected `t` for every join of it — and each select threw `SQL logic error` (card 643). Expected
+// rows checked against sqlite3 3.51 over the same rows.
+TEST_CASE("runtime: a self-join of two aliased sources returns SQLite's rows") {
+    const std::string schema(correlatedSchema);
+    const std::vector<std::string> statements{
+        generateLastOfBatch(schema + "SELECT z.Name FROM t AS x JOIN t AS z USING(Id) WHERE x.Id > 1;").code,
+        generateLastOfBatch(schema + "SELECT z.Name FROM t AS x JOIN t ON t.Id = x.Id + 1 JOIN t AS z USING(Id);").code,
+        generateLastOfBatch(schema + "SELECT z.Name FROM t AS x JOIN t ON t.Id = x.Id + 1 JOIN t AS z ON z.Id = x.Id;")
+            .code,
+        generateLastOfBatch(schema + "SELECT z.Name FROM t AS x LEFT JOIN t AS z ON z.Id = x.Id + 1 ORDER BY x.Id;")
+            .code,
+        generateLastOfBatch(schema + "SELECT count(*) FROM t AS x JOIN t AS z ON z.Id > x.Id;").code,
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(alias_column<alias_b<T>>(&T::Name), from<alias_a<T>>(), "
+                "join<alias_b<T>>(using_(&T::Id)), where(alias_column<alias_a<T>>(&T::Id) > 1));",
+                "auto rows = storage.select(alias_column<alias_b<T>>(&T::Name), from<alias_a<T>>(), "
+                "join<T>(on(c(&T::Id) == alias_column<alias_a<T>>(&T::Id) + 1)), join<alias_b<T>>(using_(&T::Id)));",
+                "auto rows = storage.select(alias_column<alias_b<T>>(&T::Name), from<alias_a<T>>(), "
+                "join<T>(on(c(&T::Id) == alias_column<alias_a<T>>(&T::Id) + 1)), "
+                "join<alias_b<T>>(on(alias_column<alias_b<T>>(&T::Id) == alias_column<alias_a<T>>(&T::Id))));",
+                "auto rows = storage.select(alias_column<alias_b<T>>(&T::Name), from<alias_a<T>>(), "
+                "left_join<alias_b<T>>(on(alias_column<alias_b<T>>(&T::Id) == alias_column<alias_a<T>>(&T::Id) + 1)), "
+                "order_by(alias_column<alias_a<T>>(&T::Id)));",
+                "auto rows = storage.select(count<alias_a<T>>(), from<alias_a<T>>(), "
+                "join<alias_b<T>>(on(alias_column<alias_b<T>>(&T::Id) > alias_column<alias_a<T>>(&T::Id))));",
+            });
+    REQUIRE(correlatedRowValues(statements) ==
+            std::vector<std::string>{"orig2,orig3", "orig1,orig2", "orig1,orig2", "orig2,orig3,NULL", "3"});
+}
+
 namespace {
 
     /**

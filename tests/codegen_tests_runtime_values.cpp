@@ -4771,11 +4771,12 @@ namespace {
     /**
      *  Runs `schemaSql` — the tables, the view `w` and its rows — through the C API into a file
      *  database, then reads the column `k` of every row of `w` back through the generated
-     *  `viewStruct` and returns one line per row, `NULL` for an empty `std::optional`. The struct is mapped with `make_table("w", …)`,
-     *  which reads a view as it reads a table: the `make_view` the generated code maps it with is
-     *  C++26 reflection, which the compiler the tests run on does not have, so the annotation
-     *  naming the view is left off the struct here. What is pinned is the field type — the one
-     *  the generated code reads the value SQLite stores into.
+     *  `viewStruct` and returns one line per row, `NULL` for an empty `std::optional`. The struct
+     *  is mapped with `make_table("w", …)`, which reads a view as it reads a table: the
+     *  `make_view` the generated code maps it with is C++26 reflection, which the compiler the
+     *  tests run on does not have, so the annotation naming the view is left off the struct
+     *  here. What is pinned is the field type — the one the generated code reads the value
+     *  SQLite stores into.
      */
     std::vector<std::string> viewFieldValues(std::string_view schemaSql, std::string viewStruct) {
         const TempBuildDir dir;
@@ -4877,14 +4878,15 @@ TEST_CASE("runtime: a view field over a double-quoted string reads the string ba
             std::vector<std::string>{"abc"});
 }
 
-// A view field over a COALESCE or an IFNULL is the type sqlite_orm reads the call back as, the common
-// one of the arguments: over the rows (i, n, r) = (NULL, 4, NULL) and (3, 4, 1.5) sqlite3 3.51.0
-// answers 2.5,3 for `coalesce(i, 2.5)`, `ifnull(i, 2.5)` and `coalesce(nullif(i, 'x'), 2.5)`,
-// NULL,3 for `coalesce(nullif(i, 'x'), r)` and 4,4 for `coalesce(n, 2.5)`. The field used to take
-// the type of the first argument — an `int64_t` that read the 2.5 back as 2 (card 624).
+// A view field over a COALESCE, an IFNULL or an IIF is the type sqlite_orm reads the call back as,
+// the common one of the arguments: over the rows (i, n, r, c) = (NULL, 4, NULL, 0) and
+// (3, 4, 1.5, 1) sqlite3 3.51.0 answers 2.5,3 for `coalesce(i, 2.5)`, `ifnull(i, 2.5)`,
+// `coalesce(nullif(i, 'x'), 2.5)` and `iif(c, i, 2.5)`, NULL,3 for `coalesce(nullif(i, 'x'), r)`,
+// 4,3 for `coalesce(i, n, 2.5)` and 4,4 for `coalesce(n, 2.5)`. The field used to take the type of
+// the first argument — an `int64_t` that read the 2.5 back as 2 (card 624).
 TEST_CASE("runtime: a view field over a COALESCE of an integer and a REAL reads the REAL back") {
-    constexpr std::string_view table = "CREATE TABLE t(i INTEGER, n INTEGER NOT NULL, r REAL); ";
-    constexpr std::string_view rows = " INSERT INTO t VALUES (NULL, 4, NULL), (3, 4, 1.5);";
+    constexpr std::string_view table = "CREATE TABLE t(i INTEGER, n INTEGER NOT NULL, r REAL, c INTEGER); ";
+    constexpr std::string_view rows = " INSERT INTO t VALUES (NULL, 4, NULL, 0), (3, 4, 1.5, 1);";
     struct Case {
         std::string_view view;
         std::string viewStruct;
@@ -4916,6 +4918,18 @@ TEST_CASE("runtime: a view field over a COALESCE of an integer and a REAL reads 
          "};",
          "make_view<W>(select(coalesce(nullif<int64_t>(&T::i, \"x\"), &T::r)))",
          {"NULL", "3"}},
+        {"CREATE VIEW w AS SELECT iif(c, i, 2.5) AS k FROM t;",
+         "struct [[= \"w\"_orm_name]] W {\n"
+         "    std::optional<double> k;\n"
+         "};",
+         "make_view<W>(select(iif<double>(&T::c, &T::i, 2.5)))",
+         {"2.5", "3"}},
+        {"CREATE VIEW w AS SELECT coalesce(i, n, 2.5) AS k FROM t;",
+         "struct [[= \"w\"_orm_name]] W {\n"
+         "    std::optional<double> k;\n"
+         "};",
+         "make_view<W>(select(coalesce<double>(&T::i, &T::n, 2.5)))",
+         {"4", "3"}},
         {"CREATE VIEW w AS SELECT coalesce(n, 2.5) AS k FROM t;",
          "struct [[= \"w\"_orm_name]] W {\n"
          "    double k = 0.0;\n"

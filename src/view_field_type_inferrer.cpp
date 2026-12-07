@@ -88,12 +88,18 @@ namespace sqlite2orm {
         // resolution is `SelectScopeColumns`, shared with the one other model standing
         // outside the scope it asks about — a result column deciding about a scalar
         // subquery nested in it.
+        // A call sqlite_orm types itself is read back as the common type of the arguments it
+        // reduces, not as the one it names the call after: `coalesce(&T::n, 2.5)` over a NOT NULL
+        // INTEGER is a `double`, and a field taking the `int64_t` of `n` would part with it.
         auto spelledOr = [&](std::optional<InferredFieldType> deduced) -> std::optional<InferredFieldType> {
-            const std::string spelledType = functionCallSpelledResultType(functionCall, this->scope.resolver());
-            if (spelledType.empty()) {
+            std::string readType = functionCallSpelledResultType(functionCall, this->scope.resolver());
+            if (readType.empty()) {
+                readType = functionCallReducedValueType(functionCall, this->scope.resolver());
+            }
+            if (readType.empty()) {
                 return deduced;
             }
-            return InferredFieldType{spelledType, deduced && deduced->nullable};
+            return InferredFieldType{std::move(readType), deduced && deduced->nullable};
         };
         if (form->resultType == FunctionResultType::firstArgument) {
             // A scalar MAX or MIN is generated with its first argument cast to the common number

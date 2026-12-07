@@ -1572,6 +1572,63 @@ TEST_CASE("codegen: a result column over schema columns of two C++ types spells 
     REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<double>(&T::f, 2.5)));");
     REQUIRE(result.warnings.empty());
 
+    // So is any other `std::optional` next to a wider plain number: `coalesce(&T::i, 2.5)` is an
+    // `std::optional<int64_t>`, which reads the 2.5 back as 2. The call spells the `double`
+    // sqlite_orm gives the same call over a NOT NULL column.
+    result = generateLastOfBatch("CREATE TABLE t(i INTEGER); SELECT coalesce(i, 2.5) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<double>(&T::i, 2.5)));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch("CREATE TABLE t(i INTEGER); SELECT ifnull(i, 2.5) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(ifnull<double>(&T::i, 2.5)));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch("CREATE TABLE t(i INTEGER NOT NULL); SELECT coalesce(i, 2.5) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce(&T::i, 2.5));");
+    REQUIRE(result.warnings.empty());
+
+    // A NULLIF answers with its first argument alone, so only a first argument narrowed by the
+    // second one is spelled.
+    result = generateLastOfBatch("CREATE TABLE t(i INTEGER); SELECT nullif(i, 2.5) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(nullif(&T::i, 2.5));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch("CREATE TABLE t(i INTEGER); SELECT nullif(2.5, i) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(nullif<double>(2.5, &T::i)));");
+    REQUIRE(result.warnings.empty());
+
+    // An `std::optional<bool>` first keeps the spelled NULLIF it had: the unspelled
+    // `nullif(&T::b, 7)` is an `std::optional<std::optional<bool>>` in the pinned headers.
+    result = generateLastOfBatch("CREATE TABLE t(b BOOLEAN); SELECT nullif(b, 7) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(nullif<bool>(&T::b, 7)));");
+    REQUIRE(result.warnings.empty());
+
+    // The branches of an IIF reduce the same way, and so does every argument of a longer COALESCE:
+    // `iif<double>` reads back the 2.5 sqlite3 3.51 answers over a zero `c`.
+    result = generateLastOfBatch("CREATE TABLE t(c INTEGER, i INTEGER); SELECT iif(c, i, 2.5) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(iif<double>(&T::c, &T::i, 2.5)));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch("CREATE TABLE t(i INTEGER, n INTEGER NOT NULL); SELECT coalesce(i, n, 2.5) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<double>(&T::i, &T::n, 2.5)));");
+    REQUIRE(result.warnings.empty());
+
+    // A pair with no common type is the one reported, even after a narrowing pair: the
+    // `std::optional<int64_t>` next to the 2.5 has one, the text next to either has none.
+    result = generateLastOfBatch("CREATE TABLE t(i INTEGER); SELECT coalesce(i, 2.5, 'z') FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(&T::i, 2.5, \"z\")));");
+    REQUIRE(result.warnings.size() == 1);
+    REQUIRE(result.warnings.at(0).message ==
+            "result column computed with `coalesce` comes back as text: sqlite_orm types the call as the common "
+            "C++ type of its arguments, and a column typed `std::optional<int64_t>` next to a `const char*` has "
+            "none, so the call is generated as `coalesce<std::string>(…)` — a number comes back as its digits. "
+            "Spell the result type the call answers with where it is known");
+
+    // A plain number no wider than the `std::optional` one loses nothing in it.
+    result = generateLastOfBatch("CREATE TABLE t(i INTEGER); SELECT coalesce(i, 7) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce(&T::i, 7));");
+    REQUIRE(result.warnings.empty());
+
     // A plain `bool` next to it keeps the `std::optional<bool>`, which loses nothing, and so does
     // a plain `bool` next to a nullable number, whose common type is the nullable number.
     result = generateLastOfBatch("CREATE TABLE t(b BOOLEAN NOT NULL, f BOOLEAN); SELECT coalesce(b, f) FROM t;");

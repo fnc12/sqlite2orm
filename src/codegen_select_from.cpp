@@ -509,6 +509,56 @@ namespace sqlite2orm {
     }
 
     /**
+     *  The result columns a SELECT that drives no CTE is generated from. A bare `*` over a FROM
+     *  that reads one table under more than one name — `FROM users x JOIN users z ON z.id = x.id
+     *  + 1` — answers the columns of every source, two rows of the table side by side, where
+     *  `get_all<T>()` and `asterisk<T>()` read one of them alone; written that way the leading
+     *  source also lost its alias, and SQLite's four columns came out as two with no word said
+     *  (card 658). Such a star stands for the columns of every source, each written `x.col`, the
+     *  form an explicit list of them has, so the self-join keeps both of its aliases. A star over
+     *  a source whose columns the batch does not declare stays, and `warnings` says it reads the
+     *  leading source alone. Every other select keeps the result columns written: a star over a
+     *  join of different tables is `get_all<T>(join<U>(…))`, the row of the leading table.
+     */
+    std::vector<SelectColumn> selectResultColumns(const CodeGeneratorContext& context,
+                                                  const SelectNode& selectNode,
+                                                  std::vector<CodegenWarning>& warnings) {
+        const bool isStar = selectNode.columns.size() == 1u && !selectNode.columns.front().expression;
+        if (!isStar || !fromClauseReadsTableTwice(context, selectNode.fromClause)) {
+            return selectNode.columns;
+        }
+        if (auto columns = bareStarColumns(context, selectNode)) {
+            return std::move(*columns);
+        }
+        warnings.push_back(
+            sourceSpanWarning("`*` over a self-join reads a source whose columns the batch does not declare: "
+                              "get_all<T>() and asterisk<T>() stand for the leading source alone, so the rows leave "
+                              "out the columns of the sources joined to it",
+                              selectNode));
+        return selectNode.columns;
+    }
+
+    /**
+     *  Whether `fromClause` reads one table — not a CTE, a subquery or a table-valued function —
+     *  under more than one name, aliased or not.
+     */
+    bool fromClauseReadsTableTwice(const CodeGeneratorContext& context, const std::vector<FromClauseItem>& fromClause) {
+        std::unordered_set<std::string> tableKeys;
+        for (const FromClauseItem& item: fromClause) {
+            const FromTableClause& source = item.table;
+            std::string tableKey = normalizeSqlIdentifier(source.tableName);
+            if (source.derivedSelect || !source.tableFunctionArgs.empty() ||
+                context.activeCteTypedefByTableKey.contains(tableKey)) {
+                continue;
+            }
+            if (!tableKeys.insert(std::move(tableKey)).second) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      *  The recordsets of `fromClause` that reach sqlite_orm with no alias written for them,
      *  however they are aliased in the SQL. A bare `*` that `starReadsPlainStruct` reads its
      *  leading source as the plain struct — `get_all<T>()` or `asterisk<T>()` — and

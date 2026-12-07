@@ -253,7 +253,9 @@ namespace sqlite2orm {
             return SpannedCode::takenFrom(result);
         };
 
-        bool isStar = selectNode.columns.size() == 1 && !selectNode.columns.at(0).expression;
+        // A bare `*` over a self-join is generated as the columns it reads (see `selectResultColumns`).
+        const std::vector<SelectColumn> resultColumns = selectResultColumns(this->context, selectNode, selectWarnings);
+        bool isStar = resultColumns.size() == 1 && !resultColumns.at(0).expression;
         const std::optional<std::string> starAlias =
             isStar ? starLeadingSourceAlias(this->context, selectNode) : std::nullopt;
         const bool starReadsPlainStruct = isStar && !starAlias;
@@ -295,11 +297,11 @@ namespace sqlite2orm {
         std::string aliasPreamble;
         const bool cpp20ColumnAliases = this->context.useCpp20ColumnAliasStyle();
         if (!isStar) {
-            if (hasAnyColumnAlias(selectNode.columns)) {
+            if (hasAnyColumnAlias(resultColumns)) {
                 if (cpp20ColumnAliases) {
-                    aliasPreamble = generateCpp20ColumnAliasPreamble(selectNode.columns);
+                    aliasPreamble = generateCpp20ColumnAliasPreamble(resultColumns);
                 } else {
-                    aliasPreamble = generateColumnAliasPreamble(selectNode.columns);
+                    aliasPreamble = generateColumnAliasPreamble(resultColumns);
                 }
             }
             // A result column is what the caller reads back, so it is here — and not in the
@@ -349,25 +351,25 @@ namespace sqlite2orm {
             };
             code = "auto " + rowsVariable + " = storage.select(";
             if (selectNode.distinct) {
-                if (selectNode.columns.size() == 1) {
-                    code += "distinct(" + resultColumnCode(selectNode.columns.at(0)) + ")";
+                if (resultColumns.size() == 1) {
+                    code += "distinct(" + resultColumnCode(resultColumns.at(0)) + ")";
                 } else {
                     code += "distinct(columns(";
-                    for (size_t i = 0; i < selectNode.columns.size(); ++i) {
+                    for (size_t i = 0; i < resultColumns.size(); ++i) {
                         if (i > 0)
                             code += ", ";
-                        code += resultColumnCode(selectNode.columns.at(i));
+                        code += resultColumnCode(resultColumns.at(i));
                     }
                     code += "))";
                 }
-            } else if (selectNode.columns.size() == 1) {
-                code += resultColumnCode(selectNode.columns.at(0));
+            } else if (resultColumns.size() == 1) {
+                code += resultColumnCode(resultColumns.at(0));
             } else {
                 code += "columns(";
-                for (size_t i = 0; i < selectNode.columns.size(); ++i) {
+                for (size_t i = 0; i < resultColumns.size(); ++i) {
                     if (i > 0)
                         code += ", ";
-                    code += resultColumnCode(selectNode.columns.at(i));
+                    code += resultColumnCode(resultColumns.at(i));
                 }
                 code += ")";
             }
@@ -375,7 +377,7 @@ namespace sqlite2orm {
 
         this->context.activeSelectColumnAliases.clear();
         this->context.activeSelectColumnAliasCpp20Vars.clear();
-        for (const auto& column: selectNode.columns) {
+        for (const auto& column: resultColumns) {
             if (!column.alias.empty()) {
                 std::string key = toLowerAscii(stripColumnAliasQuotes(column.alias));
                 this->context.activeSelectColumnAliases[key] = columnAliasTypeName(column.alias);
@@ -674,7 +676,7 @@ namespace sqlite2orm {
             }
             code += ");";
         }
-        if (hasAnyColumnAlias(selectNode.columns)) {
+        if (hasAnyColumnAlias(resultColumns)) {
             if (this->context.useCpp20ColumnAliasStyle()) {
                 if (!aliasPreamble.empty()) {
                     code = aliasPreamble + code;
@@ -682,11 +684,11 @@ namespace sqlite2orm {
                 // Every alias of the select is generated in this style, and the first of them is
                 // where a reader meets it, so that alias is what the hint underlines.
                 this->context.recordComment(
-                    sourceSpanComment(kCommentCpp20ColumnAliases, firstColumnAliasSpan(selectNode.columns)));
+                    sourceSpanComment(kCommentCpp20ColumnAliases, firstColumnAliasSpan(resultColumns)));
             } else {
                 bool hasBuiltin = false;
                 bool hasCustom = false;
-                for (const auto& column: selectNode.columns) {
+                for (const auto& column: resultColumns) {
                     if (column.alias.empty())
                         continue;
                     if (needsCustomAliasStruct(column.alias))
@@ -732,7 +734,7 @@ namespace sqlite2orm {
                 }
             }
         }
-        if (hasAnyColumnAlias(selectNode.columns) && this->context.useCpp20ColumnAliasStyle() &&
+        if (hasAnyColumnAlias(resultColumns) && this->context.useCpp20ColumnAliasStyle() &&
             !this->context.columnAliasStyleOverride) {
             CodeGenerator altGen;
             altGen.context() = selectAltBaseline;

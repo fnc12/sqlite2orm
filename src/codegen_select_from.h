@@ -62,6 +62,10 @@ namespace sqlite2orm {
     std::vector<SelectColumn> cteBodyResultColumns(const CodeGeneratorContext& context,
                                                    const SelectNode& selectNode,
                                                    std::vector<CodegenWarning>& warnings);
+    std::vector<SelectColumn> selectResultColumns(const CodeGeneratorContext& context,
+                                                  const SelectNode& selectNode,
+                                                  std::vector<CodegenWarning>& warnings);
+    bool fromClauseReadsTableTwice(const CodeGeneratorContext& context, const std::vector<FromClauseItem>& fromClause);
     std::vector<std::string> sourcesWrittenWithoutAlias(const CodeGeneratorContext& context,
                                                         const std::vector<FromClauseItem>& fromClause,
                                                         const SelectFromSources& sources,

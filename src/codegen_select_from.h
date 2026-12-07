@@ -6,6 +6,7 @@
 #include <sqlite2orm/codegen_result.h>
 
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -73,6 +74,8 @@ namespace sqlite2orm {
                                    const SelectFromSources& sources,
                                    size_t sourcesNamedByFromClause,
                                    std::string_view starRowType);
+    AstNodePointer
+    usingJoinCondition(const CodeGeneratorContext& context, const SelectNode& selectNode, size_t joinIndex);
     std::vector<std::string> fromSourceTables(const SelectNode& selectNode, const CodeGeneratorContext& context);
     std::vector<ColumnSource> fromColumnSources(const SelectNode& selectNode, CodeGeneratorContext& context);
     std::vector<CodegenWarning> cteReadUnderSeveralNamesWarnings(const SelectNode& selectNode,

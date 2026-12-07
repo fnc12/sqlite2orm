@@ -721,6 +721,65 @@ namespace sqlite2orm {
     }
 
     /**
+     *  The ON a USING of several columns stands for: `l.a = r.a AND l.b = r.b`, generated like any
+     *  other ON. sqlite_orm's `using_()` takes one column, so the columns are compared one by one,
+     *  each through the qualifier its source is read under — an alias the statement gives a
+     *  source is the one name SQLite reads it by, and `c(&T::a) == c(&T::a)` over a self-join
+     *  compares a row with itself. SQLite reads the left column of each name from the leftmost
+     *  source before the join that has it (measured on 3.51.0: `a(x, y) JOIN b(x, z) USING (x)
+     *  JOIN c USING (y, z)` takes `a.y` and `b.z`); where the batch says of no such source that it
+     *  has the column, the source just before the join stands for it.
+     */
+    AstNodePointer
+    usingJoinCondition(const CodeGeneratorContext& context, const SelectNode& selectNode, size_t joinIndex) {
+        const auto qualifier = [](const FromTableClause& source) -> std::string_view {
+            return source.alias ? *source.alias : source.tableName;
+        };
+        const auto declaresColumn = [&](const FromTableClause& source, std::string_view columnName) {
+            if (source.derivedSelect || !source.tableFunctionArgs.empty()) {
+                return false;
+            }
+            const std::string sourceKey = normalizeSqlIdentifier(source.tableName);
+            if (context.activeCteTypedefByTableKey.contains(sourceKey)) {
+                return context.cteDeclaresColumn(sourceKey, columnName);
+            }
+            return context.findSourceTableColumn(source.tableName, columnName) != nullptr;
+        };
+        const auto column = [&](const FromTableClause& source, std::string_view columnName) {
+            auto reference =
+                std::make_unique<QualifiedColumnRefNode>(qualifier(source), columnName, selectNode.location);
+            reference->sourceSpan = selectNode.sourceSpan;
+            return reference;
+        };
+        const FromClauseItem& joinItem = selectNode.fromClause.at(joinIndex);
+        AstNodePointer condition;
+        for (const std::string& columnName: joinItem.usingColumnNames) {
+            const FromTableClause* left = &selectNode.fromClause.at(joinIndex - 1).table;
+            for (size_t sourceIndex = 0; sourceIndex < joinIndex; ++sourceIndex) {
+                if (declaresColumn(selectNode.fromClause.at(sourceIndex).table, columnName)) {
+                    left = &selectNode.fromClause.at(sourceIndex).table;
+                    break;
+                }
+            }
+            auto equality = std::make_unique<BinaryOperatorNode>(BinaryOperator::equals,
+                                                                 column(*left, columnName),
+                                                                 column(joinItem.table, columnName),
+                                                                 selectNode.location);
+            equality->sourceSpan = selectNode.sourceSpan;
+            if (!condition) {
+                condition = std::move(equality);
+                continue;
+            }
+            condition = std::make_unique<BinaryOperatorNode>(BinaryOperator::logicalAnd,
+                                                             std::move(condition),
+                                                             std::move(equality),
+                                                             selectNode.location);
+            condition->sourceSpan = selectNode.sourceSpan;
+        }
+        return condition;
+    }
+
+    /**
      *  The tables the FROM of `selectNode` names, in the form `ColumnNameScope::sourceTables`
      *  holds them: a CTE, a derived table and a table-valued function name no schema table, so
      *  each stands as an empty name there.

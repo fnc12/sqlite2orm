@@ -527,6 +527,9 @@ namespace sqlite2orm {
             return this->context.activeCteTypedefByTableKey.find(key) != this->context.activeCteTypedefByTableKey.end();
         };
         std::vector<std::string> tailParts;
+        // The ON each USING of several columns stands for; the code generated from it may keep
+        // pointers to its nodes while this select is generated.
+        std::vector<AstNodePointer> usingConditions;
         for (size_t joinIndex = 1; joinIndex < selectNode.fromClause.size(); ++joinIndex) {
             const auto& joinItem = selectNode.fromClause.at(joinIndex);
             const JoinKind joinKind = emittedJoinKind(this->context, joinItem);
@@ -537,7 +540,6 @@ namespace sqlite2orm {
             const auto& leftTable = selectNode.fromClause.at(joinIndex - 1).table;
             std::string rightType = resolveJoinType(joinItem.table);
             std::string rightStruct = structForFromTable(joinItem.table.tableName);
-            std::string leftStruct = structForFromTable(leftTable.tableName);
             std::string joinCode;
             switch (joinKind) {
                 case JoinKind::crossJoin:
@@ -576,18 +578,9 @@ namespace sqlite2orm {
                             }
                             joinCode = std::string(api) + "<" + rightType + ">(using_(" + usingCol + "))";
                         } else {
-                            std::string cond;
-                            for (size_t ci = 0; ci < joinItem.usingColumnNames.size(); ++ci) {
-                                if (ci > 0) {
-                                    cond += " and ";
-                                }
-                                const std::string& usingName = joinItem.usingColumnNames.at(ci);
-                                cond += "c(&" + leftStruct +
-                                        "::" + this->context.structColumnMember(leftStruct, usingName) + ") == c(&" +
-                                        rightStruct + "::" + this->context.structColumnMember(rightStruct, usingName) +
-                                        ")";
-                            }
-                            joinCode = std::string(api) + "<" + rightType + ">(on(" + cond + "))";
+                            usingConditions.push_back(usingJoinCondition(this->context, selectNode, joinIndex));
+                            joinCode = std::string(api) + "<" + rightType + ">(on(" +
+                                       expressionCode(*usingConditions.back()) + "))";
                         }
                     } else if (joinItem.onExpression) {
                         joinCode = std::string(api) + "<" + rightType + ">(on(" +

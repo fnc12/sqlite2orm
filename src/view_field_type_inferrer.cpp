@@ -96,6 +96,18 @@ namespace sqlite2orm {
             return InferredFieldType{spelledType, deduced && deduced->nullable};
         };
         if (form->resultType == FunctionResultType::firstArgument) {
+            // A scalar MAX or MIN is generated with its first argument cast to the common number
+            // of all of them, and the field is read back as that cast. SQLite answers it with NULL
+            // as soon as any argument is one.
+            const std::string castType = scalarMaxMinFirstArgumentCastType(functionCall, this->scope.resolver());
+            if (!castType.empty()) {
+                bool nullable = false;
+                for (const auto& argument: functionCall.arguments) {
+                    const std::optional<InferredFieldType> argumentType = this->infer(*argument);
+                    nullable = nullable || (argumentType && argumentType->nullable);
+                }
+                return InferredFieldType{castType, nullable};
+            }
             return spelledOr(firstArgument());
         }
         if (functionCall.arguments.size() >= 2 && functionCall.arguments.at(1)) {

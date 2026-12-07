@@ -600,6 +600,13 @@ namespace sqlite2orm {
         "`coalesce(exists(…), 2)` does not compile. SQLite answers EXISTS with the INTEGER 0 or 1, "
         "and the CAST to INTEGER sqlite_orm writes for either type keeps both, typeof included.";
 
+    const std::string kCommentScalarMaxMinFirstArgumentCast =
+        "The first argument of a scalar MAX or MIN is generated as `cast<T>(…)` with `T` the common "
+        "type of the numbers its arguments carry: sqlite_orm types the call by its first argument "
+        "alone, so `max(c(&T::a) > 1, &T::a)` read 2 back as `true` and `max(1, 2.5)` read 2.5 back "
+        "as 2. The CAST keeps the value SQLite compares; a REAL it makes of an integer is read back "
+        "as the same `double` either way.";
+
     const std::string kCommentAndOrPredicateArgumentCast =
         "An AND or an OR in the argument of a predicate is generated as `cast<int64_t>(…)`: "
         "sqlite_orm serializes IN, BETWEEN, LIKE, GLOB, MATCH and IS [NOT] NULL with no "

@@ -61,6 +61,10 @@ namespace sqlite2orm {
             // two arguments of a function-spelled MATCH are generated the other way around.
             const bool swapsMatchArguments = matchFunction && funcCall->arguments.size() == 2;
             const AstNode* castExistsArgument = nullptr;
+            // sqlite_orm types a scalar MAX or MIN by its first argument alone; that one is cast
+            // to the common number of all of them (`kCommentScalarMaxMinFirstArgumentCast`).
+            const std::string firstArgumentCastType =
+                customFunction ? std::string() : scalarMaxMinFirstArgumentCastType(*funcCall, this->context);
             for (size_t emittedIndex = 0; emittedIndex < funcCall->arguments.size(); ++emittedIndex) {
                 const size_t argIndex = swapsMatchArguments ? 1 - emittedIndex : emittedIndex;
                 const AstNode& argNode = *funcCall->arguments.at(argIndex);
@@ -88,7 +92,10 @@ namespace sqlite2orm {
                     customFunction || !generatesExists(argNode)
                         ? std::string_view{}
                         : existsArgumentCastType(funcName, funcCall->arguments.size(), argIndex);
-                if (!existsCastType.empty()) {
+                if (argIndex == 0 && !firstArgumentCastType.empty()) {
+                    argList += "cast<" + firstArgumentCastType + ">(" + SpannedCode::takenFrom(argResult) + ")";
+                    this->context.recordComment(sourceSpanComment(kCommentScalarMaxMinFirstArgumentCast, argNode));
+                } else if (!existsCastType.empty()) {
                     argList += "cast<" + std::string(existsCastType) + ">(" + SpannedCode::takenFrom(argResult) + ")";
                     if (!castExistsArgument) {
                         castExistsArgument = &argNode;

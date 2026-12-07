@@ -716,8 +716,8 @@ namespace sqlite2orm {
          *  argument for `max` and `min`. Where that one is not known here, the value is taken for
          *  a text: that is what a call that has to spell its result type over it is read back as.
          *  The scalar `max(b, 1.5)` is typed by its first argument too — sqlite_orm declares it
-         *  `argument<0>` — so `coalesce(max(b, 1.5), 1)` spells `int64_t` and reads 1.5 back as 1,
-         *  just as the plain `max(&U::b, 1.5)` sqlite_orm types itself does.
+         *  `argument<0>` —, which is generated as `cast<double>(&U::b)` where the other arguments
+         *  carry a wider number (`scalarMaxMinFirstArgumentCastType`): that CAST is the type here.
          */
         ArgumentCppType uniquePointerCallCppType(const FunctionCallNode& functionCall,
                                                  const ReferencedColumnResolver& resolveColumn) {
@@ -727,13 +727,15 @@ namespace sqlite2orm {
                 const AstNode* first = functionCall.arguments.empty() ? nullptr : functionCall.arguments.front().get();
                 std::optional<ArgumentCppType> firstType =
                     first ? generatedArgumentCppType(*first, resolveColumn) : std::nullopt;
-                if (first && generatesExists(*first)) {
-                    // Typed by the CAST the EXISTS is generated with (`existsArgumentCastType`).
-                    firstType = ArgumentCppType{
-                        ArgumentTypeKind::arithmetic,
-                        {},
-                        std::string(existsArgumentCastType(functionLower, functionCall.arguments.size(), 0)),
-                        {}};
+                // Typed by the CAST the first argument is generated with, if any: the common
+                // number of a scalar call (`scalarMaxMinFirstArgumentCastType`), or the one an
+                // EXISTS takes (`existsArgumentCastType`).
+                std::string castType = scalarMaxMinFirstArgumentCastType(functionCall, resolveColumn);
+                if (castType.empty() && first && generatesExists(*first)) {
+                    castType = existsArgumentCastType(functionLower, functionCall.arguments.size(), 0);
+                }
+                if (!castType.empty()) {
+                    firstType = ArgumentCppType{ArgumentTypeKind::arithmetic, {}, std::move(castType), {}};
                 }
                 if (!firstType) {
                     type.kind = ArgumentTypeKind::text;
@@ -1264,6 +1266,48 @@ namespace sqlite2orm {
         return {};
     }
 
+    std::string scalarMaxMinFirstArgumentCastType(const FunctionCallNode& functionCall,
+                                                  const ReferencedColumnResolver& resolveColumn) {
+        const std::string functionLower = toLowerAscii(functionCall.name);
+        if ((functionLower != "max" && functionLower != "min") || functionCall.star ||
+            functionCall.arguments.size() < 2) {
+            return {};
+        }
+        const AstNode& first = *functionCall.arguments.front();
+        std::string firstType;
+        if (generatesExists(first)) {
+            firstType = existsArgumentCastType(functionLower, functionCall.arguments.size(), 0);
+        } else if (const std::optional<ArgumentCppType> type = generatedArgumentCppType(first, resolveColumn);
+                   type && type->kind == ArgumentTypeKind::arithmetic) {
+            firstType = type->arithmeticType;
+        }
+        if (firstType.empty()) {
+            return {};
+        }
+        std::string commonType = firstType;
+        bool otherTypeUnknown = false;
+        for (size_t index = 1; index < functionCall.arguments.size(); ++index) {
+            const std::optional<ArgumentCppType> type =
+                generatedArgumentCppType(*functionCall.arguments.at(index), resolveColumn);
+            if (!type) {
+                otherTypeUnknown = true;
+            } else if (type->kind == ArgumentTypeKind::arithmetic) {
+                commonType = std::string(arithmeticCommonType(commonType, type->arithmeticType));
+            }
+        }
+        if (commonType == "bool" && otherTypeUnknown) {
+            commonType = "int64_t";
+        }
+        return commonType == firstType ? std::string() : commonType;
+    }
+
+    std::string scalarMaxMinFirstArgumentCastType(const FunctionCallNode& functionCall,
+                                                  const CodeGeneratorContext& context) {
+        return scalarMaxMinFirstArgumentCastType(functionCall, [&context](const AstNode& argument) {
+            return context.findReferencedColumn(argument);
+        });
+    }
+
     std::string functionCallSpelledResultType(const FunctionCallNode& functionCall,
                                               const ReferencedColumnResolver& resolveColumn) {
         if (const std::string_view byName = functionCallResultTypeArgument(toLowerAscii(functionCall.name));
@@ -1342,6 +1386,59 @@ namespace sqlite2orm {
         return "c(" + code + ")";
     }
 
+    namespace {
+
+        /**
+         *  The warning a column read back through a scalar MAX carries where its first argument
+         *  carries a number and a later one a text or a BLOB. sqlite_orm reads the call back as the
+         *  first argument's type, and SQLite orders every text above every number and every BLOB
+         *  above both, so `max(1, 'a')` answers 'a', which comes back as 0. A CAST of the first
+         *  argument would change what SQLite compares — `max(5, '10')` is '10' and
+         *  `max('5', '10')` is '5' — so the call is left as it is and the loss reported. A scalar
+         *  MIN takes no warning: by the same order it answers the number, or NULL, never the text
+         *  or the BLOB — `min(1.5, x'00')` is 1.5.
+         */
+        std::optional<CodegenWarning> scalarMaxMinTextArgumentWarning(const FunctionCallNode& functionCall,
+                                                                      std::string_view subject,
+                                                                      const ReferencedColumnResolver& resolveColumn) {
+            const std::string lowerName = toLowerAscii(functionCall.name);
+            if (lowerName != "max" || functionCall.star || functionCall.arguments.size() < 2) {
+                return std::nullopt;
+            }
+            const std::optional<ArgumentCppType> first =
+                generatedArgumentCppType(*functionCall.arguments.front(), resolveColumn);
+            if (!first || first->kind != ArgumentTypeKind::arithmetic) {
+                return std::nullopt;
+            }
+            for (size_t index = 1; index < functionCall.arguments.size(); ++index) {
+                const std::optional<ArgumentCppType> other =
+                    generatedArgumentCppType(*functionCall.arguments.at(index), resolveColumn);
+                if (!other || (other->kind != ArgumentTypeKind::text && other->kind != ArgumentTypeKind::blob)) {
+                    continue;
+                }
+                std::string message(subject);
+                message += " computed with `";
+                message += lowerName;
+                message += "` comes back as a number where SQLite answers with its ";
+                message += other->kind == ArgumentTypeKind::text ? "text" : "BLOB";
+                message += " argument, ";
+                message += other->description;
+                message += ": sqlite_orm types a scalar `";
+                message += lowerName;
+                message += "` by its first argument alone — ";
+                message += first->description;
+                message += " —, and SQLite orders a text above every number and a BLOB above both. Put the ";
+                message += other->kind == ArgumentTypeKind::text ? "text" : "BLOB";
+                message += " argument first or spell the arguments as one type";
+                return CodegenWarning{std::move(message),
+                                      functionCall.location,
+                                      underlineLengthOf(functionCall.writtenName())};
+            }
+            return std::nullopt;
+        }
+
+    }  // namespace
+
     std::optional<CodegenWarning> commonArgumentTypeWarning(const AstNode& astNode,
                                                             std::string_view subject,
                                                             const ReferencedColumnResolver& resolveColumn) {
@@ -1350,6 +1447,9 @@ namespace sqlite2orm {
         auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedOperandNode(astNode));
         if (!functionCall) {
             return std::nullopt;
+        }
+        if (auto warning = scalarMaxMinTextArgumentWarning(*functionCall, subject, resolveColumn)) {
+            return warning;
         }
         const std::optional<CommonArgumentTypeClash> clash = commonArgumentTypeClash(*functionCall, resolveColumn);
         if (!clash || !clash->narrowedResultType.empty()) {

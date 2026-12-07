@@ -148,6 +148,7 @@ namespace sqlite2orm {
     extern const std::string kCommentExistsResultCast;
     extern const std::string kCommentExistsOperandCast;
     extern const std::string kCommentExistsArgumentCast;
+    extern const std::string kCommentScalarMaxMinFirstArgumentCast;
     extern const std::string kCommentOrTokenCallSpelling;
     extern const std::string kCommentOrMatchLiteralKept;
     extern const std::string kCommentDistinctFromSqliteVersion;
@@ -1052,6 +1053,24 @@ namespace sqlite2orm {
      */
     std::string_view
     existsArgumentCastType(std::string_view lowerFunctionName, size_t argumentCount, size_t argumentIndex);
+    /**
+     *  The type the first argument of a scalar MAX or MIN — a call over two arguments or more — is
+     *  cast to, and empty where it is generated as it stands. sqlite_orm declares the call
+     *  `std::unique_ptr<argument<0>>`, typed by its first argument alone, while SQLite answers with
+     *  whichever argument wins: `max(c(&T::a) > 1, &T::a)` read 2 and 3 back as `true` and
+     *  `max(1, 2.5)` read 2.5 back as 2. Where the numbers the arguments carry reduce to a wider
+     *  type than the first one's — over `bool` < `int` < `int64_t` < `double`, as
+     *  `std::common_type` would — that type is answered. A condition first is widened to `int64_t`
+     *  next to an argument whose type is not known here, since a CAST of its 0, 1 or NULL to an
+     *  INTEGER loses nothing; a wider number first is widened past known types only, since a CAST
+     *  to REAL would. A text or a BLOB takes no part: a CAST would change what SQLite compares —
+     *  see `scalarMaxMinTextArgumentWarning`. An EXISTS first is cast to `int64_t` already (see
+     *  `existsArgumentCastType`), so here it is answered only where a `double` takes part.
+     */
+    std::string scalarMaxMinFirstArgumentCastType(const FunctionCallNode& functionCall,
+                                                  const ReferencedColumnResolver& resolveColumn);
+    std::string scalarMaxMinFirstArgumentCastType(const FunctionCallNode& functionCall,
+                                                  const CodeGeneratorContext& context);
     /** True for a node that generates a bare C++ value, which `wrap` turns into a sqlite_orm expression. */
     bool isLeafNode(const AstNode& astNode);
     SpannedCode wrap(SpannedCode code);
@@ -1189,7 +1208,8 @@ namespace sqlite2orm {
      *  a value is read back into, and a call in a WHERE or an ORDER BY hands its value to nobody.
      *  `subject` names the column the message opens with — `"result column"` for a column of a
      *  SELECT, `"view v: column `c`"` for a field of a view's struct, which is read back through
-     *  that same spelled type.
+     *  that same spelled type. A scalar MAX whose first argument carries a number and a later
+     *  one a text or a BLOB carries a warning too: it is read back as that number.
      */
     std::optional<CodegenWarning> commonArgumentTypeWarning(const AstNode& astNode,
                                                             std::string_view subject,

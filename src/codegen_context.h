@@ -1028,6 +1028,12 @@ namespace sqlite2orm {
         QualifierCteSource qualifierCteSource(const QualifiedColumnRefNode& reference) const;
 
         /**
+         *  The source of the FROM at hand a `qualifier.*` reads when that source is a CTE, or nothing.
+         *  A star's qualifier reaches no enclosing query: SQLite answers "no such table" there.
+         */
+        const ColumnSource* qualifiedStarCteSource(std::string_view qualifier) const;
+
+        /**
          *  Whether the sources of one FROM that `reference.tableName` names leave the column to a
          *  query around it: they are all known and none of them has it — `u.nick` of `FROM users
          *  AS u WHERE EXISTS (SELECT 1 FROM orders AS U WHERE U.title = u.nick)` is the enclosing

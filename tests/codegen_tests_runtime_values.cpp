@@ -3673,6 +3673,111 @@ TEST_CASE("runtime: a bare star over a join merging a shared column in a CTE ret
             });
 }
 
+// A star over a CTE read under an alias in another CTE, `y.*` of `FROM c AS y`, was
+// `asterisk<Y>()`, a struct nothing declares, with no warning (card 645). It is the CTE's row,
+// `asterisk<cte_0>()`, where it is the only result column; beside other columns sqlite_orm counts
+// that star as one, and through the alias a CTE read under several names takes it does not compile
+// in a CTE, so there it stands for the columns of the CTE, each read as `y.col` is. Unaliased
+// `c.*` beside a join, a column list, and the main SELECT reading the star as well. Expected rows
+// checked against sqlite3 3.51 over the same rows.
+TEST_CASE("runtime: a star over the alias of a CTE in another CTE returns SQLite's rows") {
+    const std::string schema(usersOrdersSchema);
+    const std::string c = "WITH c AS (SELECT id, name FROM users), ";
+    const std::string cList = "WITH c(a, b) AS (SELECT id, name FROM users), ";
+    const std::vector<std::string> statements{
+        generateLastOfBatch(schema + c + "d AS (SELECT y.* FROM c AS y) SELECT * FROM d;").code,
+        generateLastOfBatch(schema + c + "d AS (SELECT y.* FROM c AS y WHERE y.id > 1) SELECT * FROM d;").code,
+        generateLastOfBatch(schema + cList + "d AS (SELECT y.* FROM c AS y) SELECT * FROM d;").code,
+        generateLastOfBatch(schema + "WITH c AS (SELECT * FROM users), d AS (SELECT y.* FROM c AS y) SELECT * FROM d;")
+            .code,
+        generateLastOfBatch(schema + c +
+                            "d AS (SELECT y.*, o.amount FROM c AS y JOIN orders AS o ON o.uid = y.id) SELECT * FROM d;")
+            .code,
+        generateLastOfBatch(schema + c +
+                            "d AS (SELECT o.oid, y.* FROM orders AS o JOIN c AS y ON y.id = o.uid) SELECT * FROM d;")
+            .code,
+        generateLastOfBatch(schema + c +
+                            "d AS (SELECT c.*, o.amount FROM c JOIN orders AS o ON o.uid = c.id) SELECT * FROM d;")
+            .code,
+        generateLastOfBatch(schema + cList +
+                            "d AS (SELECT y.*, o.amount FROM c AS y JOIN orders AS o ON o.uid = y.a) SELECT * FROM d;")
+            .code,
+        generateLastOfBatch(
+            schema + c + "d AS (SELECT x.*, y.name AS n2 FROM c AS x JOIN c AS y ON y.id = x.id + 1) SELECT * FROM d;")
+            .code,
+        generateLastOfBatch(schema + "WITH c AS (SELECT id, name FROM users) SELECT y.* FROM c AS y;").code,
+        generateLastOfBatch(
+            schema +
+            "WITH c AS (SELECT id, name FROM users) SELECT x.*, y.name FROM c AS x JOIN c AS y ON y.id = x.id + 1;")
+            .code,
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const std::string prefix2 = prefix + "using cte_1 = decltype(2_ctealias);\n";
+    const std::string listPrefix = prefix2 + "constexpr auto c__a = colalias_a{};\n"
+                                             "constexpr auto c__b = colalias_b{};\n";
+    const std::string cCte = "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(columns(&Users::id, "
+                             "&Users::name))), ";
+    const std::string cListCte = "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"a\", "
+                                 "\"b\").as(select(columns(&Users::id >>= c__a, &Users::name >>= c__b))), ";
+    const std::string amountJoin = "alias_column<alias_a<Orders>>(&Orders::amount)), "
+                                   "join<alias_a<Orders>>(on(alias_column<alias_a<Orders>>(&Orders::uid) == ";
+    const std::string fromD = ", select(asterisk<cte_1>()));";
+    REQUIRE(
+        statements ==
+        std::vector<std::string>{
+            prefix2 + cCte + "cte<cte_1>().as(select(asterisk<cte_0>())))" + fromD,
+            prefix2 + cCte + "cte<cte_1>().as(select(asterisk<cte_0>(), where(column<cte_0>(&Users::id) > 1))))" +
+                fromD,
+            listPrefix + cListCte + "cte<cte_1>().as(select(asterisk<cte_0>())))" + fromD,
+            prefix2 +
+                "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(asterisk<Users>())), "
+                "cte<cte_1>().as(select(asterisk<cte_0>())))" +
+                fromD,
+            prefix2 + cCte +
+                "cte<cte_1>(std::ignore, std::ignore, &Orders::amount).as(select(columns(column<cte_0>(&Users::id), "
+                "column<cte_0>(&Users::name), " +
+                amountJoin + "column<cte_0>(&Users::id))))))" + fromD,
+            prefix2 + cCte +
+                "cte<cte_1>(&Orders::oid, std::ignore, "
+                "std::ignore).as(select(columns(alias_column<alias_a<Orders>>(&Orders::oid), "
+                "column<cte_0>(&Users::id), column<cte_0>(&Users::name)), join<cte_0>(on(column<cte_0>(&Users::id) "
+                "== alias_column<alias_a<Orders>>(&Orders::uid))))))" +
+                fromD,
+            prefix2 + cCte +
+                "cte<cte_1>(std::ignore, std::ignore, &Orders::amount).as(select(columns(column<cte_0>(&Users::id), "
+                "column<cte_0>(&Users::name), " +
+                amountJoin + "column<cte_0>(&Users::id))))))" + fromD,
+            listPrefix + cListCte +
+                "cte<cte_1>(std::ignore, std::ignore, &Orders::amount).as(select(columns(column<cte_0>(c__a), "
+                "column<cte_0>(c__b), " +
+                amountJoin + "column<cte_0>(c__a))))))" + fromD,
+            prefix2 + cCte +
+                "cte<cte_1>().as(select(columns(alias_column<alias_a<cte_0>>(&Users::id), "
+                "alias_column<alias_a<cte_0>>(&Users::name), alias_column<alias_b<cte_0>>(&Users::name)), "
+                "from<alias_a<cte_0>>(), join<alias_b<cte_0>>(on(alias_column<alias_b<cte_0>>(&Users::id) == "
+                "alias_column<alias_a<cte_0>>(&Users::id) + 1)))))" +
+                fromD,
+            prefix + "auto rows = storage.with(cte<cte_0>().as(select(columns(&Users::id, &Users::name))), "
+                     "select(asterisk<cte_0>()));",
+            prefix + "auto rows = storage.with(cte<cte_0>().as(select(columns(&Users::id, &Users::name))), "
+                     "select(columns(asterisk<alias_a<cte_0>>(), alias_column<alias_b<cte_0>>(&Users::name)), "
+                     "from<alias_a<cte_0>>(), join<alias_b<cte_0>>(on(alias_column<alias_b<cte_0>>(&Users::id) "
+                     "== alias_column<alias_a<cte_0>>(&Users::id) + 1))));",
+        });
+    REQUIRE(usersOrdersRowValues(statements) == std::vector<std::string>{"1|a,2|b,3|c",
+                                                                         "2|b,3|c",
+                                                                         "1|a,2|b,3|c",
+                                                                         "1|a|t1,2|b|t2,3|c|NULL",
+                                                                         "1|a|5,2|b|7,1|a|9",
+                                                                         "10|1|a,11|2|b,12|1|a",
+                                                                         "1|a|5,2|b|7,1|a|9",
+                                                                         "1|a|5,2|b|7,1|a|9",
+                                                                         "1|a|b,2|b|c",
+                                                                         "1|a,2|b,3|c",
+                                                                         "1|a|b,2|b|c"});
+}
+
 // `match_t` holds the field it compares, and sqlite_orm walks only the pattern argument of it, so
 // a table named inside a MATCH and nowhere else left the select with no FROM to infer: `SELECT 1
 // FROM docs WHERE body MATCH 'hello'` went out as `SELECT 1 WHERE ("docs"."body" MATCH 'hello')`

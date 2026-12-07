@@ -472,6 +472,19 @@ namespace sqlite2orm {
                                                 ".* is not represented in sqlite_orm; generated code uses asterisk<" +
                                                 toStructName(qualifiedAsterisk->tableName) + ">() (table type only)");
         }
+        // `y.*` over `FROM c AS y` reads CTE `c`: its row is the CTE's, written through the alias
+        // only where the FROM reads that CTE under several names, as its columns are.
+        if (!qualifiedAsterisk->schemaName) {
+            if (const ColumnSource* cteSource = this->context.qualifiedStarCteSource(qualifiedAsterisk->tableName)) {
+                const TableAliasInfo* alias = cteSource->alias ? &*cteSource->alias : nullptr;
+                if (alias && this->context.isWrittenWithoutAlias(*alias)) {
+                    alias = nullptr;
+                }
+                const std::string starType = alias ? alias->ormAliasType : cteSource->structName;
+                this->context.recordEmittedTableType(starType);
+                return CodeGenResult{"asterisk<" + starType + ">()", {}, {}};
+            }
+        }
         auto tableAliasIt = this->context.activeTableAliases.find(qualifiedAsterisk->tableName);
         if (tableAliasIt != this->context.activeTableAliases.end()) {
             this->context.recordEmittedTableType(tableAliasIt->second.ormAliasType);

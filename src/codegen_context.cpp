@@ -636,6 +636,11 @@ namespace sqlite2orm {
         return QualifierCteSource{cteOfName(), false};
     }
 
+    const ColumnSource* CodeGeneratorContext::qualifiedStarCteSource(std::string_view qualifier) const {
+        const ColumnSource* source = sourceNamedBy(this->selectSourceTables, this->selectColumnSources, qualifier);
+        return source && source->cteTableKey ? source : nullptr;
+    }
+
     bool CodeGeneratorContext::registerFromSourceAlias(const FromTableClause& source,
                                                        TableAliasInfo info,
                                                        bool tableNameNamesAlias) {

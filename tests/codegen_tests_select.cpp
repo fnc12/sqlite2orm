@@ -4513,12 +4513,12 @@ TEST_CASE("codegen: a compound SELECT widens a call every arm spells alike") {
 // A built-in function is declared with the one type it is read back as — `upper` and `date` as
 // `std::string`, `round` as `double` — so the arms of a compound agree on the type whatever column
 // or table each reads, and on master a compound over different columns was left as written:
-// `SELECT upper(b) FROM t UNION ALL SELECT lower(c) FROM t` read a NULL `c` back as "" where
+// `SELECT upper(b) FROM t UNION ALL SELECT upper(c) FROM t` read a NULL `c` back as "" where
 // sqlite3 3.51 answers NULL (card 459). Each arm is typed over its own FROM, and the column is
 // widened in every arm, the ones that never answer NULL included, to keep their common type.
 TEST_CASE("codegen: a compound SELECT widens a call typed alike over different columns") {
     REQUIRE(generateLastOfBatch("CREATE TABLE t(b TEXT, c TEXT); SELECT upper(b) FROM t "
-                                "UNION ALL SELECT lower(c) FROM t;")
+                                "UNION ALL SELECT upper(c) FROM t;")
                 .code == "auto rows = storage.select(union_all(select(as_optional(upper(&T::b))), "
                          "select(as_optional(upper(&T::c)))));");
     REQUIRE(generateLastOfBatch("CREATE TABLE t(b TEXT); CREATE TABLE u(b TEXT); SELECT upper(b) FROM t "

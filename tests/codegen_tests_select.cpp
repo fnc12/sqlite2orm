@@ -3722,6 +3722,61 @@ TEST_CASE("codegen: a self-join of two aliased sources names the leading one") {
             "auto rows = storage.select(count<alias_a<T>>(), from<alias_a<T>>(), join<alias_b<T>>(using_(&T::Id)));");
 }
 
+// A bare `*` over a self-join answers the columns of every source. It came out as
+// `get_all<T>(join<alias_b<T>>(...))`: the leading alias written as the plain table, and two columns
+// of one source where SQLite answers four (card 658). The star is spelled out by column, each read
+// through its source's alias, and USING or NATURAL leave out the columns they merge, as SQLite does.
+// A join of different tables keeps `get_all<T>()`. Rows checked in "runtime: a bare star over a
+// self-join returns the columns of every source".
+TEST_CASE("codegen: a bare star over a self-join spells out the columns of every source") {
+    const std::string schema = "CREATE TABLE t (\"Id\" INTEGER, [Name] TEXT, PRIMARY KEY(ID)); "
+                               "CREATE TABLE u (uid INTEGER PRIMARY KEY, TId INTEGER); ";
+    const auto result = generateLastOfBatch(schema + "SELECT * FROM t AS x JOIN t AS z ON z.Id = x.Id + 1;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(columns(alias_column<alias_a<T>>(&T::Id), alias_column<alias_a<T>>(&T::Name), "
+            "alias_column<alias_b<T>>(&T::Id), alias_column<alias_b<T>>(&T::Name)), from<alias_a<T>>(), "
+            "join<alias_b<T>>(on(alias_column<alias_b<T>>(&T::Id) == alias_column<alias_a<T>>(&T::Id) + 1)));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{});
+    REQUIRE(std::none_of(result.decisionPoints.begin(), result.decisionPoints.end(), [](const DecisionPoint& point) {
+        return point.category == "api_level";
+    }));
+    REQUIRE(generateLastOfBatch(schema + "SELECT * FROM t AS x, t AS z WHERE z.Id = x.Id + 1;").code ==
+            "auto rows = storage.select(columns(alias_column<alias_a<T>>(&T::Id), alias_column<alias_a<T>>(&T::Name), "
+            "alias_column<alias_b<T>>(&T::Id), alias_column<alias_b<T>>(&T::Name)), from<alias_a<T>, alias_b<T>>(), "
+            "where(alias_column<alias_b<T>>(&T::Id) == alias_column<alias_a<T>>(&T::Id) + 1));");
+    REQUIRE(
+        generateLastOfBatch(schema + "SELECT * FROM t AS x LEFT JOIN t AS z ON z.Id = x.Id + 1 ORDER BY x.Id;").code ==
+        "auto rows = storage.select(columns(alias_column<alias_a<T>>(&T::Id), "
+        "alias_column<alias_a<T>>(&T::Name), alias_column<alias_b<T>>(&T::Id), "
+        "alias_column<alias_b<T>>(&T::Name)), from<alias_a<T>>(), "
+        "left_join<alias_b<T>>(on(alias_column<alias_b<T>>(&T::Id) == alias_column<alias_a<T>>(&T::Id) "
+        "+ 1)), order_by(alias_column<alias_a<T>>(&T::Id)));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT * FROM t AS x JOIN t AS z USING(Id);").code ==
+            "auto rows = storage.select(columns(alias_column<alias_a<T>>(&T::Id), alias_column<alias_a<T>>(&T::Name), "
+            "alias_column<alias_b<T>>(&T::Name)), from<alias_a<T>>(), join<alias_b<T>>(using_(&T::Id)));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT * FROM t AS x NATURAL JOIN t AS z;").code ==
+            "auto rows = storage.select(columns(alias_column<alias_a<T>>(&T::Id), alias_column<alias_a<T>>(&T::Name)), "
+            "from<alias_a<T>>(), natural_join<alias_b<T>>());");
+    REQUIRE(generateLastOfBatch(schema + "SELECT * FROM t JOIN t AS z ON z.Id = t.Id + 1;").code ==
+            "auto rows = storage.select(columns(&T::Id, &T::Name, alias_column<alias_a<T>>(&T::Id), "
+            "alias_column<alias_a<T>>(&T::Name)), from<T>(), join<alias_a<T>>(on(alias_column<alias_a<T>>(&T::Id) == "
+            "c(&T::Id) + 1)));");
+    REQUIRE(
+        generateLastOfBatch(schema + "SELECT DISTINCT * FROM t AS x JOIN t AS z ON z.Name = x.Name;").code ==
+        "auto rows = storage.select(distinct(columns(alias_column<alias_a<T>>(&T::Id), "
+        "alias_column<alias_a<T>>(&T::Name), alias_column<alias_b<T>>(&T::Id), alias_column<alias_b<T>>(&T::Name))), "
+        "from<alias_a<T>>(), join<alias_b<T>>(on(alias_column<alias_b<T>>(&T::Name) == "
+        "alias_column<alias_a<T>>(&T::Name))));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT * FROM t AS x JOIN t AS z ON z.Id = x.Id + 1 JOIN u ON u.TId = x.Id;")
+                .code == "auto rows = storage.select(columns(alias_column<alias_a<T>>(&T::Id), "
+                         "alias_column<alias_a<T>>(&T::Name), alias_column<alias_b<T>>(&T::Id), "
+                         "alias_column<alias_b<T>>(&T::Name), &U::uid, &U::TId), from<alias_a<T>>(), "
+                         "join<alias_b<T>>(on(alias_column<alias_b<T>>(&T::Id) == alias_column<alias_a<T>>(&T::Id) + "
+                         "1)), join<U>(on(c(&U::TId) == alias_column<alias_a<T>>(&T::Id))));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT * FROM t AS x JOIN u AS y ON y.TId = x.Id;").code ==
+            "auto rows = storage.get_all<T>(join<alias_b<U>>(on(alias_column<alias_b<U>>(&U::TId) == &T::Id)));");
+}
+
 // A USING of several columns has no sqlite_orm form and is generated as the ON it stands for, each
 // column read through the alias its source has. The columns used to be written as plain members of
 // both structs: `FROM users AS x JOIN users USING(id, name)` came out as `on(c(&Users::id) ==
@@ -4192,7 +4247,13 @@ TEST_CASE("codegen: a star reads its leading alias where the table is also read 
     REQUIRE(std::none_of(result.decisionPoints.begin(), result.decisionPoints.end(), [](const DecisionPoint& point) {
         return point.category == "api_level";
     }));
-    REQUIRE(result.warnings.empty());
+    // The batch declares no `users`, so the star is not spelled out by column (card 658).
+    REQUIRE(result.warnings ==
+            std::vector<CodegenWarning>{{"`*` over a self-join reads a source whose columns the batch does not "
+                                         "declare: get_all<T>() and asterisk<T>() stand for the leading source alone, "
+                                         "so the rows leave out the columns of the sources joined to it",
+                                         SourceLocation{1, 1},
+                                         51}});
     REQUIRE(generate("SELECT * FROM users a, users WHERE a.id = users.id;") ==
             "auto rows = storage.select(asterisk<alias_a<Users>>(), from<alias_a<Users>, Users>(), "
             "where(alias_column<alias_a<Users>>(&Users::id) == &Users::id));");

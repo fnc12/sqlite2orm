@@ -5213,6 +5213,66 @@ TEST_CASE("runtime: a self-join of two aliased sources returns SQLite's rows") {
             std::vector<std::string>{"orig2,orig3", "orig1,orig2", "orig1,orig2", "orig2,orig3,NULL", "3"});
 }
 
+// A bare `*` over a self-join, spelled out by column (card 658): before, `get_all<Users>()` read the
+// leading source alone, two of SQLite's columns out of four. Expected rows checked against sqlite3
+// 3.51 over the same rows.
+TEST_CASE("runtime: a bare star over a self-join returns the columns of every source") {
+    const std::string schema(usersOrdersSchema);
+    const std::vector<std::string> statements{
+        generateLastOfBatch(schema + "SELECT * FROM users x JOIN users z ON z.id = x.id + 1;").code,
+        generateLastOfBatch(schema + "SELECT * FROM users x LEFT JOIN users z ON z.id = x.id + 1 WHERE x.id < 3;").code,
+        generateLastOfBatch(schema + "SELECT * FROM users x, users z WHERE z.name = x.name;").code,
+        generateLastOfBatch(schema + "SELECT * FROM users x JOIN users z USING (id) ORDER BY x.id;").code,
+        generateLastOfBatch(schema + "SELECT * FROM users JOIN users z ON z.id = users.id + 1 JOIN orders o ON o.uid = "
+                                     "users.id ORDER BY o.oid;")
+            .code,
+        generateLastOfBatch(schema + "SELECT * FROM users x NATURAL JOIN users z;").code,
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(columns(alias_column<alias_a<Users>>(&Users::id), "
+                "alias_column<alias_a<Users>>(&Users::name), alias_column<alias_a<Users>>(&Users::tag), "
+                "alias_column<alias_b<Users>>(&Users::id), alias_column<alias_b<Users>>(&Users::name), "
+                "alias_column<alias_b<Users>>(&Users::tag)), from<alias_a<Users>>(), "
+                "join<alias_b<Users>>(on(alias_column<alias_b<Users>>(&Users::id) == "
+                "alias_column<alias_a<Users>>(&Users::id) + 1)));",
+                "auto rows = storage.select(columns(alias_column<alias_a<Users>>(&Users::id), "
+                "alias_column<alias_a<Users>>(&Users::name), alias_column<alias_a<Users>>(&Users::tag), "
+                "alias_column<alias_b<Users>>(&Users::id), alias_column<alias_b<Users>>(&Users::name), "
+                "alias_column<alias_b<Users>>(&Users::tag)), from<alias_a<Users>>(), "
+                "left_join<alias_b<Users>>(on(alias_column<alias_b<Users>>(&Users::id) == "
+                "alias_column<alias_a<Users>>(&Users::id) + 1)), where(alias_column<alias_a<Users>>(&Users::id) < 3));",
+                "auto rows = storage.select(columns(alias_column<alias_a<Users>>(&Users::id), "
+                "alias_column<alias_a<Users>>(&Users::name), alias_column<alias_a<Users>>(&Users::tag), "
+                "alias_column<alias_b<Users>>(&Users::id), alias_column<alias_b<Users>>(&Users::name), "
+                "alias_column<alias_b<Users>>(&Users::tag)), from<alias_a<Users>, alias_b<Users>>(), "
+                "where(alias_column<alias_b<Users>>(&Users::name) == alias_column<alias_a<Users>>(&Users::name)));",
+                "auto rows = storage.select(columns(alias_column<alias_a<Users>>(&Users::id), "
+                "alias_column<alias_a<Users>>(&Users::name), alias_column<alias_a<Users>>(&Users::tag), "
+                "alias_column<alias_b<Users>>(&Users::name), alias_column<alias_b<Users>>(&Users::tag)), "
+                "from<alias_a<Users>>(), join<alias_b<Users>>(using_(&Users::id)), "
+                "order_by(alias_column<alias_a<Users>>(&Users::id)));",
+                "auto rows = storage.select(columns(&Users::id, &Users::name, &Users::tag, "
+                "alias_column<alias_a<Users>>(&Users::id), alias_column<alias_a<Users>>(&Users::name), "
+                "alias_column<alias_a<Users>>(&Users::tag), alias_column<alias_b<Orders>>(&Orders::oid), "
+                "alias_column<alias_b<Orders>>(&Orders::uid), alias_column<alias_b<Orders>>(&Orders::name), "
+                "alias_column<alias_b<Orders>>(&Orders::amount)), from<Users>(), "
+                "join<alias_a<Users>>(on(alias_column<alias_a<Users>>(&Users::id) == c(&Users::id) + 1)), "
+                "join<alias_b<Orders>>(on(alias_column<alias_b<Orders>>(&Orders::uid) == &Users::id)), "
+                "order_by(alias_column<alias_b<Orders>>(&Orders::oid)));",
+                "auto rows = storage.select(columns(alias_column<alias_a<Users>>(&Users::id), "
+                "alias_column<alias_a<Users>>(&Users::name), alias_column<alias_a<Users>>(&Users::tag)), "
+                "from<alias_a<Users>>(), natural_join<alias_b<Users>>());",
+            });
+    REQUIRE(usersOrdersRowValues(statements) ==
+            std::vector<std::string>{"1|a|t1|2|b|t2,2|b|t2|3|c|NULL",
+                                     "1|a|t1|2|b|t2,2|b|t2|3|c|NULL",
+                                     "1|a|t1|1|a|t1,2|b|t2|2|b|t2,3|c|NULL|3|c|NULL",
+                                     "1|a|t1|a|t1,2|b|t2|b|t2,3|c|NULL|c|NULL",
+                                     "1|a|t1|2|b|t2|10|1|a|5,2|b|t2|3|c|NULL|11|2|b|7,1|a|t1|2|b|t2|12|1|a|9",
+                                     "1|a|t1,2|b|t2"});
+}
+
 // A USING of several columns over a self-join through an alias. Its columns were written as plain
 // members of both structs, `on(c(&T::Id) == c(&T::Id) and ...)`, and sqlite_orm answered every pair
 // of rows, 9 for 3 — or threw `SQL logic error` between two aliases (card 648). Expected rows

@@ -1874,3 +1874,68 @@ TEST_CASE("codegen: a bare star over a join of an undeclared table in a CTE is u
                                          56},
                                         {withWarning}});
 }
+
+// Every arm of a compound body spells a bare `*` over a join out the way its driving SELECT does
+// (card 649, runtime rows in codegen_tests_runtime_values.cpp): sqlite_orm reads the CTE's columns
+// off the driving SELECT alone, and an arm left with `asterisk<Users>()` gave the compound three
+// columns beside seven, which SQLite refused to prepare.
+TEST_CASE("codegen: a bare star over a join in every arm of a compound CTE is spelled out") {
+    const std::string schema =
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, tag TEXT); "
+        "CREATE TABLE orders (oid INTEGER PRIMARY KEY, uid INTEGER, name TEXT, amount INTEGER); ";
+    const std::string withWarning = "WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, "
+                                    "and `using namespace sqlite_orm::literals` scope for `_ctealias`";
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const std::string arm = "SELECT * FROM users JOIN orders ON orders.uid = users.id";
+    const std::string armCode = "select(columns(&Users::id, &Users::name, &Users::tag, &Orders::oid, &Orders::uid, "
+                                "&Orders::name, &Orders::amount), join<Orders>(on(c(&Orders::uid) == &Users::id)))";
+    const auto unionAll =
+        generateLastOfBatch(schema + "WITH c AS (" + arm + " UNION ALL " + arm + ") SELECT * FROM c;");
+    REQUIRE(unionAll.code == prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(" + armCode + ", " + armCode +
+                                 ")), select(asterisk<cte_0>()));");
+    REQUIRE(unionAll.warnings == std::vector<CodegenWarning>{{withWarning}});
+    const auto unionDistinct =
+        generateLastOfBatch(schema + "WITH c AS (" + arm + " UNION " + arm + ") SELECT * FROM c;");
+    REQUIRE(unionDistinct.code == prefix + "auto rows = storage.with(cte<cte_0>().as(union_(" + armCode + ", " +
+                                      armCode + ")), select(asterisk<cte_0>()));");
+    REQUIRE(unionDistinct.warnings == std::vector<CodegenWarning>{{withWarning}});
+    // The aliased form of card 640 failed the same way: the arm after the driving SELECT kept
+    // `asterisk<Users>()`.
+    const auto aliased =
+        generateLastOfBatch(schema + "WITH c AS (SELECT * FROM users AS x JOIN users USING(id) UNION ALL "
+                                     "SELECT * FROM users AS x JOIN users USING(id)) SELECT * FROM c;");
+    const std::string aliasArmCode =
+        "select(columns(alias_column<alias_a<Users>>(&Users::id), alias_column<alias_a<Users>>(&Users::name), "
+        "alias_column<alias_a<Users>>(&Users::tag), &Users::name, &Users::tag), join<Users>(using_(&Users::id)))";
+    REQUIRE(aliased.code == prefix +
+                                "auto rows = storage.with(cte<cte_0>(&Users::id, &Users::name, &Users::tag, "
+                                "std::ignore, std::ignore).as(union_all(" +
+                                aliasArmCode + ", " + aliasArmCode + ")), select(asterisk<cte_0>()));");
+    REQUIRE(aliased.warnings == std::vector<CodegenWarning>{{withWarning}});
+    // An arm over a single source keeps its asterisk, as the driving SELECT does.
+    REQUIRE(generateLastOfBatch(schema + "WITH c AS (SELECT * FROM users UNION ALL SELECT * FROM users) SELECT * "
+                                         "FROM c;")
+                .code == prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(asterisk<Users>()), "
+                                  "select(asterisk<Users>()))), select(asterisk<cte_0>()));");
+}
+
+// Where the batch does not declare the joined tables no arm can be spelled out: each keeps its
+// star, and the warning is given once, at the first arm, as a compound gives every warning its arms
+// share.
+TEST_CASE("codegen: a bare star over a join of undeclared tables in a compound CTE is underlined") {
+    const std::string withWarning = "WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, "
+                                    "and `using namespace sqlite_orm::literals` scope for `_ctealias`";
+    const std::string joinStarWarning = "`*` over a join in a CTE reads a source whose columns the batch does not "
+                                        "declare: asterisk<T>() stands for the leading source alone, so the CTE "
+                                        "leaves out the columns of the sources joined to it";
+    const auto result = generateFull("WITH c AS (SELECT * FROM users JOIN orders ON orders.uid = users.id UNION ALL "
+                                     "SELECT * FROM users JOIN orders ON orders.uid = users.id) SELECT * FROM c;");
+    REQUIRE(result.code == "using namespace sqlite_orm::literals;\n"
+                           "using cte_0 = decltype(1_ctealias);\n"
+                           "auto rows = storage.with(cte<cte_0>().as(union_all(select(asterisk<Users>(), "
+                           "join<Orders>(on(c(&Orders::uid) == &Users::id))), select(asterisk<Users>(), "
+                           "join<Orders>(on(c(&Orders::uid) == &Users::id))))), select(asterisk<cte_0>()));");
+    REQUIRE(result.warnings ==
+            std::vector<CodegenWarning>{{joinStarWarning, SourceLocation{1, 12}, 56}, {withWarning}});
+}

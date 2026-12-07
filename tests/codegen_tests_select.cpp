@@ -1752,6 +1752,38 @@ TEST_CASE("codegen: a call over an std::unique_ptr aggregate spells the type it 
             "auto rows = storage.select(as_optional(nullif<double>(avg(&U::b).over(), sum(&U::b).over())));");
     REQUIRE(result.warnings.empty());
 
+    // Any built-in the pinned headers declare one plain type for counts as such a value: `length` is
+    // an `int`, `round` a `double`, `lower` an `std::string` and `randomblob` an `std::vector<char>`.
+    result = generateLastOfBatch(realSchema + "SELECT coalesce(sum(b), length(c)) FROM u;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<int64_t>(sum(&U::b), length(&U::c))));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch(realSchema + "SELECT coalesce(sum(b), count(*)) FROM u;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<int64_t>(sum(&U::b), count<U>())));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch(realSchema + "SELECT ifnull(max(b), round(r)) FROM u;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(ifnull<double>(max(&U::b), sqlite_orm::round(&U::r))));");
+    REQUIRE(result.warnings.empty());
+
+    result = generateLastOfBatch(realSchema + "SELECT coalesce(max(c), lower(c)) FROM u;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(max(&U::c), lower(&U::c))));");
+    REQUIRE(result.warnings.size() == 1);
+
+    result = generateLastOfBatch(realSchema + "SELECT coalesce(sum(b), lower(c)) FROM u;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(sum(&U::b), lower(&U::c))));");
+    REQUIRE(result.warnings.size() == 1);
+    REQUIRE(result.warnings.at(0).message ==
+            "result column computed with `coalesce` comes back as text: sqlite_orm types the call as the common C++ "
+            "type of its arguments, and a `sum` call typed `std::unique_ptr<double>` next to a `lower` call typed "
+            "`std::string` has none, so the call is generated as `coalesce<std::string>(…)` — a number comes back "
+            "as its digits. Spell the result type the call answers with where it is known");
+
+    result = generateLastOfBatch(realSchema + "SELECT coalesce(max(b), randomblob(2)) FROM u;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(coalesce<std::vector<char>>(max(&U::b), randomblob(2))));");
+
     // The window functions proper and `count`, `avg`, `total` are declared a plain value and reduce.
     result =
         generateLastOfBatch(schema + "SELECT coalesce(row_number() OVER (), 1), coalesce(count(b) OVER (), 1) FROM u;");
@@ -4481,12 +4513,12 @@ TEST_CASE("codegen: a compound SELECT widens a call every arm spells alike") {
 // A built-in function is declared with the one type it is read back as — `upper` and `date` as
 // `std::string`, `round` as `double` — so the arms of a compound agree on the type whatever column
 // or table each reads, and on master a compound over different columns was left as written:
-// `SELECT upper(b) FROM t UNION ALL SELECT upper(c) FROM t` read a NULL `c` back as "" where
+// `SELECT upper(b) FROM t UNION ALL SELECT lower(c) FROM t` read a NULL `c` back as "" where
 // sqlite3 3.51 answers NULL (card 459). Each arm is typed over its own FROM, and the column is
 // widened in every arm, the ones that never answer NULL included, to keep their common type.
 TEST_CASE("codegen: a compound SELECT widens a call typed alike over different columns") {
     REQUIRE(generateLastOfBatch("CREATE TABLE t(b TEXT, c TEXT); SELECT upper(b) FROM t "
-                                "UNION ALL SELECT upper(c) FROM t;")
+                                "UNION ALL SELECT lower(c) FROM t;")
                 .code == "auto rows = storage.select(union_all(select(as_optional(upper(&T::b))), "
                          "select(as_optional(upper(&T::c)))));");
     REQUIRE(generateLastOfBatch("CREATE TABLE t(b TEXT); CREATE TABLE u(b TEXT); SELECT upper(b) FROM t "

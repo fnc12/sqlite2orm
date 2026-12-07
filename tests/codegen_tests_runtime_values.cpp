@@ -2492,6 +2492,27 @@ TEST_CASE("runtime: a call over an std::unique_ptr aggregate reads the integer b
             std::vector<std::string>{"9007199254740993", "9007199254740993", "9007199254740993"});
 }
 
+// A `length` next to a `sum` is the `int` the pinned headers declare it with, so the call is spelled
+// `coalesce<int64_t>` and the integer SQLite answers comes back whole: sqlite3 3.51 answers
+// `coalesce(sum(a), length(a))` over a row holding 9007199254740993 with that integer, and
+// `coalesce(sum(a) FILTER (WHERE a < 0), length(a))` with the 16 digits `length` counts.
+TEST_CASE("runtime: a built-in declared an int next to an std::unique_ptr aggregate reads the integer back") {
+    const std::vector<std::string> statements{
+        generateLastOfBatch("CREATE TABLE user(a INTEGER); SELECT coalesce(sum(a), length(a)) FROM user;").code,
+        generateLastOfBatch(
+            "CREATE TABLE user(a INTEGER); SELECT coalesce(sum(a) FILTER (WHERE a < 0), length(a)) FROM user;")
+            .code,
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(as_optional(coalesce<int64_t>(sum(&User::a), length(&User::a))));",
+                "auto rows = storage.select(as_optional(coalesce<int64_t>(sum(&User::a).filter(where(c(&User::a) < "
+                "0)), length(&User::a))));",
+            });
+    REQUIRE(selectedValues(statements, "std::optional<int64_t>", "9007199254740993") ==
+            std::vector<std::string>{"9007199254740993", "16"});
+}
+
 // A call in a subquery over a FROM of its own spells its result type, and the result column is
 // widened around it: left unwidened, the spelled `std::string` read the NULL back as the empty
 // string. sqlite3 3.51 answers NULL for `(SELECT nullif(a, 1) FROM user)` over a row holding NULL,

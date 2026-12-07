@@ -4861,6 +4861,12 @@ TEST_CASE("processMultiSql: a call over an std::unique_ptr aggregate compiles") 
         "SELECT ifnull(max(c) OVER (), 'x') FROM u;",
         "SELECT nullif(sum(b) OVER (), 0) FROM u;",
         "SELECT nullif(avg(b) OVER (), sum(b) OVER ()) FROM u;",
+        "SELECT coalesce(sum(b), length(c)) FROM u;",
+        "SELECT coalesce(sum(b), count(*)) FROM u;",
+        "SELECT ifnull(max(b), round(r)) FROM u;",
+        "SELECT coalesce(max(c), lower(c)) FROM u;",
+        "SELECT coalesce(sum(b), lower(c)) FROM u;",
+        "SELECT coalesce(max(b), randomblob(2)) FROM u;",
         "SELECT iif(b > 0, abs(b), 0) FROM u;",
         "SELECT a FROM t WHERE a > coalesce((SELECT max(b) FROM w), 0);",
     };

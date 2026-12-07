@@ -3777,6 +3777,57 @@ TEST_CASE("codegen: a bare star over a self-join spells out the columns of every
             "auto rows = storage.get_all<T>(join<alias_b<U>>(on(alias_column<alias_b<U>>(&U::TId) == &T::Id)));");
 }
 
+// An arm of a compound, or a subquery, spells out a bare `*` over a self-join the way the ordinary
+// SELECT does. It kept `asterisk<T>()` with the leading alias written as the plain table: two
+// columns where SQLite answers four, no warning, and beside a literal row of four the compound did
+// not compile (card 658). Rows checked in "runtime: a bare star over a self-join in a compound arm
+// or a subquery returns the columns of every source".
+TEST_CASE("codegen: a bare star over a self-join in a compound arm or a subquery spells out every source") {
+    const std::string schema = "CREATE TABLE t (\"Id\" INTEGER, [Name] TEXT, PRIMARY KEY(ID)); "
+                               "CREATE TABLE u (uid INTEGER PRIMARY KEY, TId INTEGER); ";
+    const auto unionAll = generateLastOfBatch(schema + "SELECT * FROM t AS x JOIN t AS z ON z.Id = x.Id + 1 UNION ALL "
+                                                       "SELECT * FROM t AS a JOIN t AS b ON b.Id = a.Id;");
+    REQUIRE(
+        unionAll.code ==
+        "auto rows = storage.select(union_all(select(columns(alias_column<alias_a<T>>(&T::Id), "
+        "alias_column<alias_a<T>>(&T::Name), alias_column<alias_b<T>>(&T::Id), alias_column<alias_b<T>>(&T::Name)), "
+        "from<alias_a<T>>(), join<alias_b<T>>(on(alias_column<alias_b<T>>(&T::Id) == "
+        "alias_column<alias_a<T>>(&T::Id) + 1))), select(columns(alias_column<alias_a<T>>(&T::Id), "
+        "alias_column<alias_a<T>>(&T::Name), alias_column<alias_b<T>>(&T::Id), alias_column<alias_b<T>>(&T::Name)), "
+        "from<alias_a<T>>(), join<alias_b<T>>(on(alias_column<alias_b<T>>(&T::Id) == "
+        "alias_column<alias_a<T>>(&T::Id))))));");
+    REQUIRE(unionAll.warnings == std::vector<CodegenWarning>{});
+    const auto unionRow = generateLastOfBatch(
+        schema + "SELECT * FROM t AS x JOIN t AS z ON z.Id = x.Id + 1 UNION SELECT 1, 'a', 2, 'b';");
+    REQUIRE(
+        unionRow.code ==
+        "auto rows = storage.select(union_(select(columns(alias_column<alias_a<T>>(&T::Id), "
+        "alias_column<alias_a<T>>(&T::Name), alias_column<alias_b<T>>(&T::Id), alias_column<alias_b<T>>(&T::Name)), "
+        "from<alias_a<T>>(), join<alias_b<T>>(on(alias_column<alias_b<T>>(&T::Id) == "
+        "alias_column<alias_a<T>>(&T::Id) + 1))), select(columns(1, \"a\", 2, \"b\"))));");
+    REQUIRE(unionRow.warnings == std::vector<CodegenWarning>{});
+    const auto exists = generateLastOfBatch(schema + "SELECT Name FROM u JOIN t ON t.Id = u.TId WHERE EXISTS (SELECT * "
+                                                     "FROM t AS a JOIN t AS b ON b.Id = a.Id + 1 WHERE a.Id = u.TId);");
+    REQUIRE(exists.code ==
+            "auto rows = storage.select(&T::Name, from<U>(), join<T>(on(c(&T::Id) == &U::TId)), "
+            "where(exists(select(columns(alias_column<alias_a<T>>(&T::Id), alias_column<alias_a<T>>(&T::Name), "
+            "alias_column<alias_b<T>>(&T::Id), alias_column<alias_b<T>>(&T::Name)), from<alias_a<T>>(), "
+            "join<alias_b<T>>(on(alias_column<alias_b<T>>(&T::Id) == alias_column<alias_a<T>>(&T::Id) + 1)), "
+            "where(alias_column<alias_a<T>>(&T::Id) == &U::TId)))));");
+    REQUIRE(exists.warnings == std::vector<CodegenWarning>{});
+    // The batch declares no `v`: the arm keeps its star and says so.
+    const auto undeclared = generateFull("SELECT * FROM v AS x JOIN v AS z ON z.k = x.k + 1 UNION ALL SELECT 1, 2;");
+    REQUIRE(undeclared.code == "auto rows = storage.select(union_all(select(asterisk<V>(), from<V>(), "
+                               "join<alias_b<V>>(on(alias_column<alias_b<V>>(&V::k) == c(&V::k) + 1))), "
+                               "select(columns(1, 2))));");
+    REQUIRE(undeclared.warnings ==
+            std::vector<CodegenWarning>{{"`*` over a self-join reads a source whose columns the batch does not "
+                                         "declare: get_all<T>() and asterisk<T>() stand for the leading source alone, "
+                                         "so the rows leave out the columns of the sources joined to it",
+                                         SourceLocation{1, 1},
+                                         49}});
+}
+
 // A USING of several columns has no sqlite_orm form and is generated as the ON it stands for, each
 // column read through the alias its source has. The columns used to be written as plain members of
 // both structs: `FROM users AS x JOIN users USING(id, name)` came out as `on(c(&Users::id) ==

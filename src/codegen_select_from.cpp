@@ -570,15 +570,19 @@ namespace sqlite2orm {
         }
 
         /**
-         *  Whether the FROM sqlite_orm infers would drop a source written without an alias because
-         *  a join brings in an aliased source of the same table. For every join sqlite_orm erases
+         *  Whether the FROM sqlite_orm infers would drop a source it is left to infer because a
+         *  join brings in an aliased source of the same table. For every join sqlite_orm erases
          *  from the tables it collected the first one of the same name, and the collected set is
          *  ordered by table and alias, so `("users", "")` goes before `("users", "a")`:
          *  `FROM users JOIN users AS x ON x.a = users.a + 1` came out as `JOIN "users" "a" ON …`
          *  with no FROM for `"users"` — `SQL logic error`. A `from<Users>()` keeps the plain source.
+         *  An aliased leading source goes the same way: `FROM t AS x JOIN t AS z USING(Id)` came
+         *  out as `FROM "t" "a", "t" "b" JOIN "t" "b"`, the plain `"t"` the USING column names
+         *  erased in place of `"a"`, and with an ON of the two aliases alone `"a"` was erased
+         *  itself (card 643). A `from<alias_a<T>>()` keeps the aliased source.
          */
-        bool inferredFromDropsUnaliasedSource(const CodeGeneratorContext& context,
-                                              const std::vector<FromClauseItem>& fromClause) {
+        bool inferredFromDropsSelfJoinedSource(const CodeGeneratorContext& context,
+                                               const std::vector<FromClauseItem>& fromClause) {
             const auto emissions = fromItemEmissions(context, fromClause, 0u);
             for (size_t joinIndex = 1; joinIndex < fromClause.size(); ++joinIndex) {
                 const auto& joinTable = fromClause.at(joinIndex).table;
@@ -589,7 +593,8 @@ namespace sqlite2orm {
                 const auto tableKey = normalizeSqlIdentifier(joinTable.tableName);
                 for (size_t index = 0; index < fromClause.size(); ++index) {
                     const auto& table = fromClause.at(index).table;
-                    if (emissions.at(index) == FromItemEmission::inferred && !table.alias &&
+                    if (emissions.at(index) == FromItemEmission::inferred &&
+                        (!table.alias || context.fromSourceAlias(table)) &&
                         normalizeSqlIdentifier(table.tableName) == tableKey) {
                         return true;
                     }
@@ -665,8 +670,8 @@ namespace sqlite2orm {
      *  its own leaves it with no FROM to infer), or it would LOSE an alias this select has
      *  already named. The second half cannot be vetoed: the forms that took `canNameInferredFromSources`
      *  up are already generated, and `count<alias_a<T>>()` carries no table at all, so without
-     *  the clause the select would go out with no FROM whatsoever. A self-join of a plain source
-     *  with an aliased one pins the FROM too: the inferred one would DROP the plain source, and so
+     *  the clause the select would go out with no FROM whatsoever. A self-join of a plain or an
+     *  aliased source with an aliased one pins the FROM too: the inferred one would DROP it, and so
      *  do a NATURAL join of the table an aliased source reads, whose inferred FROM drops the
      *  alias, and a join of an aliased CTE source, whose inferred FROM drops the wrong one.
      */
@@ -690,7 +695,7 @@ namespace sqlite2orm {
                    implicitFromDiffers(sources, context.emittedTableTypes, context.ownVisibleEmittedTableTypes)) {
             fromTypes = sources.implicitTypes;
         } else if (!sources.implicitTypes.empty() &&
-                   (inferredFromDropsUnaliasedSource(context, selectNode.fromClause) ||
+                   (inferredFromDropsSelfJoinedSource(context, selectNode.fromClause) ||
                     inferredFromDropsAliasedSource(context, selectNode.fromClause) ||
                     joinsAliasedCteSource(context, selectNode.fromClause))) {
             fromTypes = sources.implicitTypes;

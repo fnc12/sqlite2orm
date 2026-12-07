@@ -699,6 +699,9 @@ namespace sqlite2orm {
          *  A NULLIF answers with its first argument or with NULL, never with the second one, so
          *  only a first argument narrowed by the second loses anything: `nullif(&T::i, 7.5)` reads
          *  back every value SQLite answers it with, `nullif(7.5, &T::i)` reads the 7.5 as 7.
+         *  An `std::optional<bool>` first is the exception kept from before: `nullif(&T::b, 7)` is
+         *  spelled `nullif<bool>` all the same, since the unspelled call is an
+         *  `std::optional<std::optional<bool>>`.
          */
         bool commonTypeNarrowsTheNumber(const ArgumentCppType& first,
                                         const ArgumentCppType& second,
@@ -711,7 +714,8 @@ namespace sqlite2orm {
                            optionalNumber.optionalFieldType;
             };
             if (lowerFunctionName == "nullif") {
-                return narrowsTheOther(second, first);
+                return narrowsTheOther(second, first) ||
+                       (first.optionalFieldType == "bool" && narrowsTheOther(first, second));
             }
             return narrowsTheOther(first, second) || narrowsTheOther(second, first);
         }
@@ -926,22 +930,28 @@ namespace sqlite2orm {
             // The first pair without a common type is the one the report names; a COALESCE can
             // be written with more arguments than two, and every pair of them has to reduce. A
             // pair whose common type is an `std::optional` below the number one of them carries
-            // counts as one without: spelling the number keeps the value it would lose.
-            const bool everyPairReduces =
-                std::all_of(types.begin(), types.end(), [&types](const ArgumentCppType& left) {
-                    return std::all_of(types.begin(), types.end(), [&left](const ArgumentCppType& right) {
-                        return &left == &right || argumentTypesHaveACommonType(left, right);
-                    });
-                });
-            std::optional<CommonArgumentTypeClash> clash;
-            for (size_t first = 0; first < types.size() && !clash; ++first) {
-                for (size_t second = first + 1; second < types.size(); ++second) {
-                    if (!argumentTypesHaveACommonType(types[first], types[second]) ||
-                        commonTypeNarrowsTheNumber(types[first], types[second], lowerName)) {
-                        clash = CommonArgumentTypeClash{types[first], types[second]};
-                        break;
+            // is spelled too — spelling the number keeps the value it would lose — but it has a
+            // common type, so it is named only where no pair lacks one: in `coalesce(i, 2.5, 'z')`
+            // the report names the text.
+            const auto firstPair = [&types](const auto& clashes) -> std::optional<CommonArgumentTypeClash> {
+                for (size_t first = 0; first < types.size(); ++first) {
+                    for (size_t second = first + 1; second < types.size(); ++second) {
+                        if (clashes(types[first], types[second])) {
+                            return CommonArgumentTypeClash{types[first], types[second]};
+                        }
                     }
                 }
+                return std::nullopt;
+            };
+            std::optional<CommonArgumentTypeClash> clash =
+                firstPair([](const ArgumentCppType& first, const ArgumentCppType& second) {
+                    return !argumentTypesHaveACommonType(first, second);
+                });
+            const bool everyPairReduces = !clash;
+            if (!clash) {
+                clash = firstPair([&lowerName](const ArgumentCppType& first, const ArgumentCppType& second) {
+                    return commonTypeNarrowsTheNumber(first, second, lowerName);
+                });
             }
             if (!clash) {
                 return std::nullopt;

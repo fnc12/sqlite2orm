@@ -332,7 +332,7 @@ TEST_CASE("codegen: CROSS JOIN USING generates the constraint") {
 TEST_CASE("codegen: CROSS JOIN USING multiple columns generates the constraint") {
     auto result = generateFull("SELECT * FROM t1 CROSS JOIN t2 USING (a, b)");
     REQUIRE(result.code ==
-            "auto rows = storage.get_all<T1>(join<T2>(on(c(&T1::a) == c(&T2::a) and c(&T1::b) == c(&T2::b))));");
+            "auto rows = storage.get_all<T1>(join<T2>(on(c(&T1::a) == &T2::a and c(&T1::b) == &T2::b)));");
     REQUIRE(result.warnings == std::vector<CodegenWarning>{CodegenWarning{
                                    "CROSS JOIN carrying a constraint has no sqlite_orm form; generated join<T2>(...) "
                                    "answers the same rows, but leaves SQLite free to reorder the join"}});
@@ -398,7 +398,7 @@ TEST_CASE("codegen: INNER JOIN USING one column") {
 
 TEST_CASE("codegen: INNER JOIN USING multiple columns") {
     REQUIRE(generate("SELECT * FROM t1 INNER JOIN t2 USING (a, b)") ==
-            "auto rows = storage.get_all<T1>(inner_join<T2>(on(c(&T1::a) == c(&T2::a) and c(&T1::b) == c(&T2::b))));");
+            "auto rows = storage.get_all<T1>(inner_join<T2>(on(c(&T1::a) == &T2::a and c(&T1::b) == &T2::b)));");
 }
 
 TEST_CASE("codegen: SELECT column FROM table") {

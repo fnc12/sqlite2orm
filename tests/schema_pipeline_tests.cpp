@@ -2370,7 +2370,7 @@ TEST_CASE("processMultiSql: SELECT spelling its columns otherwise compiles") {
     REQUIRE(requireStatementCompiles(joinedTables, "SELECT * FROM a JOIN b USING (k);") ==
             "auto rows = storage.get_all<A>(join<B>(using_(&B::K)));");
     REQUIRE(requireStatementCompiles(joinedTables, "SELECT * FROM a JOIN b USING (K, v);") ==
-            "auto rows = storage.get_all<A>(join<B>(on(c(&A::k) == c(&B::K) and c(&A::V) == c(&B::v))));");
+            "auto rows = storage.get_all<A>(join<B>(on(c(&A::k) == &B::K and c(&A::V) == &B::v)));");
 }
 
 // A column naming no table belongs to the source of the FROM declaring it, which over a join need

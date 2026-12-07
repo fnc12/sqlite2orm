@@ -4870,6 +4870,36 @@ TEST_CASE("runtime: a self-join of two aliased sources returns SQLite's rows") {
             std::vector<std::string>{"orig2,orig3", "orig1,orig2", "orig1,orig2", "orig2,orig3,NULL", "3"});
 }
 
+// A USING of several columns over a self-join through an alias. Its columns were written as plain
+// members of both structs, `on(c(&T::Id) == c(&T::Id) and ...)`, and sqlite_orm answered every pair
+// of rows, 9 for 3 — or threw `SQL logic error` between two aliases (card 648). Expected rows
+// checked against sqlite3 3.51 over the same rows.
+TEST_CASE("runtime: a USING of several columns over a self-join returns SQLite's rows") {
+    const std::string schema(correlatedSchema);
+    const std::vector<std::string> statements{
+        generateLastOfBatch(schema + "SELECT t.Name FROM t AS x JOIN t USING(Id, Name) ORDER BY x.Id;").code,
+        generateLastOfBatch(schema + "SELECT z.Name FROM t AS x JOIN t AS z USING(Id, Name) WHERE x.Id > 1;").code,
+        generateLastOfBatch(schema + "SELECT z.Name FROM t JOIN t AS z USING(Id, Name);").code,
+        generateLastOfBatch(schema +
+                            "SELECT z.Name FROM t AS x JOIN t AS y ON y.Id = x.Id + 1 JOIN t AS z USING(Id, Name);")
+            .code,
+        generateLastOfBatch(schema + "SELECT count(*) FROM t AS x JOIN t USING(Id, Name);").code,
+        generateLastOfBatch(schema + "SELECT Name FROM t WHERE Id IN (SELECT z.Id FROM t AS x JOIN t AS z "
+                                     "USING(Id, Name) WHERE x.Id <> 2);")
+            .code,
+        generateLastOfBatch(schema + "WITH c AS (SELECT Id, Name FROM t) SELECT y.Name FROM c AS x JOIN c AS y "
+                                     "USING(Id, Name) WHERE x.Id < 3;")
+            .code,
+    };
+    REQUIRE(correlatedRowValues(statements) == std::vector<std::string>{"orig1,orig2,orig3",
+                                                                        "orig2,orig3",
+                                                                        "orig1,orig2,orig3",
+                                                                        "orig1,orig2",
+                                                                        "3",
+                                                                        "orig1,orig3",
+                                                                        "orig1,orig2"});
+}
+
 namespace {
 
     /**

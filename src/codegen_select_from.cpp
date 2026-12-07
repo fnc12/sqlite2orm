@@ -312,7 +312,10 @@ namespace sqlite2orm {
      *  source alone, and `FROM users LEFT JOIN orders USING (name)` would give the CTE the columns
      *  of `users` and none of `orders`. The star stays where the batch does not declare the columns
      *  of a source it reads, or reads one that is no table — a CTE, a subquery, a table-valued
-     *  function — and `warnings` says why its code does not compile or what it leaves out.
+     *  function — and `warnings` says why its code does not compile or what it leaves out. A `y.*`
+     *  of a CTE, `FROM c AS y`, is `asterisk<cte_0>()` alone; beside other result columns, or
+     *  read through the alias of a CTE the FROM reads under several names, it stands for the
+     *  columns the batch names `c`, and stays with a warning where it does not name every one.
      */
     std::vector<SelectColumn> cteBodyResultColumns(const CodeGeneratorContext& context,
                                                    const SelectNode& selectNode,

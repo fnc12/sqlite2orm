@@ -391,21 +391,76 @@ namespace sqlite2orm {
             }
             return columns;
         }
+        // The columns of CTE `source` the batch names every one of, each qualified by `star`'s
+        // qualifier; nothing where it does not.
+        auto cteColumns = [&](const FromTableClause& source,
+                              const QualifiedAsteriskNode& star) -> std::optional<std::vector<SelectColumn>> {
+            const std::string sourceKey = normalizeSqlIdentifier(source.tableName);
+            if (!context.cteKeysNamingEveryColumn.contains(sourceKey)) {
+                return std::nullopt;
+            }
+            const auto listIterator = context.cteColumnNamesByTableKey.find(sourceKey);
+            const std::vector<std::string>& names = listIterator != context.cteColumnNamesByTableKey.end()
+                                                        ? listIterator->second
+                                                        : context.cteResultColumnNamesByTableKey.at(sourceKey);
+            std::vector<SelectColumn> columns;
+            for (const std::string& name: names) {
+                auto reference = std::make_shared<QualifiedColumnRefNode>(star.tableName, name, star.location);
+                reference->sourceSpan = star.sourceSpan;
+                columns.push_back(SelectColumn{std::move(reference), ""});
+            }
+            return columns;
+        };
+
         std::vector<SelectColumn> columns;
         for (const SelectColumn& column: selectNode.columns) {
             const auto* star = dynamic_cast<const QualifiedAsteriskNode*>(column.expression.get());
             const FromTableClause* aliasedSource = nullptr;
+            const FromTableClause* cteSource = nullptr;
             if (star && !star->schemaName) {
                 for (const FromClauseItem& item: selectNode.fromClause) {
-                    if (item.table.alias &&
-                        normalizeSqlIdentifier(*item.table.alias) == normalizeSqlIdentifier(star->tableName)) {
-                        aliasedSource = &item.table;
-                        break;
+                    const bool namedByStar =
+                        normalizeSqlIdentifier(item.table.alias ? *item.table.alias : item.table.tableName) ==
+                        normalizeSqlIdentifier(star->tableName);
+                    if (!namedByStar || item.table.derivedSelect || !item.table.tableFunctionArgs.empty()) {
+                        continue;
                     }
+                    if (context.activeCteTypedefByTableKey.contains(normalizeSqlIdentifier(item.table.tableName))) {
+                        cteSource = &item.table;
+                    } else if (item.table.alias) {
+                        aliasedSource = &item.table;
+                    }
+                    break;
                 }
             }
-            if (!aliasedSource ||
-                context.activeCteTypedefByTableKey.contains(normalizeSqlIdentifier(aliasedSource->tableName))) {
+            // `y.*` of `FROM c AS y` is `asterisk<cte_0>()`, which sqlite_orm reads the columns of
+            // `c` off as the whole result of the select; beside other result columns, or through
+            // the alias a CTE read under several names takes, it counts as one column or does not
+            // compile, so it stands for the columns of `c` there, each written `y.col`.
+            if (cteSource) {
+                const TableAliasInfo* alias = context.fromSourceAlias(*cteSource);
+                const bool readThroughAlias = alias && !context.isWrittenWithoutAlias(*alias);
+                if (selectNode.columns.size() == 1u && !readThroughAlias) {
+                    columns.push_back(column);
+                    continue;
+                }
+                auto sourceColumns = cteColumns(*cteSource, *star);
+                if (!sourceColumns) {
+                    warnings.push_back(sourceSpanWarning(
+                        "`" + star->tableName +
+                            ".*` in a CTE reads a CTE whose columns the batch does not name: sqlite_orm counts "
+                            "asterisk<cte>() beside other result columns as one column and does not compile "
+                            "asterisk<alias_a<cte>>() in a CTE, so the columns have to be spelled out",
+                        *star));
+                    columns.push_back(column);
+                    continue;
+                }
+                columns.insert(columns.end(),
+                               std::make_move_iterator(sourceColumns->begin()),
+                               std::make_move_iterator(sourceColumns->end()));
+                continue;
+            }
+            if (!aliasedSource) {
                 columns.push_back(column);
                 continue;
             }

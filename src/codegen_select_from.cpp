@@ -721,11 +721,6 @@ namespace sqlite2orm {
     }
 
     /**
-     *  The tables the FROM of `selectNode` names, in the form `ColumnNameScope::sourceTables`
-     *  holds them: a CTE, a derived table and a table-valued function name no schema table, so
-     *  each stands as an empty name there.
-     */
-    /**
      *  The ON a USING of several columns stands for: `l.a = r.a AND l.b = r.b`, generated like any
      *  other ON. sqlite_orm's `using_()` takes one column, so the columns are compared one by one,
      *  each through the qualifier its source is read under — an alias the statement gives a
@@ -784,6 +779,11 @@ namespace sqlite2orm {
         return condition;
     }
 
+    /**
+     *  The tables the FROM of `selectNode` names, in the form `ColumnNameScope::sourceTables`
+     *  holds them: a CTE, a derived table and a table-valued function name no schema table, so
+     *  each stands as an empty name there.
+     */
     std::vector<std::string> fromSourceTables(const SelectNode& selectNode, const CodeGeneratorContext& context) {
         std::vector<std::string> sourceTables;
         for (const auto& fromItem: selectNode.fromClause) {

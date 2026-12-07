@@ -307,9 +307,12 @@ namespace sqlite2orm {
      *  source of the FROM, each by its alias or else by its name, the way SQLite expands it: a
      *  source joined `USING (…)` leaves out the columns it names, and a NATURAL one the columns
      *  it shares with the sources before it, so `FROM users AS x JOIN users USING (id)` reads
-     *  `x.id, x.name, x.nick, users.name, users.nick` (measured on 3.51.0). The star stays where the batch
-     *  does not declare the columns of a source it reads, or reads one that is no table — a CTE,
-     *  a subquery, a table-valued function — and `warnings` says why its code does not compile.
+     *  `x.id, x.name, x.nick, users.name, users.nick` (measured on 3.51.0). A bare `*` over a join
+     *  is spelled out the same way with no alias in sight: `asterisk<T>()` stands for the leading
+     *  source alone, and `FROM users LEFT JOIN orders USING (name)` would give the CTE the columns
+     *  of `users` and none of `orders`. The star stays where the batch does not declare the columns
+     *  of a source it reads, or reads one that is no table — a CTE, a subquery, a table-valued
+     *  function — and `warnings` says why its code does not compile or what it leaves out.
      */
     std::vector<SelectColumn> cteBodyResultColumns(const CodeGeneratorContext& context,
                                                    const SelectNode& selectNode,
@@ -346,9 +349,17 @@ namespace sqlite2orm {
                                      node);
         };
 
+        auto joinStarWarning = [](const AstNode& node) {
+            return sourceSpanWarning("`*` over a join in a CTE reads a source whose columns the batch does not "
+                                     "declare: asterisk<T>() stands for the leading source alone, so the CTE "
+                                     "leaves out the columns of the sources joined to it",
+                                     node);
+        };
+
         const bool isStar = selectNode.columns.size() == 1u && !selectNode.columns.front().expression;
         if (isStar) {
-            if (!starReadsLeadingSourceAlias(selectNode)) {
+            const bool readsAlias = starReadsLeadingSourceAlias(selectNode);
+            if (!readsAlias && selectNode.fromClause.size() < 2u) {
                 return selectNode.columns;
             }
             std::vector<SelectColumn> columns;
@@ -358,7 +369,7 @@ namespace sqlite2orm {
                 const FromTableClause& source = item.table;
                 auto sourceColumns = qualifiedColumns(source, source.alias ? *source.alias : source.tableName, nullptr);
                 if (!sourceColumns) {
-                    warnings.push_back(starWarning("*", selectNode));
+                    warnings.push_back(readsAlias ? starWarning("*", selectNode) : joinStarWarning(selectNode));
                     return selectNode.columns;
                 }
                 std::unordered_set<std::string> mergedColumnKeys;

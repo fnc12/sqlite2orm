@@ -851,8 +851,8 @@ namespace sqlite2orm {
         /**
          *  The value a call sqlite_orm declares a plain value of holds — `double` for `avg`,
          *  `total` and `round`, `int` for `count` and `length`, `std::string` for `group_concat`
-         *  and `upper`: the type the pinned headers declare it with (`declaredFunctionCallCppType`)
-         *  —, written plainly, with a FILTER or an OVER, or as the column of a scalar subquery;
+         *  and `upper` — the type the pinned headers declare it with (`declaredFunctionCallCppType`)
+         *  — written plainly, with a FILTER or an OVER, or as the column of a scalar subquery;
          *  empty for every other argument. Only asked for next to an `std::unique_ptr` argument,
          *  which makes the call spell its result type: that type is then the common one of these
          *  values. Checked against the pinned headers: `coalesce<int64_t>(sum(&U::b), length(&U::c))`

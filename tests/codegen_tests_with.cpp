@@ -1661,6 +1661,62 @@ TEST_CASE("codegen: WITH - an unmapped CTE body shadowing a table placeholds the
     REQUIRE(result.errors.empty());
 }
 
+// sqlite_orm reads the columns of a CTE off its driving SELECT with `extract_colref_expressions`,
+// which has no overload for a `distinct_t`: `distinct(columns(...))` stood as one column there and
+// the CTE over it failed to compile with "tuple index must be in range" (card 644), a single column
+// under an alias or a CTE column list failed the same way or found no column at run time. Those
+// forms leave the statement out; the DISTINCT over one unaliased column, and a DISTINCT in an arm
+// after the driving one, are generated (runtime cases in codegen_tests_runtime_values.cpp). SQLite
+// runs every one of these (checked on sqlite3 3.51.0).
+TEST_CASE("codegen: WITH - a DISTINCT driving SELECT sqlite_orm cannot read placeholds the statement") {
+    const auto distinctWarning = [](SourceLocation location, size_t length) {
+        return CodegenWarning{"DISTINCT in the driving SELECT of a CTE is mapped to sqlite_orm only over a single "
+                              "result column with no alias and no CTE column list: sqlite_orm reads the columns of a "
+                              "CTE with extract_colref_expressions(), which declares no overload for distinct(...)",
+                              location,
+                              length};
+    };
+    const std::vector<std::pair<std::string, std::vector<CodegenWarning>>> cases{
+        {"WITH c AS (SELECT DISTINCT x.id, x.name, x.nick FROM users AS x) SELECT * FROM c;",
+         {distinctWarning(SourceLocation{1, 12}, 52), cteSelectNotMapped("c", SourceLocation{1, 12}, 52)}},
+        {"WITH c AS (SELECT DISTINCT * FROM users) SELECT * FROM c;",
+         {distinctWarning(SourceLocation{1, 12}, 28), cteSelectNotMapped("c", SourceLocation{1, 12}, 28)}},
+        {"WITH c AS (SELECT DISTINCT name AS a FROM users) SELECT a FROM c;",
+         {distinctWarning(SourceLocation{1, 12}, 36), cteSelectNotMapped("c", SourceLocation{1, 12}, 36)}},
+        {"WITH c(k) AS (SELECT DISTINCT name FROM users) SELECT k FROM c;",
+         {distinctWarning(SourceLocation{1, 15}, 31), cteSelectNotMapped("c", SourceLocation{1, 15}, 31)}},
+        {"WITH c AS (SELECT DISTINCT name, nick FROM users UNION SELECT name, nick FROM users) SELECT * FROM c;",
+         {distinctWarning(SourceLocation{1, 12}, 37), cteSelectNotMapped("c", SourceLocation{1, 12}, 72)}},
+    };
+    for (const auto& [sql, warnings]: cases) {
+        INFO(sql);
+        const auto result = generateFull(sql);
+        REQUIRE(result.code == kCteSelectPlaceholder);
+        REQUIRE(result.warnings == warnings);
+        REQUIRE(result.decisionPoints.empty());
+        REQUIRE(result.errors.empty());
+    }
+
+    // `x.*` is spelled out from the columns the batch declares (card 640), and those are several.
+    const auto star = generateLastOfBatch("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, nick TEXT);\n"
+                                          "WITH c AS (SELECT DISTINCT x.* FROM users AS x) SELECT * FROM c;");
+    REQUIRE(star.code == kCteSelectPlaceholder);
+    REQUIRE(star.warnings == std::vector<CodegenWarning>{distinctWarning(SourceLocation{2, 12}, 35),
+                                                         cteSelectNotMapped("c", SourceLocation{2, 12}, 35)});
+
+    REQUIRE(generate("WITH c AS (SELECT DISTINCT name FROM users) SELECT name FROM c;") ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "auto rows = storage.with(cte<cte_0>(&Users::name).as(select(distinct(&Users::name))), "
+            "select(column<cte_0>(&Users::name)));");
+    REQUIRE(generate("WITH c AS (SELECT name, nick FROM users UNION SELECT DISTINCT name, nick FROM users) SELECT * "
+                     "FROM c;") ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "auto rows = storage.with(cte<cte_0>().as(union_(select(columns(&Users::name, &Users::nick)), "
+            "select(distinct(columns(&Users::name, &Users::nick))))), select(asterisk<cte_0>()));");
+}
+
 // sqlite_orm's select(...) embeds no CTE, and dropping the WITH clause would leave the SELECT
 // reading the CTE as a table, so a SELECT with a WITH of its own is not mapped. SQLite takes one as
 // the source of an INSERT and as the body of a view (checked on sqlite3 3.51.0).

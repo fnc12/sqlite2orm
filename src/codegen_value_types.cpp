@@ -849,11 +849,14 @@ namespace sqlite2orm {
         }
 
         /**
-         *  The value a call sqlite_orm declares a plain value of holds — `double` for `avg` and
-         *  `total`, `int` for `count`, `std::string` for `group_concat` and `string_agg` — written
-         *  plainly, with a FILTER or an OVER, or as the column of a scalar subquery; empty for
-         *  every other argument. Only asked for next to an `std::unique_ptr` argument, which makes
-         *  the call spell its result type: that type is then the common one of these values.
+         *  The value a call sqlite_orm declares a plain value of holds — `double` for `avg`,
+         *  `total` and `round`, `int` for `count` and `length`, `std::string` for `group_concat`
+         *  and `upper`: the type the pinned headers declare it with (`declaredFunctionCallCppType`)
+         *  —, written plainly, with a FILTER or an OVER, or as the column of a scalar subquery;
+         *  empty for every other argument. Only asked for next to an `std::unique_ptr` argument,
+         *  which makes the call spell its result type: that type is then the common one of these
+         *  values. Checked against the pinned headers: `coalesce<int64_t>(sum(&U::b), length(&U::c))`
+         *  compiles and reads back the integer SQLite answers.
          */
         std::optional<ArgumentCppType> plainValueCallCppType(const AstNode& argument) {
             const FunctionCallNode* functionCall = generatedResultCall(argument);
@@ -861,22 +864,28 @@ namespace sqlite2orm {
                 return std::nullopt;
             }
             const std::string functionLower = toLowerAscii(functionCall->name);
-            if (functionLower == "avg" || functionLower == "total") {
-                return ArgumentCppType{ArgumentTypeKind::arithmetic,
-                                       {},
-                                       "double",
-                                       "a `" + functionLower + "` call typed `double`"};
+            std::optional<std::string> declaredType;
+            if (functionCall->star) {
+                // `count(*)` comes out as `count<T>()` or `count()`, both an `int`.
+                if (functionLower == "count") {
+                    declaredType = "int";
+                }
+            } else {
+                declaredType = declaredFunctionCallCppType(*functionCall);
             }
-            if (functionLower == "count") {
-                return ArgumentCppType{ArgumentTypeKind::arithmetic, {}, "int", "a `count` call typed `int`"};
+            if (!declaredType) {
+                return std::nullopt;
             }
-            if (functionLower == "group_concat" || functionLower == "string_agg") {
-                return ArgumentCppType{ArgumentTypeKind::text,
-                                       {},
-                                       {},
-                                       "a `" + functionLower + "` call typed `std::string`"};
+            std::string description = "a `" + functionLower + "` call typed `" + *declaredType + "`";
+            if (*declaredType == "std::string") {
+                return ArgumentCppType{ArgumentTypeKind::text, {}, {}, std::move(description)};
             }
-            return std::nullopt;
+            if (*declaredType == "std::vector<char>") {
+                return ArgumentCppType{ArgumentTypeKind::blob, {}, {}, std::move(description)};
+            }
+            // `last_insert_rowid` and `unixepoch` are declared sqlite_orm's `int64`.
+            std::string arithmeticType = *declaredType == "int64" ? "int64_t" : std::move(*declaredType);
+            return ArgumentCppType{ArgumentTypeKind::arithmetic, {}, std::move(arithmeticType), std::move(description)};
         }
 
         /**

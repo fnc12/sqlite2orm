@@ -1098,14 +1098,56 @@ namespace sqlite2orm {
         });
     }
 
+    std::optional<std::string> declaredFunctionCallCppType(const FunctionCallNode& functionCall) {
+        const std::optional<SqliteOrmFunctionForm> form = resolveFunctionCallForm(functionCall, false);
+        if (!form ||
+            (form->kind != SqliteOrmFormKind::builtinScalar && form->kind != SqliteOrmFormKind::builtinAggregate)) {
+            return std::nullopt;
+        }
+        const std::string functionLower = toLowerAscii(functionCall.name);
+        if (isOneOfFunctions(functionLower, {"char",           "concat",      "concat_ws",        "date",
+                                             "datetime",       "format",      "group_concat",     "hex",
+                                             "json",           "json_pretty", "json_group_array", "json_group_object",
+                                             "lower",          "ltrim",       "printf",           "quote",
+                                             "replace",        "rtrim",       "soundex",          "sqlite_source_id",
+                                             "sqlite_version", "strftime",    "string_agg",       "substr",
+                                             "substring",      "time",        "timediff",         "trim",
+                                             "typeof",         "unistr",      "unistr_quote",     "upper"})) {
+            return "std::string";
+        }
+        if (isOneOfFunctions(functionLower,
+                             {"changes",
+                              "count",
+                              "instr",
+                              "json_error_position",
+                              "length",
+                              "octet_length",
+                              "random",
+                              "total_changes",
+                              "unicode"})) {
+            return "int";
+        }
+        if (isOneOfFunctions(functionLower, {"last_insert_rowid", "unixepoch"})) {
+            return "int64";
+        }
+        if (isOneOfFunctions(functionLower,
+                             {"acos",    "acosh", "asin", "asinh",   "atan",  "atan2", "atanh",     "avg",   "ceil",
+                              "ceiling", "cos",   "cosh", "degrees", "exp",   "floor", "julianday", "ln",    "log",
+                              "log10",   "log2",  "mod",  "pi",      "pow",   "power", "radians",   "round", "sin",
+                              "sinh",    "sqrt",  "tan",  "tanh",    "total", "trunc"})) {
+            return "double";
+        }
+        if (isOneOfFunctions(functionLower, {"randomblob", "unhex", "zeroblob"})) {
+            return "std::vector<char>";
+        }
+        return std::nullopt;
+    }
+
     namespace {
 
         /**
-         *  The type sqlite_orm declares a call of a built-in function with, for the functions whose
-         *  declaration names one type whatever the call is written with: `upper`, `substr` and
-         *  `date` are a `builtin_function_t<std::string, …>`, `length` and `instr` one of `int`,
-         *  `round`, `avg` and `total` one of `double`, the math functions one of the `double` their
-         *  result parameter defaults to. A call spelling its result type — `coalesce<std::string>`,
+         *  The type sqlite_orm declares a call of a built-in function with — see
+         *  `declaredFunctionCallCppType`. A call spelling its result type — `coalesce<std::string>`,
          *  `json_extract<std::string>` — is typed exactly that. Nothing for a call sqlite_orm types
          *  nullably already, as the type of an argument or a `std::unique_ptr`, and nothing for a
          *  FILTER or an OVER, which wrap the call in a node of their own.
@@ -1122,49 +1164,7 @@ namespace sqlite2orm {
             if (generatedFunctionResultIsAlreadyNullable(functionCall, resolveColumn)) {
                 return std::nullopt;
             }
-            const std::optional<SqliteOrmFunctionForm> form = resolveFunctionCallForm(functionCall, false);
-            if (!form ||
-                (form->kind != SqliteOrmFormKind::builtinScalar && form->kind != SqliteOrmFormKind::builtinAggregate)) {
-                return std::nullopt;
-            }
-            const std::string functionLower = toLowerAscii(functionCall.name);
-            if (isOneOfFunctions(functionLower,
-                                 {"char",           "concat",      "concat_ws",        "date",
-                                  "datetime",       "format",      "group_concat",     "hex",
-                                  "json",           "json_pretty", "json_group_array", "json_group_object",
-                                  "lower",          "ltrim",       "printf",           "quote",
-                                  "replace",        "rtrim",       "soundex",          "sqlite_source_id",
-                                  "sqlite_version", "strftime",    "string_agg",       "substr",
-                                  "substring",      "time",        "timediff",         "trim",
-                                  "typeof",         "unistr",      "unistr_quote",     "upper"})) {
-                return "std::string";
-            }
-            if (isOneOfFunctions(functionLower,
-                                 {"changes",
-                                  "count",
-                                  "instr",
-                                  "json_error_position",
-                                  "length",
-                                  "octet_length",
-                                  "random",
-                                  "total_changes",
-                                  "unicode"})) {
-                return "int";
-            }
-            if (isOneOfFunctions(functionLower, {"last_insert_rowid", "unixepoch"})) {
-                return "int64";
-            }
-            if (isOneOfFunctions(functionLower,
-                                 {"acos",    "acosh", "asin", "asinh",   "atan",  "atan2", "atanh",     "avg",   "ceil",
-                                  "ceiling", "cos",   "cosh", "degrees", "exp",   "floor", "julianday", "ln",    "log",
-                                  "log10",   "log2",  "mod",  "pi",      "pow",   "power", "radians",   "round", "sin",
-                                  "sinh",    "sqrt",  "tan",  "tanh",    "total", "trunc"})) {
-                return "double";
-            }
-            if (isOneOfFunctions(functionLower, {"randomblob", "unhex", "zeroblob"})) {
-                return "std::vector<char>";
-            }
-            return std::nullopt;
+            return declaredFunctionCallCppType(functionCall);
         }
 
     }  // namespace

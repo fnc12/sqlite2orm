@@ -1118,6 +1118,16 @@ namespace sqlite2orm {
     std::optional<std::string> generatedResultColumnCppType(const AstNode& astNode,
                                                             const ReferencedColumnResolver& resolveColumn);
     /**
+     *  The type sqlite_orm declares a call of a built-in function with, for the functions whose
+     *  declaration names one type whatever the call is written with: `upper`, `substr` and `date`
+     *  are a `builtin_function_t<std::string, …>`, `length` and `instr` one of `int`, `round`, `avg`
+     *  and `total` one of `double`, the math functions one of the `double` their result parameter
+     *  defaults to. Read off the name and the arity alone, so a FILTER or an OVER around an
+     *  aggregate — typed as the call it wraps — does not change it; nullopt for every function
+     *  typed out of its arguments, as an `std::unique_ptr`, or spelled by the generated code.
+     */
+    std::optional<std::string> declaredFunctionCallCppType(const FunctionCallNode& functionCall);
+    /**
      *  How the result columns of a compound SELECT are widened — `cast<int64_t>(...)`,
      *  `as_optional(...)` — the single home of that rule. One entry per result column position,
      *  each widening applied in EVERY arm of that column, an entry that widens nothing included:

@@ -3695,6 +3695,33 @@ TEST_CASE("codegen: a self-join of a plain and an aliased source names the plain
             "where(alias_column<alias_a<Users>>(&Users::a) == c(&Users::a) + 1));");
 }
 
+// Two aliased sources of one table joined to each other. sqlite_orm erases the first collected
+// `t` for every join of it, which is the plain one a USING column names or else the leading alias:
+// `FROM t AS x JOIN t AS z USING(Id)` came out as `FROM "t" "a", "t" "b" JOIN "t" "b"`, and every
+// form below threw `SQL logic error` (card 643). The leading alias is named instead. Rows checked
+// in "runtime: a self-join of two aliased sources returns SQLite's rows".
+TEST_CASE("codegen: a self-join of two aliased sources names the leading one") {
+    const std::string schema = "CREATE TABLE t (\"Id\" INTEGER, [Name] TEXT, PRIMARY KEY(ID)); ";
+    REQUIRE(generateLastOfBatch(schema + "SELECT x.Id, z.Name FROM t AS x JOIN t AS z USING(Id);").code ==
+            "auto rows = storage.select(columns(alias_column<alias_a<T>>(&T::Id), alias_column<alias_b<T>>(&T::Name)), "
+            "from<alias_a<T>>(), join<alias_b<T>>(using_(&T::Id)));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT x.Id, z.Name FROM t AS x JOIN t AS z ON z.Id = x.Id + 1;").code ==
+            "auto rows = storage.select(columns(alias_column<alias_a<T>>(&T::Id), alias_column<alias_b<T>>(&T::Name)), "
+            "from<alias_a<T>>(), join<alias_b<T>>(on(alias_column<alias_b<T>>(&T::Id) == "
+            "alias_column<alias_a<T>>(&T::Id) + 1)));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT z.Name FROM t AS x JOIN t ON t.Id = x.Id + 1 JOIN t AS z USING(Id);")
+                .code == "auto rows = storage.select(alias_column<alias_b<T>>(&T::Name), from<alias_a<T>>(), "
+                         "join<T>(on(c(&T::Id) == alias_column<alias_a<T>>(&T::Id) + 1)), "
+                         "join<alias_b<T>>(using_(&T::Id)));");
+    REQUIRE(
+        generateLastOfBatch(schema + "SELECT z.Name FROM t AS x JOIN t ON t.Id = x.Id + 1 JOIN t AS z ON z.Id = x.Id;")
+            .code == "auto rows = storage.select(alias_column<alias_b<T>>(&T::Name), from<alias_a<T>>(), "
+                     "join<T>(on(c(&T::Id) == alias_column<alias_a<T>>(&T::Id) + 1)), "
+                     "join<alias_b<T>>(on(alias_column<alias_b<T>>(&T::Id) == alias_column<alias_a<T>>(&T::Id))));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT count(*) FROM t AS x JOIN t AS z USING(Id);").code ==
+            "auto rows = storage.select(count<alias_a<T>>(), from<alias_a<T>>(), join<alias_b<T>>(using_(&T::Id)));");
+}
+
 // A join of an aliased source of some other table leaves the plain source to the inferred FROM.
 TEST_CASE("codegen: a plain source joined with an aliased source of another table keeps the inferred FROM") {
     REQUIRE(generate("SELECT users.name FROM users JOIN orders AS x ON x.id = users.id") ==

@@ -433,6 +433,13 @@ namespace sqlite2orm {
     using ReferencedColumnResolver = std::function<const SourceTableColumn*(const AstNode&)>;
 
     /**
+     *  How a caller answers whether a reference node reads a column of a row an outer join may
+     *  fill with NULLs: a column of the right side of a LEFT JOIN is NULL in a row with no match,
+     *  whatever NOT NULL its table declares, so the schema alone does not say a value holds none.
+     */
+    using NullExtendedReference = std::function<bool(const AstNode&)>;
+
+    /**
      *  The same answer without the angle brackets — `"std::string"`, and an empty string for a
      *  call that spells no result type. This is the type the row is read back into, so it is also
      *  the type a field holding that value has to be: a view column computed with such a call is

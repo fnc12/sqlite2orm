@@ -390,6 +390,9 @@ namespace sqlite2orm {
      *  of a CTE, `FROM c AS y`, is `asterisk<cte_0>()` alone; beside other result columns, or
      *  read through the alias of a CTE the FROM reads under several names, it stands for the
      *  columns the batch names `c`, and stays with a warning where it does not name every one.
+     *  A `t.*` of a table read by its name is `asterisk<T>()` only where it is the one result
+     *  column and `t` the leading source; elsewhere it stands for the columns of `t`, so `SELECT
+     *  users.*, orders.* FROM users JOIN orders …` reads seven columns, not two (card 660).
      */
     std::vector<SelectColumn> cteBodyResultColumns(const CodeGeneratorContext& context,
                                                    const SelectNode& selectNode,
@@ -448,6 +451,7 @@ namespace sqlite2orm {
             const auto* star = dynamic_cast<const QualifiedAsteriskNode*>(column.expression.get());
             const FromTableClause* aliasedSource = nullptr;
             const FromTableClause* cteSource = nullptr;
+            const FromTableClause* tableSource = nullptr;
             if (star && !star->schemaName) {
                 for (const FromClauseItem& item: selectNode.fromClause) {
                     const bool namedByStar =
@@ -460,6 +464,8 @@ namespace sqlite2orm {
                         cteSource = &item.table;
                     } else if (item.table.alias) {
                         aliasedSource = &item.table;
+                    } else {
+                        tableSource = &item.table;
                     }
                     break;
                 }
@@ -482,6 +488,33 @@ namespace sqlite2orm {
                             ".*` in a CTE reads a CTE whose columns the batch does not name: sqlite_orm counts "
                             "asterisk<cte>() beside other result columns as one column and does not compile "
                             "asterisk<alias_a<cte>>() in a CTE, so the columns have to be spelled out",
+                        *star));
+                    columns.push_back(column);
+                    continue;
+                }
+                columns.insert(columns.end(),
+                               std::make_move_iterator(sourceColumns->begin()),
+                               std::make_move_iterator(sourceColumns->end()));
+                continue;
+            }
+            // `t.*` of a table read by its name is `asterisk<T>()`, which sqlite_orm reads the
+            // columns of the CTE off as its whole result only where it is the one result column;
+            // beside other columns it counts as one column, and the CTE indexes past the tuple it
+            // gave. Nor does the CTE name its columns by `T` where `t` is not the leading source:
+            // `column<cte_0>(&Users::oid)` for an `orders.*` over `FROM users JOIN orders`. So the
+            // star stands for the columns of `t` there, each written `t.col`.
+            if (tableSource) {
+                if (selectNode.columns.size() == 1u && tableSource == &selectNode.fromClause.front().table) {
+                    columns.push_back(column);
+                    continue;
+                }
+                auto sourceColumns = qualifiedSourceColumns(context, selectNode, *tableSource, star->tableName, star);
+                if (!sourceColumns) {
+                    warnings.push_back(sourceSpanWarning(
+                        "`" + star->tableName +
+                            ".*` in a CTE reads a table whose columns the batch does not declare: sqlite_orm counts "
+                            "asterisk<T>() beside other result columns as one column, and names the columns of a "
+                            "CTE by its leading source, so the columns have to be spelled out",
                         *star));
                     columns.push_back(column);
                     continue;

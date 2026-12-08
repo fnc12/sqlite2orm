@@ -3951,6 +3951,44 @@ TEST_CASE("runtime: a bare star over a join merging a shared column in a CTE ret
             });
 }
 
+// A star over a table read by its name beside other result columns of a CTE is spelled out (card
+// 660, generated code in codegen_tests_with.cpp): `asterisk<Users>(), asterisk<Orders>()` gave the
+// CTE two columns where SQLite reads seven, and did not compile. `orders.*` alone over a join is
+// spelled out too, so the main SELECT reads `oid` through `&Orders::oid`. Expected rows checked
+// against sqlite3 3.51 over the same rows.
+TEST_CASE("runtime: a table star beside other columns in a CTE returns SQLite's rows") {
+    const std::string schema(usersOrdersSchema);
+    const std::string onJoin = " FROM users JOIN orders ON orders.uid = users.id";
+    const std::string both = "SELECT users.*, orders.*" + onJoin;
+    const std::vector<std::string> statements{
+        generateLastOfBatch(schema + "WITH c AS (" + both + ") SELECT * FROM c ORDER BY oid;").code,
+        generateLastOfBatch(schema + "WITH c AS (SELECT users.*, orders.amount" + onJoin +
+                            ") SELECT * FROM c ORDER BY amount;")
+            .code,
+        generateLastOfBatch(schema + "WITH c AS (SELECT orders.oid, users.*" + onJoin +
+                            ") SELECT * FROM c ORDER BY oid;")
+            .code,
+        generateLastOfBatch(schema + "WITH c AS (SELECT users.*, 1 FROM users) SELECT * FROM c ORDER BY id;").code,
+        generateLastOfBatch(schema + "WITH c AS (" + both + " UNION ALL " + both + ") SELECT * FROM c ORDER BY oid;")
+            .code,
+        generateLastOfBatch(schema +
+                            "WITH c AS (SELECT x.*, orders.* FROM users AS x JOIN orders ON orders.uid = x.id) "
+                            "SELECT * FROM c ORDER BY oid;")
+            .code,
+        generateLastOfBatch(schema + "WITH c AS (SELECT orders.*" + onJoin + ") SELECT * FROM c ORDER BY oid;").code,
+    };
+    REQUIRE(usersOrdersRowValues(statements) ==
+            std::vector<std::string>{
+                "1|a|t1|10|1|a|5,2|b|t2|11|2|b|7,1|a|t1|12|1|a|9",
+                "1|a|t1|5,2|b|t2|7,1|a|t1|9",
+                "10|1|a|t1,11|2|b|t2,12|1|a|t1",
+                "1|a|t1|1,2|b|t2|1,3|c|NULL|1",
+                "1|a|t1|10|1|a|5,1|a|t1|10|1|a|5,2|b|t2|11|2|b|7,2|b|t2|11|2|b|7,1|a|t1|12|1|a|9,1|a|t1|12|1|a|9",
+                "1|a|t1|10|1|a|5,2|b|t2|11|2|b|7,1|a|t1|12|1|a|9",
+                "10|1|a|5,11|2|b|7,12|1|a|9",
+            });
+}
+
 // A star over a CTE read under an alias in another CTE, `y.*` of `FROM c AS y`, was
 // `asterisk<Y>()`, a struct nothing declares, with no warning (card 645). It is the CTE's row,
 // `asterisk<cte_0>()`, where it is the only result column; beside other columns sqlite_orm counts

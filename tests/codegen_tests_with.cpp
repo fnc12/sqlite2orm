@@ -1940,6 +1940,93 @@ TEST_CASE("codegen: a bare star over a join of undeclared tables in a compound C
             std::vector<CodegenWarning>{{joinStarWarning, SourceLocation{1, 12}, 56}, {withWarning}});
 }
 
+// A star over a table read by its name in the driving SELECT of a CTE is spelled out from the
+// columns the batch declares wherever it is not the one result column over the leading source
+// (card 660, runtime rows in codegen_tests_runtime_values.cpp): sqlite_orm counts `asterisk<T>()`
+// beside other result columns as one column, and `users.*, orders.*` gave the CTE two numeric
+// aliases where SQLite reads seven columns, and the CTE did not compile. `orders.*` alone over
+// `FROM users JOIN orders` compiled, but the CTE named its columns by the members of `Users`.
+TEST_CASE("codegen: a table star beside other columns in a CTE is spelled out") {
+    const std::string schema =
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, tag TEXT); "
+        "CREATE TABLE orders (oid INTEGER PRIMARY KEY, uid INTEGER, name TEXT, amount INTEGER); ";
+    const std::string withWarning = "WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, "
+                                    "and `using namespace sqlite_orm::literals` scope for `_ctealias`";
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const std::string onJoin = "join<Orders>(on(c(&Orders::uid) == &Users::id))";
+    const auto both = generateLastOfBatch(
+        schema + "WITH c AS (SELECT users.*, orders.* FROM users JOIN orders ON orders.uid = users.id) SELECT * "
+                 "FROM c ORDER BY oid;");
+    REQUIRE(both.code == prefix +
+                             "auto rows = storage.with(cte<cte_0>().as(select(columns(&Users::id, &Users::name, "
+                             "&Users::tag, &Orders::oid, &Orders::uid, &Orders::name, &Orders::amount), " +
+                             onJoin + ")), select(asterisk<cte_0>(), order_by(column<cte_0>(&Orders::oid))));");
+    REQUIRE(both.warnings == std::vector<CodegenWarning>{{withWarning}});
+    const auto beside = generateLastOfBatch(
+        schema + "WITH c AS (SELECT orders.oid, users.* FROM users JOIN orders ON orders.uid = users.id) SELECT * "
+                 "FROM c;");
+    REQUIRE(beside.code == prefix +
+                               "auto rows = storage.with(cte<cte_0>().as(select(columns(&Orders::oid, &Users::id, "
+                               "&Users::name, &Users::tag), " +
+                               onJoin + ")), select(asterisk<cte_0>()));");
+    REQUIRE(beside.warnings == std::vector<CodegenWarning>{{withWarning}});
+    REQUIRE(generateLastOfBatch(schema + "WITH c AS (SELECT users.*, 1 FROM users) SELECT * FROM c;").code ==
+            prefix + "auto rows = storage.with(cte<cte_0>().as(select(columns(&Users::id, &Users::name, "
+                     "&Users::tag, 1))), select(asterisk<cte_0>()));");
+    // The joined source alone is spelled out too: the CTE reads `oid` through `&Orders::oid`.
+    const auto joined = generateLastOfBatch(
+        schema + "WITH c AS (SELECT orders.* FROM users JOIN orders ON orders.uid = users.id) SELECT * FROM c "
+                 "ORDER BY oid;");
+    REQUIRE(joined.code == prefix +
+                               "auto rows = storage.with(cte<cte_0>().as(select(columns(&Orders::oid, &Orders::uid, "
+                               "&Orders::name, &Orders::amount), " +
+                               onJoin + ")), select(asterisk<cte_0>(), order_by(column<cte_0>(&Orders::oid))));");
+    // Beside the star of an aliased table, which card 640 already spelled out.
+    REQUIRE(generateLastOfBatch(schema + "WITH c AS (SELECT x.*, orders.* FROM users AS x JOIN orders ON "
+                                         "orders.uid = x.id) SELECT * FROM c;")
+                .code == prefix +
+                             "auto rows = storage.with(cte<cte_0>(&Users::id, &Users::name, &Users::tag, std::ignore, "
+                             "std::ignore, std::ignore, std::ignore).as(select(columns("
+                             "alias_column<alias_a<Users>>(&Users::id), alias_column<alias_a<Users>>(&Users::name), "
+                             "alias_column<alias_a<Users>>(&Users::tag), &Orders::oid, &Orders::uid, &Orders::name, "
+                             "&Orders::amount), join<Orders>(on(c(&Orders::uid) == "
+                             "alias_column<alias_a<Users>>(&Users::id))))), select(asterisk<cte_0>()));");
+    // Every arm of a compound body, as the driving SELECT.
+    const std::string arm = "SELECT users.*, orders.* FROM users JOIN orders ON orders.uid = users.id";
+    const std::string armCode = "select(columns(&Users::id, &Users::name, &Users::tag, &Orders::oid, &Orders::uid, "
+                                "&Orders::name, &Orders::amount), " +
+                                onJoin + ")";
+    REQUIRE(generateLastOfBatch(schema + "WITH c AS (" + arm + " UNION ALL " + arm + ") SELECT * FROM c;").code ==
+            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(" + armCode + ", " + armCode +
+                ")), select(asterisk<cte_0>()));");
+    // The one result column over the leading source keeps its asterisk.
+    REQUIRE(generateLastOfBatch(
+                schema + "WITH c AS (SELECT users.* FROM users JOIN orders ON orders.uid = users.id) SELECT * FROM c;")
+                .code == prefix + "auto rows = storage.with(cte<cte_0>().as(select(asterisk<Users>(), " + onJoin +
+                             ")), select(asterisk<cte_0>()));");
+}
+
+// Where the batch does not declare the table the star stays, and the warning underlines it.
+TEST_CASE("codegen: a table star beside other columns in a CTE over an undeclared table is underlined") {
+    const std::string withWarning = "WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, "
+                                    "and `using namespace sqlite_orm::literals` scope for `_ctealias`";
+    const std::string starWarning =
+        ".*` in a CTE reads a table whose columns the batch does not declare: sqlite_orm counts asterisk<T>() beside "
+        "other result columns as one column, and names the columns of a CTE by its leading source, so the columns "
+        "have to be spelled out";
+    const auto result = generateFull(
+        "WITH c AS (SELECT users.*, orders.* FROM users JOIN orders ON orders.uid = users.id) SELECT * FROM c;");
+    REQUIRE(result.code == "using namespace sqlite_orm::literals;\n"
+                           "using cte_0 = decltype(1_ctealias);\n"
+                           "auto rows = storage.with(cte<cte_0>().as(select(columns(asterisk<Users>(), "
+                           "asterisk<Orders>()), join<Orders>(on(c(&Orders::uid) == &Users::id)))), "
+                           "select(asterisk<cte_0>()));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{{"`users" + starWarning, SourceLocation{1, 19}, 7},
+                                                           {"`orders" + starWarning, SourceLocation{1, 28}, 8},
+                                                           {withWarning}});
+}
+
 // A star over the alias of a CTE in another CTE is the CTE's row, `asterisk<cte_0>()`, and stands
 // for the CTE's columns where it is not the only result column (card 645, runtime cases in
 // codegen_tests_runtime_values.cpp). Where the batch does not name every column of that CTE — one

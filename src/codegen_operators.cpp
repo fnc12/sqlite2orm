@@ -163,6 +163,47 @@ namespace sqlite2orm {
                               underlineLengthOf(jsonArrowOperatorText(arrow.binaryOperator))};
     }
 
+    std::optional<CodegenWarning> selectResultJsonExtractTypeWarning(const AstNode& astNode) {
+        // A COLLATE and a unary plus emit their operand and nothing else, so the call the row is
+        // read back through is the one the operand under them comes out as.
+        const AstNode& generatedNode = generatedOperandNode(astNode);
+        // The written text the warning underlines: the arrow operator a node is located at, or the
+        // name a call was written under. Both are the source text as written, quoted in neither.
+        std::string_view writtenText;
+        SourceLocation location;
+        if (auto* binaryOp = dynamic_cast<const BinaryOperatorNode*>(&generatedNode)) {
+            // `->>` is a call over the one path it was written with, and answers the very value
+            // that call does. `->` answers the JSON text of that value — always a text, whatever
+            // the JSON holds — so a `std::string` loses nothing of what `->` itself answers, and
+            // what it does lose is what `->` and the call differ by, which `jsonTextArrowWarning`
+            // already reports at these same two characters.
+            if (binaryOp->binaryOperator != BinaryOperator::jsonArrow2) {
+                return std::nullopt;
+            }
+            writtenText = jsonArrowOperatorText(binaryOp->binaryOperator);
+            location = binaryOp->location;
+        } else if (auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedNode)) {
+            if (functionCall->star || toLowerAscii(functionCall->name) != "json_extract") {
+                return std::nullopt;
+            }
+            // The first argument is the JSON itself, every other one a path into it.
+            if (functionCall->arguments.size() != 2) {
+                return std::nullopt;
+            }
+            writtenText = functionCall->writtenName();
+            location = functionCall->location;
+        } else {
+            return std::nullopt;
+        }
+        return CodegenWarning{"result column taken from JSON_EXTRACT over one path comes back as text: "
+                              "SQLite answers the value at the path, of whatever storage class the JSON holds, and "
+                              "sqlite_orm deduces no result type for the call, so it is generated as "
+                              "`json_extract<std::string>(…)` — a JSON number comes back as its digits. Spell the "
+                              "result type the value at the path has where it is known",
+                              location,
+                              underlineLengthOf(writtenText)};
+    }
+
     std::string_view binaryFunctionalName(BinaryOperator binaryOperator) {
         switch (binaryOperator) {
             case BinaryOperator::logicalOr:

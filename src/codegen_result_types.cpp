@@ -148,6 +148,35 @@ namespace sqlite2orm {
         }
 
         /**
+         *  Whether a COALESCE, an IFNULL or a three-argument IIF can answer NULL, `argumentMayBeNull`
+         *  asked about the arguments it answers with. COALESCE and IFNULL answer the first argument
+         *  that holds a value, so NULL only where every one may be NULL: `coalesce(a > 1, 0)` never
+         *  is. A NULL condition picks the third argument of an IIF as a false one does:
+         *  `iif(NULL, 1, 2)` is 2. Nothing for every other call.
+         */
+        template<class ArgumentMayBeNull>
+        std::optional<bool> selectingCallMayBeNull(const FunctionCallNode& functionCall,
+                                                   std::string_view functionLower,
+                                                   const ArgumentMayBeNull& argumentMayBeNull) {
+            const auto& arguments = functionCall.arguments;
+            if (functionLower == "coalesce" || functionLower == "ifnull") {
+                return std::all_of(arguments.begin(),
+                                   arguments.end(),
+                                   [&argumentMayBeNull](const AstNodePointer& argument) {
+                                       return !argument || argumentMayBeNull(*argument);
+                                   });
+            }
+            if ((functionLower == "iif" || functionLower == "if") && arguments.size() == 3) {
+                return std::any_of(std::next(arguments.begin()),
+                                   arguments.end(),
+                                   [&argumentMayBeNull](const AstNodePointer& argument) {
+                                       return argument && argumentMayBeNull(*argument);
+                                   });
+            }
+            return std::nullopt;
+        }
+
+        /**
          *  Whether SQLite can answer a call of `functionCall` with NULL. Only the two lists above
          *  rule it out; every other built-in answers NULL over arguments that hold none, the same
          *  way an expression this file does not know does. The two directions do not cost the same:
@@ -170,19 +199,11 @@ namespace sqlite2orm {
             if (!sqliteFunctionOnlyPropagatesANullArgument(functionLower)) {
                 return true;
             }
-            if (functionLower == "coalesce" || functionLower == "ifnull") {
-                // These answer the first argument that holds a value, so NULL only where every one
-                // may be NULL: `coalesce(a > 1, 0)` never is.
-                return std::all_of(functionCall.arguments.begin(),
-                                   functionCall.arguments.end(),
-                                   [](const AstNodePointer& argument) {
-                                       return !argument || expressionMayBeNull(*argument);
-                                   });
-            }
-            if (functionLower == "iif" || functionLower == "if") {
-                // A NULL condition picks the third argument, as a false one does: `iif(NULL, 1, 2)`
-                // is 2.
-                return anyOperandMayBeNull({functionCall.arguments.at(1).get(), functionCall.arguments.at(2).get()});
+            if (const std::optional<bool> selecting =
+                    selectingCallMayBeNull(functionCall, functionLower, [](const AstNode& argument) {
+                        return expressionMayBeNull(argument);
+                    })) {
+                return *selecting;
             }
             return anyFunctionArgumentMayBeNull(functionCall);
         }
@@ -1101,6 +1122,16 @@ namespace sqlite2orm {
                 }
                 if (generatedFunctionResultIsAlreadyNullable(*functionCall, resolveColumn)) {
                     return false;
+                }
+                // The schema answers for a column the call may answer with: `coalesce(i, r)` over
+                // NOT NULL columns is never NULL.
+                if (const std::optional<bool> selecting =
+                        selectingCallMayBeNull(*functionCall,
+                                               toLowerAscii(functionCall->name),
+                                               [&resolveColumn](const AstNode& argument) {
+                                                   return operandMayBeNull(argument, resolveColumn);
+                                               })) {
+                    return *selecting;
                 }
                 return expressionMayBeNull(generatedNode);
             }

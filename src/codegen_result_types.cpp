@@ -170,6 +170,20 @@ namespace sqlite2orm {
             if (!sqliteFunctionOnlyPropagatesANullArgument(functionLower)) {
                 return true;
             }
+            if (functionLower == "coalesce" || functionLower == "ifnull") {
+                // These answer the first argument that holds a value, so NULL only where every one
+                // may be NULL: `coalesce(a > 1, 0)` never is.
+                return std::all_of(functionCall.arguments.begin(),
+                                   functionCall.arguments.end(),
+                                   [](const AstNodePointer& argument) {
+                                       return !argument || expressionMayBeNull(*argument);
+                                   });
+            }
+            if (functionLower == "iif" || functionLower == "if") {
+                // A NULL condition picks the third argument, as a false one does: `iif(NULL, 1, 2)`
+                // is 2.
+                return anyOperandMayBeNull({functionCall.arguments.at(1).get(), functionCall.arguments.at(2).get()});
+            }
             return anyFunctionArgumentMayBeNull(functionCall);
         }
 
@@ -189,7 +203,10 @@ namespace sqlite2orm {
          *  rather than the name is a rule of its own; a known hole, carded separately.
          *  `coalesce`, `ifnull`, `nullif` and `iif` drop out of the list where the call spells its
          *  own result type: what sqlite_orm deduces from the arguments is then not what the row is
-         *  read back into — see `functionCallResultTypeArgument`.
+         *  read back into — see `functionCallResultTypeArgument`. `coalesce`, `ifnull`, `iif` and
+         *  `if` drop out as well where the common type of the arguments they reduce holds no NULL:
+         *  `coalesce(a > 1, a < 0)` over a nullable `a` is typed `bool`, the conditions are, while
+         *  SQLite answers NULL over a NULL row, and was read back as 0.
          */
         bool generatedFunctionResultIsAlreadyNullable(const FunctionCallNode& functionCall,
                                                       const ReferencedColumnResolver& resolveColumn) {
@@ -204,12 +221,12 @@ namespace sqlite2orm {
                 // arguments all carry a number spells — so the widening this answers for is back on.
                 return false;
             }
+            if (isOneOfFunctions(functionLower, {"coalesce", "if", "ifnull", "iif"})) {
+                // An argument whose type is not known here leaves the call typed as it may be.
+                return functionCallReducedTypeIsNullable(functionCall, resolveColumn).value_or(true);
+            }
             return isOneOfFunctions(functionLower,
                                     {"abs",
-                                     "coalesce",
-                                     "if",
-                                     "ifnull",
-                                     "iif",
                                      "likelihood",
                                      "likely",
                                      "max",

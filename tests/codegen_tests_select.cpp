@@ -2889,6 +2889,27 @@ TEST_CASE("codegen: a condition next to a text or a NULL spells the type of the 
     REQUIRE(realLastOf("SELECT coalesce(nullif('a', 'b'), b) FROM t;").code ==
             "auto rows = storage.select(coalesce(nullif(\"a\", \"b\"), &T::b));");
 
+    // Next to a NOT NULL INTEGER the `std::optional<int>` is the common type, and an `int64_t` read
+    // through it is cut to 32 bits — 3000000000 came back as -1294967296 (card 642) —, so the call
+    // spells the wider number.
+    constexpr std::string_view notNullSchema = "CREATE TABLE t(a INTEGER, n INTEGER NOT NULL); ";
+    const auto notNullLastOf = [notNullSchema](std::string_view sql) {
+        return generateLastOfBatch(std::string(notNullSchema) + std::string(sql));
+    };
+    result = notNullLastOf("SELECT coalesce(nullif(n > 1, 1), n) FROM t;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(coalesce<int64_t>(nullif(c(&T::n) > 1, 1), &T::n)));");
+    REQUIRE(result.warnings.empty());
+    result = notNullLastOf("SELECT coalesce(nullif(1, 1), n) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<int64_t>(nullif(1, 1), &T::n)));");
+    REQUIRE(result.warnings.empty());
+    result = notNullLastOf("SELECT ifnull(nullif(n > 1, 1), n) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(ifnull<int64_t>(nullif(c(&T::n) > 1, 1), &T::n)));");
+    REQUIRE(result.warnings.empty());
+    result = notNullLastOf("SELECT coalesce(n, nullif(1, 1)) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<int64_t>(&T::n, nullif(1, 1))));");
+    REQUIRE(result.warnings.empty());
+
     // Where a common type is there, the call is left for sqlite_orm to type.
     REQUIRE(lastOf("SELECT coalesce(a > 1, 2) FROM t;").code ==
             "auto rows = storage.select(coalesce(c(&T::a) > 1, 2));");

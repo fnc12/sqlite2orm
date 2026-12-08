@@ -335,7 +335,7 @@ namespace sqlite2orm {
                     colCode = "cast<bool>(" + colCode + ")";
                     this->context.recordComment(sourceSpanComment(kCommentExistsResultCast, *column.expression));
                 }
-                if (selectResultNeedsAsOptional(*column.expression, this->context)) {
+                if (selectResultNeedsAsOptional(*column.expression, selectNode, this->context)) {
                     colCode = "as_optional(" + colCode + ")";
                 }
                 if (auto warning = selectResultDoublePrecisionWarning(*column.expression)) {

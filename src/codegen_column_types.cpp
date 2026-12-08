@@ -451,4 +451,8 @@ namespace sqlite2orm {
         return columns;
     }
 
+    std::string sourceColumnFieldCppType(const SourceTableColumn& column) {
+        return column.nullable ? "std::optional<" + column.cppType + ">" : column.cppType;
+    }
+
 }  // namespace sqlite2orm

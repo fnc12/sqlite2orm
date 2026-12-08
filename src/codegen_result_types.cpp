@@ -897,15 +897,17 @@ namespace sqlite2orm {
 
         /**
          *  `expressionMayBeNull` with the schema asked where it answers: a column the scope resolves
-         *  holds a NULL exactly when it is not declared NOT NULL, while `expressionMayBeNull`, which
-         *  sees no schema, takes every column for one that may.
+         *  holds a NULL exactly when it is not declared NOT NULL or a LEFT JOIN reaches its source,
+         *  while `expressionMayBeNull`, which sees no schema, takes every column for one that may.
          */
-        bool operandMayBeNull(const AstNode& operand, const ReferencedColumnResolver& resolveColumn) {
+        bool operandMayBeNull(const AstNode& operand,
+                              const ReferencedColumnResolver& resolveColumn,
+                              const NullExtendedReference& readsNullExtendedRow) {
             const AstNode& generatedNode = generatedOperandNode(operand);
             if (dynamic_cast<const ColumnRefNode*>(&generatedNode) ||
                 dynamic_cast<const QualifiedColumnRefNode*>(&generatedNode)) {
                 if (const SourceTableColumn* column = resolveColumn(generatedNode)) {
-                    return column->nullable;
+                    return column->nullable || readsNullExtendedRow(generatedNode);
                 }
             }
             return expressionMayBeNull(operand);
@@ -925,12 +927,13 @@ namespace sqlite2orm {
          */
         bool windowValueCallMayAnswerNull(const FunctionCallNode& functionCall,
                                           std::string_view functionLower,
-                                          const ReferencedColumnResolver& resolveColumn) {
+                                          const ReferencedColumnResolver& resolveColumn,
+                                          const NullExtendedReference& readsNullExtendedRow) {
             if (functionLower == "lag" || functionLower == "lead") {
                 if (functionCall.arguments.size() < 3 || !functionCall.arguments.at(2)) {
                     return true;
                 }
-                return operandMayBeNull(*functionCall.arguments.at(2), resolveColumn);
+                return operandMayBeNull(*functionCall.arguments.at(2), resolveColumn, readsNullExtendedRow);
             }
             const bool frameHoldsTheCurrentRow = !functionCall.over->namedWindow && !functionCall.over->frame;
             if (!frameHoldsTheCurrentRow) {
@@ -1011,15 +1014,26 @@ namespace sqlite2orm {
          *  `selectResultNeedsAsOptional` over one scope: `resolveColumn` answers what the emitter
          *  writes a reference of the select the column belongs to as, which is the select this
          *  stands in and not always the one the context holds — a scalar subquery carries a scope
-         *  of its own, and the descent into it swaps the resolver for that scope's.
+         *  of its own, and the descent into it swaps the resolver for that scope's. `readsNullExtendedRow`
+         *  answers over the same scope which references a LEFT JOIN may read as NULL.
          */
         bool resultNeedsAsOptional(const AstNode& astNode,
                                    const CodeGeneratorContext& context,
-                                   const ReferencedColumnResolver& resolveColumn) {
+                                   const ReferencedColumnResolver& resolveColumn,
+                                   const NullExtendedReference& readsNullExtendedRow) {
             // A COLLATE and a unary plus emit their operand and nothing else, so the sqlite_orm node
             // the result column comes out as — and with it the type the row is read back into — is the
             // one the operand under them comes out as.
             const AstNode& generatedNode = generatedOperandNode(astNode);
+            if (dynamic_cast<const ColumnRefNode*>(&generatedNode) ||
+                dynamic_cast<const QualifiedColumnRefNode*>(&generatedNode)) {
+                // A column carries the type of its field, which holds a NULL exactly when the column
+                // is not declared NOT NULL. The right side of a LEFT JOIN is NULL in a row with no
+                // match whatever its table declares: over `FROM t LEFT JOIN u ON u.id = t.a` a NOT
+                // NULL `u.y` was generated as `&U::y`, a `std::string`, and such a row read back "".
+                const SourceTableColumn* column = resolveColumn(generatedNode);
+                return column != nullptr && !column->nullable && readsNullExtendedRow(generatedNode);
+            }
             if (auto* binaryOp = dynamic_cast<const BinaryOperatorNode*>(&generatedNode)) {
                 switch (binaryOp->binaryOperator) {
                     case BinaryOperator::isOp:
@@ -1092,8 +1106,9 @@ namespace sqlite2orm {
                 // empty `t` and was read back as 0. That NULL needs the widening only where the type
                 // the column comes out as holds none: a column of an `std::optional` field, a
                 // `max(...)` typed `std::unique_ptr` and a column no scope resolves are left alone.
-                const auto nestedResultNeedsAsOptional = [&](const ReferencedColumnResolver& nestedResolver) {
-                    if (resultNeedsAsOptional(nestedColumn, context, nestedResolver)) {
+                const auto nestedResultNeedsAsOptional = [&](const ReferencedColumnResolver& nestedResolver,
+                                                             const NullExtendedReference& nestedNullExtension) {
+                    if (resultNeedsAsOptional(nestedColumn, context, nestedResolver, nestedNullExtension)) {
                         return true;
                     }
                     return scalarSubqueryMayAnswerNoRow(*nestedSelect) &&
@@ -1110,10 +1125,10 @@ namespace sqlite2orm {
                     // for every reference, so a spelled result type went unseen. Such a select is
                     // generated only where it names no table — one that does has no sqlite_orm
                     // form and leaves the statement out — so the answer matters for its constants.
-                    return nestedResultNeedsAsOptional(resolveColumn);
+                    return nestedResultNeedsAsOptional(resolveColumn, readsNullExtendedRow);
                 }
-                const SelectScopeColumns nestedScope(*nestedSelect, context, resolveColumn);
-                return nestedResultNeedsAsOptional(nestedScope.resolver());
+                const SelectScopeColumns nestedScope(*nestedSelect, context, resolveColumn, readsNullExtendedRow);
+                return nestedResultNeedsAsOptional(nestedScope.resolver(), nestedScope.nullExtension());
             }
             if (auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedNode)) {
                 if (functionCall->over) {
@@ -1132,8 +1147,11 @@ namespace sqlite2orm {
                         if (!generatedArgumentTypeHoldsNoNull(value, resolveColumn)) {
                             return false;
                         }
-                        return windowValueCallMayAnswerNull(*functionCall, functionLower, resolveColumn) ||
-                               operandMayBeNull(value, resolveColumn);
+                        return windowValueCallMayAnswerNull(*functionCall,
+                                                            functionLower,
+                                                            resolveColumn,
+                                                            readsNullExtendedRow) ||
+                               operandMayBeNull(value, resolveColumn, readsNullExtendedRow);
                     }
                     const SqliteOrmFunctionForm* form = sqliteOrmFunctionForm(functionLower);
                     if (form != nullptr && form->kind == SqliteOrmFormKind::windowFunction) {
@@ -1158,10 +1176,19 @@ namespace sqlite2orm {
 
     }  // namespace
 
-    bool selectResultNeedsAsOptional(const AstNode& astNode, const CodeGeneratorContext& context) {
-        return resultNeedsAsOptional(astNode, context, [&context](const AstNode& argument) {
-            return context.findReferencedColumn(argument);
-        });
+    bool selectResultNeedsAsOptional(const AstNode& astNode,
+                                     const SelectNode& selectNode,
+                                     const CodeGeneratorContext& context) {
+        // The emitter answers which field a reference is written as; which of the sources a LEFT
+        // JOIN reaches is said by the FROM clause of the select the column belongs to.
+        const SelectScopeColumns scope(selectNode, context);
+        return resultNeedsAsOptional(
+            astNode,
+            context,
+            [&context](const AstNode& argument) {
+                return context.findReferencedColumn(argument);
+            },
+            scope.nullExtension());
     }
 
     std::optional<std::string> declaredFunctionCallCppType(const FunctionCallNode& functionCall) {
@@ -1357,25 +1384,47 @@ namespace sqlite2orm {
         // FROM names no scope, and its references are read over the one this stands in.
         std::vector<std::unique_ptr<SelectScopeColumns>> armScopes;
         std::vector<ReferencedColumnResolver> armResolvers;
+        std::vector<NullExtendedReference> armNullExtensions;
         armScopes.reserve(arms.size());
         armResolvers.reserve(arms.size());
+        armNullExtensions.reserve(arms.size());
         for (const auto* arm: arms) {
             if (arm->fromClause.empty()) {
                 armScopes.push_back(nullptr);
                 armResolvers.emplace_back([&context](const AstNode& argument) {
                     return context.findReferencedColumn(argument);
                 });
+                armNullExtensions.emplace_back([](const AstNode&) {
+                    return false;
+                });
             } else {
                 armScopes.push_back(std::make_unique<SelectScopeColumns>(*arm, context));
                 armResolvers.push_back(armScopes.back()->resolver());
+                armNullExtensions.push_back(armScopes.back()->nullExtension());
             }
         }
+        // A column reference is read back as the field it names, which the arm answers over its own
+        // FROM: `u.x` over `FROM u` and over `FROM t LEFT JOIN u` is `U::x`, an `int64_t`, in both
+        // arms, and only the second may answer NULL.
+        const auto armResultCppType = [](const AstNode& expression,
+                                         const ReferencedColumnResolver& resolveColumn) -> std::optional<std::string> {
+            if (std::optional<std::string> cppType = generatedResultColumnCppType(expression, resolveColumn)) {
+                return cppType;
+            }
+            const AstNode& generatedNode = generatedOperandNode(expression);
+            if (dynamic_cast<const ColumnRefNode*>(&generatedNode) ||
+                dynamic_cast<const QualifiedColumnRefNode*>(&generatedNode)) {
+                if (const SourceTableColumn* column = resolveColumn(generatedNode)) {
+                    return sourceColumnFieldCppType(*column);
+                }
+            }
+            return std::nullopt;
+        };
         std::vector<ResultColumnWidening> widenedColumns(columnCount);
         const SelectNode& leadingArm = *arms.front();
         for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
             const AstNode& leadingExpression = *leadingArm.columns.at(columnIndex).expression;
-            const std::optional<std::string> cppType =
-                generatedResultColumnCppType(leadingExpression, armResolvers.front());
+            const std::optional<std::string> cppType = armResultCppType(leadingExpression, armResolvers.front());
             bool sameTypeEverywhere = true;
             bool everyArmNeedsIntegerCast = true;
             bool someArmNeedsWidening = false;
@@ -1384,18 +1433,21 @@ namespace sqlite2orm {
                 const ReferencedColumnResolver& resolveColumn = armResolvers[armIndex];
                 const AstNode& columnExpression = *arm.columns.at(columnIndex).expression;
                 // Where no type can be named here — a call sqlite_orm types as one of its arguments,
-                // a column reference — an arm spelling the same expression over the same sources is
-                // generated as the same code, and so comes out as the same type whatever it is.
+                // a column the scope does not resolve — an arm spelling the same expression over the
+                // same sources is generated as the same code, and so comes out as the same type
+                // whatever it is.
                 const bool sameType =
-                    cppType ? generatedResultColumnCppType(columnExpression, resolveColumn) == cppType
+                    cppType ? armResultCppType(columnExpression, resolveColumn) == cppType
                             : arm.fromClause == leadingArm.fromClause && columnExpression == leadingExpression;
                 if (!sameType) {
                     sameTypeEverywhere = false;
                     break;
                 }
                 everyArmNeedsIntegerCast = everyArmNeedsIntegerCast && selectResultNeedsIntegerCast(columnExpression);
-                someArmNeedsWidening = someArmNeedsWidening ||
-                                       (cppType && resultNeedsAsOptional(columnExpression, context, resolveColumn));
+                someArmNeedsWidening =
+                    someArmNeedsWidening ||
+                    (cppType &&
+                     resultNeedsAsOptional(columnExpression, context, resolveColumn, armNullExtensions[armIndex]));
             }
             if (!sameTypeEverywhere) {
                 continue;
@@ -1406,7 +1458,8 @@ namespace sqlite2orm {
             if (cppType) {
                 // `upper(b) UNION ALL upper(c)` comes out `std::string` in both arms, and either
                 // arm reads a NULL back as the empty string, so both arms move to
-                // `std::optional<std::string>` together, whichever of them answers the NULL.
+                // `std::optional<std::string>` together, whichever of them answers the NULL. So
+                // does `u.y FROM u UNION u.y FROM t LEFT JOIN u`, the NULL of the second arm.
                 widenedColumns[columnIndex].asOptional = someArmNeedsWidening;
             } else {
                 // Whether a call sqlite_orm types as an argument needs the widening turns on the
@@ -1418,36 +1471,6 @@ namespace sqlite2orm {
             }
         }
         return widenedColumns;
-    }
-
-    std::optional<CodegenWarning> comparisonUnaryPlusAffinityWarning(const AstNode& astNode) {
-        auto* unaryOp = dynamic_cast<const UnaryOperatorNode*>(&astNode);
-        if (!unaryOp || unaryOp->unaryOperator != UnaryOperator::plus) {
-            return std::nullopt;
-        }
-        // A second plus and a COLLATE stand between the plus and the column without putting an
-        // expression of their own in the way — sqlite3 3.51 answers `+(a COLLATE BINARY) = 1` the
-        // way it answers `+a = 1` — so the column under them is the one whose affinity is lost. A
-        // table qualifier changes nothing: `+t.a = 1` answers what `+a = 1` does.
-        const AstNode& operandNode = generatedOperandNode(astNode);
-        std::string_view columnName;
-        if (auto* column = dynamic_cast<const ColumnRefNode*>(&operandNode)) {
-            columnName = column->columnName;
-        } else if (auto* qualified = dynamic_cast<const QualifiedColumnRefNode*>(&operandNode)) {
-            columnName = qualified->columnName;
-        } else {
-            return std::nullopt;
-        }
-        std::string message = "unary plus over column `";
-        message += columnName;
-        message += "` is dropped: it takes the column's affinity out of the comparison, and "
-                   "sqlite_orm has no form that does. Where that affinity carries — a TEXT column "
-                   "`t` holding '1' — SQLite answers `t = 1` with 1 and `+t = 1` with 0, while the "
-                   "generated comparison is the one without the plus either way. Whether this "
-                   "column is one of those depends on the affinity it was declared with, which is "
-                   "not read here";
-        // The plus is the token the node is located at, and it is the token that goes missing.
-        return CodegenWarning{std::move(message), unaryOp->location, 1};
     }
 
 }  // namespace sqlite2orm

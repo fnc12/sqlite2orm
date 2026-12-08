@@ -595,7 +595,7 @@ namespace sqlite2orm {
             if (!kind) {
                 return std::nullopt;
             }
-            const std::string fieldType = column->nullable ? "std::optional<" + column->cppType + ">" : column->cppType;
+            const std::string fieldType = sourceColumnFieldCppType(*column);
             return ArgumentCppType{*kind,
                                    column->nullable ? column->cppType : std::string(),
                                    *kind == ArgumentTypeKind::arithmetic ? column->cppType : std::string(),

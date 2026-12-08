@@ -37,11 +37,13 @@ namespace sqlite2orm {
         /**
          *  `enclosingResolver`, where given, answers for the query this select is a subquery of: a
          *  name this FROM declares no column of is a correlated reference SQLite resolves there,
-         *  and the emitter writes it a member of that query's source.
+         *  and the emitter writes it a member of that query's source. `enclosingNullExtension`
+         *  answers `readsNullExtendedRow` for such a reference the same way.
          */
         SelectScopeColumns(const SelectNode& selectNode,
                            const CodeGeneratorContext& context,
-                           ReferencedColumnResolver enclosingResolver = {});
+                           ReferencedColumnResolver enclosingResolver = {},
+                           NullExtendedReference enclosingNullExtension = {});
 
         /**
          *  The schema column `columnName` names under `tableOrAlias`, and `nullptr` where the
@@ -85,6 +87,19 @@ namespace sqlite2orm {
         /** `resolve` as a resolver; this object has to outlive every call of the answer. */
         ReferencedColumnResolver resolver() const;
 
+        /**
+         *  Whether a reference node names a column of a source this select's FROM reaches through
+         *  a LEFT JOIN, which fills the columns of that source with NULLs in a row with no match:
+         *  over `FROM t LEFT JOIN u ON u.id = t.a` a NOT NULL `u.y` is NULL where no `u` matches,
+         *  and so is the unqualified `y` only `u` declares. A name several sources declare is the
+         *  error SQLite answers it with, and a name no source of the batch declares is not known
+         *  to be one, so both answer no.
+         */
+        bool readsNullExtendedRow(const AstNode& node) const;
+
+        /** `readsNullExtendedRow` as a callable; this object has to outlive every call of the answer. */
+        NullExtendedReference nullExtension() const;
+
         /** The schema tables this scope reads, in FROM order — what a `SELECT *` expands over. */
         const std::vector<std::string>& sourceNames() const;
 
@@ -94,10 +109,17 @@ namespace sqlite2orm {
       private:
         const CodeGeneratorContext& context;
         ReferencedColumnResolver enclosingResolver;
+        NullExtendedReference enclosingNullExtension;
         /** The sources as `CodeGeneratorContext::scopeDeclaresColumn` reads them. */
         ColumnNameScope columnNameScope;
         /** Source names in FROM order, quotes stripped, the ones no schema table can answer left out. */
         std::vector<std::string> sources;
+        /** Per entry of `sources`, whether a LEFT JOIN reaches it. */
+        std::vector<bool> sourcesNullExtended;
+        /** Normalized names a qualifier names a source of this FROM by — an alias where one is given. */
+        std::set<std::string> qualifierNames;
+        /** The ones of `qualifierNames` naming a source a LEFT JOIN reaches. */
+        std::set<std::string> nullExtendedQualifierNames;
         /** Normalized alias → the source name it stands for. */
         std::map<std::string, std::string> sourceByAlias;
         /** Normalized names — sources and their aliases both — that name no schema table. */

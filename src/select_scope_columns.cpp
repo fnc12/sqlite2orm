@@ -8,8 +8,10 @@ namespace sqlite2orm {
 
     SelectScopeColumns::SelectScopeColumns(const SelectNode& selectNode,
                                            const CodeGeneratorContext& context,
-                                           ReferencedColumnResolver enclosingResolver) :
+                                           ReferencedColumnResolver enclosingResolver,
+                                           NullExtendedReference enclosingNullExtension) :
         context(context), enclosingResolver(std::move(enclosingResolver)),
+        enclosingNullExtension(std::move(enclosingNullExtension)),
         columnNameScope{{}, {}, {}, {}, std::vector<std::string>(), std::vector<ColumnSource>()} {
         bool firstItem = true;
         for (const FromClauseItem& fromItem: selectNode.fromClause) {
@@ -22,6 +24,19 @@ namespace sqlite2orm {
             const bool cte =
                 named && context.activeCteTypedefByTableKey.find(sourceKey) != context.activeCteTypedefByTableKey.end();
             const bool opaque = !named || cte;
+            // The parser knows no RIGHT or FULL join, so a LEFT JOIN null-extends the source it
+            // brings in and nothing before it.
+            const bool nullExtended = fromItem.leadingJoin == JoinKind::leftJoin ||
+                                      fromItem.leadingJoin == JoinKind::leftOuterJoin ||
+                                      fromItem.leadingJoin == JoinKind::naturalLeftJoin;
+            const std::string qualifierName =
+                fromItem.table.alias ? normalizeSqlIdentifier(*fromItem.table.alias) : sourceKey;
+            if (!qualifierName.empty()) {
+                this->qualifierNames.insert(qualifierName);
+                if (nullExtended) {
+                    this->nullExtendedQualifierNames.insert(qualifierName);
+                }
+            }
             if (fromItem.table.alias) {
                 const std::string aliasKey = normalizeSqlIdentifier(*fromItem.table.alias);
                 if (opaque) {
@@ -40,6 +55,7 @@ namespace sqlite2orm {
                 }
             } else {
                 this->sources.push_back(sourceName);
+                this->sourcesNullExtended.push_back(nullExtended);
                 if (firstItem) {
                     this->implicitSource = sourceName;
                 }
@@ -103,6 +119,34 @@ namespace sqlite2orm {
         return nullptr;
     }
 
+    bool SelectScopeColumns::readsNullExtendedRow(const AstNode& node) const {
+        const AstNode& valueNode = generatedOperandNode(node);
+        if (auto* qualifiedRef = dynamic_cast<const QualifiedColumnRefNode*>(&valueNode)) {
+            const std::string key = normalizeSqlIdentifier(qualifiedRef->tableName);
+            if (this->qualifierNames.find(key) == this->qualifierNames.end()) {
+                return this->enclosingNullExtension && this->enclosingNullExtension(node);
+            }
+            return this->nullExtendedQualifierNames.find(key) != this->nullExtendedQualifierNames.end();
+        }
+        if (auto* columnRef = dynamic_cast<const ColumnRefNode*>(&valueNode)) {
+            if (this->enclosingResolver &&
+                this->context.scopeDeclaresColumn(this->columnNameScope, columnRef->columnName) == false) {
+                return this->enclosingNullExtension && this->enclosingNullExtension(node);
+            }
+            std::optional<bool> declaredNullExtended;
+            for (size_t sourceIndex = 0; sourceIndex < this->sources.size(); ++sourceIndex) {
+                if (this->context.findSourceTableColumn(this->sources[sourceIndex], columnRef->columnName)) {
+                    if (declaredNullExtended) {
+                        return false;
+                    }
+                    declaredNullExtended = this->sourcesNullExtended[sourceIndex];
+                }
+            }
+            return declaredNullExtended.value_or(false);
+        }
+        return false;
+    }
+
     bool SelectScopeColumns::readsAsStringLiteral(std::string_view columnName) const {
         if (columnName.size() < 2 || columnName.front() != '"' || columnName.back() != '"') {
             return false;
@@ -125,6 +169,12 @@ namespace sqlite2orm {
     ReferencedColumnResolver SelectScopeColumns::resolver() const {
         return [this](const AstNode& node) {
             return this->resolve(node);
+        };
+    }
+
+    NullExtendedReference SelectScopeColumns::nullExtension() const {
+        return [this](const AstNode& node) {
+            return this->readsNullExtendedRow(node);
         };
     }
 

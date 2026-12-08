@@ -2973,6 +2973,74 @@ TEST_CASE("codegen: a coalesce or iif over NOT NULL columns of a LEFT JOIN is wi
             "auto rows = storage.select(coalesce(&U::x, 0), left_join<U>(on(c(&U::id) == &T::a)));");
 }
 
+// A NOT NULL column read off the right side of a LEFT JOIN is NULL in a row with no match, and its
+// field holds no NULL, so the column is widened on its own (card 669): `&U::y` read such a row
+// back as "". The left side and an inner join keep the field as it is.
+TEST_CASE("codegen: a NOT NULL column of the right side of a LEFT JOIN is widened") {
+    constexpr std::string_view schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [schema](std::string_view sql) {
+        return generateLastOfBatch(std::string(schema) + std::string(sql)).code;
+    };
+    REQUIRE(lastOf("SELECT u.y FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(as_optional(&U::y), left_join<U>(on(c(&U::id) == &T::a)));");
+    REQUIRE(lastOf("SELECT y FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(as_optional(&U::y), left_join<U>(on(c(&U::id) == &T::a)));");
+    REQUIRE(lastOf("SELECT t.id, u.x FROM t LEFT OUTER JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(columns(&T::id, as_optional(&U::x)), "
+            "left_outer_join<U>(on(c(&U::id) == &T::a)));");
+    REQUIRE(lastOf("SELECT v.y FROM t LEFT JOIN u AS v ON v.id = t.a;") ==
+            "auto rows = storage.select(as_optional(alias_column<alias_a<U>>(&U::y)), "
+            "left_join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::id) == &T::a)));");
+    REQUIRE(lastOf("SELECT lag(u.x, 1, 0) OVER (ORDER BY t.id) FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(as_optional(lag(&U::x, 1, 0).over(order_by(&T::id))), "
+            "left_join<U>(on(c(&U::id) == &T::a)));");
+    REQUIRE(
+        lastOf("SELECT u.x FROM t LEFT JOIN u ON u.id = t.a UNION ALL SELECT u.x FROM t LEFT JOIN u ON u.id = t.a;") ==
+        "auto rows = storage.select(union_all(select(as_optional(&U::x), left_join<U>(on(c(&U::id) == &T::a))), "
+        "select(as_optional(&U::x), left_join<U>(on(c(&U::id) == &T::a)))));");
+    REQUIRE(lastOf("SELECT u.y FROM t JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(&U::y, join<U>(on(c(&U::id) == &T::a)));");
+    REQUIRE(lastOf("SELECT u.y FROM u LEFT JOIN t ON t.a = u.id;") ==
+            "auto rows = storage.select(&U::y, left_join<T>(on(c(&T::a) == &U::id)));");
+}
+
+// A column is typed by the field it names over the FROM of its own arm, so arms reading the same
+// field over different FROM clauses are widened together where one of them is the right side of a
+// LEFT JOIN (card 669): `u.x FROM u UNION ALL u.x FROM t LEFT JOIN u` read the NULL of the second
+// arm back as 0. Arms reading NOT NULL columns over no LEFT JOIN keep the field as it is.
+TEST_CASE("codegen: a NOT NULL LEFT JOIN column is widened in every arm of a compound over other sources") {
+    constexpr std::string_view schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, s TEXT NOT NULL); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [schema](std::string_view sql) {
+        return generateLastOfBatch(std::string(schema) + std::string(sql)).code;
+    };
+    REQUIRE(lastOf("SELECT u.x FROM u UNION ALL SELECT u.x FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(union_all(select(as_optional(&U::x)), "
+            "select(as_optional(&U::x), left_join<U>(on(c(&U::id) == &T::a)))));");
+    REQUIRE(lastOf("SELECT u.x FROM t LEFT JOIN u ON u.id = t.a UNION ALL SELECT u.x FROM u;") ==
+            "auto rows = storage.select(union_all(select(as_optional(&U::x), left_join<U>(on(c(&U::id) == &T::a))), "
+            "select(as_optional(&U::x))));");
+    REQUIRE(lastOf("SELECT u.y FROM u UNION SELECT u.y FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(union_(select(as_optional(&U::y)), "
+            "select(as_optional(&U::y), left_join<U>(on(c(&U::id) == &T::a)))));");
+    REQUIRE(lastOf("SELECT t.s FROM t UNION ALL SELECT u.y FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(union_all(select(as_optional(&T::s)), "
+            "select(as_optional(&U::y), left_join<U>(on(c(&U::id) == &T::a)))));");
+    REQUIRE(lastOf("SELECT y FROM u UNION ALL SELECT v.y FROM t LEFT JOIN u AS v ON v.id = t.a;") ==
+            "auto rows = storage.select(union_all(select(as_optional(&U::y)), "
+            "select(as_optional(alias_column<alias_a<U>>(&U::y)), "
+            "left_join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::id) == &T::a)))));");
+    REQUIRE(lastOf("SELECT u.id, u.y FROM u UNION ALL SELECT t.id, u.y FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(union_all(select(columns(&U::id, as_optional(&U::y))), "
+            "select(columns(&T::id, as_optional(&U::y)), left_join<U>(on(c(&U::id) == &T::a)))));");
+    REQUIRE(lastOf("SELECT u.x FROM u UNION ALL SELECT u.x FROM t JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(union_all(select(&U::x), select(&U::x, join<U>(on(c(&U::id) == &T::a)))));");
+    REQUIRE(lastOf("SELECT u.x FROM u UNION ALL SELECT u.x FROM t, u WHERE u.id = t.a;") ==
+            "auto rows = storage.select(union_all(select(&U::x), "
+            "select(&U::x, cross_join<U>(), where(c(&U::id) == &T::a))));");
+}
+
 TEST_CASE("codegen: an EXISTS argument a function is typed by carries its comment") {
     const std::string comment =
         "An EXISTS argument of a function sqlite_orm types by its arguments is generated as "

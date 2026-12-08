@@ -2,6 +2,8 @@
 
 #include <sqlite2orm/utils.h>
 
+#include <optional>
+#include <string>
 #include <string_view>
 
 namespace sqlite2orm {
@@ -465,6 +467,36 @@ namespace sqlite2orm {
         // Every remaining node emits either a C++ unary expression, which binds tighter than any
         // binary one, or a primary: a literal, a call, an already-parenthesized subtraction.
         return kCppPrecedencePrimary;
+    }
+
+    std::optional<CodegenWarning> comparisonUnaryPlusAffinityWarning(const AstNode& astNode) {
+        auto* unaryOp = dynamic_cast<const UnaryOperatorNode*>(&astNode);
+        if (!unaryOp || unaryOp->unaryOperator != UnaryOperator::plus) {
+            return std::nullopt;
+        }
+        // A second plus and a COLLATE stand between the plus and the column without putting an
+        // expression of their own in the way — sqlite3 3.51 answers `+(a COLLATE BINARY) = 1` the
+        // way it answers `+a = 1` — so the column under them is the one whose affinity is lost. A
+        // table qualifier changes nothing: `+t.a = 1` answers what `+a = 1` does.
+        const AstNode& operandNode = generatedOperandNode(astNode);
+        std::string_view columnName;
+        if (auto* column = dynamic_cast<const ColumnRefNode*>(&operandNode)) {
+            columnName = column->columnName;
+        } else if (auto* qualified = dynamic_cast<const QualifiedColumnRefNode*>(&operandNode)) {
+            columnName = qualified->columnName;
+        } else {
+            return std::nullopt;
+        }
+        std::string message = "unary plus over column `";
+        message += columnName;
+        message += "` is dropped: it takes the column's affinity out of the comparison, and "
+                   "sqlite_orm has no form that does. Where that affinity carries — a TEXT column "
+                   "`t` holding '1' — SQLite answers `t = 1` with 1 and `+t = 1` with 0, while the "
+                   "generated comparison is the one without the plus either way. Whether this "
+                   "column is one of those depends on the affinity it was declared with, which is "
+                   "not read here";
+        // The plus is the token the node is located at, and it is the token that goes missing.
+        return CodegenWarning{std::move(message), unaryOp->location, 1};
     }
 
 }  // namespace sqlite2orm

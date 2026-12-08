@@ -322,8 +322,8 @@ namespace sqlite2orm {
                 widened = "cast<int64_t>(" + widened + ")";
                 this->context.recordComment(sourceSpanComment(kCommentBitwiseResultCast, columnExpression));
             }
-            if (widening.asOptional ||
-                (widening.asOptionalAsPlainSelect && selectResultNeedsAsOptional(columnExpression, this->context))) {
+            if (widening.asOptional || (widening.asOptionalAsPlainSelect &&
+                                        selectResultNeedsAsOptional(columnExpression, selectNode, this->context))) {
                 widened = "as_optional(" + widened + ")";
             }
             return widened;

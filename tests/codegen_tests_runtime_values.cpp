@@ -1491,6 +1491,59 @@ TEST_CASE("runtime: a coalesce or iif over NOT NULL columns of a LEFT JOIN reads
     REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,3", "NULL,3"});
 }
 
+// A NOT NULL column read off the right side of a LEFT JOIN is NULL in a row with no match (card
+// 669): `&U::y` read it back as "" and `&U::x` as 0. Expected rows checked against sqlite3 3.51 over
+// `leftJoinSchema`.
+TEST_CASE("runtime: a NOT NULL column of the right side of a LEFT JOIN reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT u.y FROM t LEFT JOIN u ON u.id = t.a ORDER BY t.id;"),
+        lastOf("SELECT x FROM t LEFT JOIN u ON u.id = t.a ORDER BY t.id;"),
+        lastOf("SELECT v.y FROM t LEFT OUTER JOIN u AS v ON v.id = t.a ORDER BY t.id;"),
+        lastOf("SELECT lag(u.x, 1, 0) OVER (ORDER BY t.id) FROM t LEFT JOIN u ON u.id = t.a ORDER BY t.id;"),
+        lastOf("SELECT u.x FROM t LEFT JOIN u ON u.id = t.a UNION ALL SELECT u.x FROM t LEFT JOIN u ON u.id = t.a;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(as_optional(&U::y), left_join<U>(on(c(&U::id) == &T::a)), "
+                "order_by(&T::id));",
+                "auto rows = storage.select(as_optional(&U::x), left_join<U>(on(c(&U::id) == &T::a)), "
+                "order_by(&T::id));",
+                "auto rows = storage.select(as_optional(alias_column<alias_a<U>>(&U::y)), "
+                "left_outer_join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::id) == &T::a)), order_by(&T::id));",
+                "auto rows = storage.select(as_optional(lag(&U::x, 1, 0).over(order_by(&T::id))), "
+                "left_join<U>(on(c(&U::id) == &T::a)), order_by(&T::id));",
+                "auto rows = storage.select(union_all(select(as_optional(&U::x), left_join<U>(on(c(&U::id) == "
+                "&T::a))), select(as_optional(&U::x), left_join<U>(on(c(&U::id) == &T::a)))));",
+            });
+    REQUIRE(leftJoinRowValues(statements) ==
+            std::vector<std::string>{"NULL,yy", "NULL,3", "NULL,yy", "0,NULL", "NULL,3,NULL,3"});
+}
+
+// Arms reading a NOT NULL field over different FROM clauses, one of them the right side of a LEFT
+// JOIN, are widened together (card 669): the second arm read its NULL back as 0 and as "". Expected
+// rows checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a NOT NULL LEFT JOIN column of a compound over other sources reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT u.x FROM u UNION ALL SELECT u.x FROM t LEFT JOIN u ON u.id = t.a;"),
+        lastOf("SELECT u.y FROM u UNION SELECT u.y FROM t LEFT JOIN u ON u.id = t.a;"),
+    };
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select(union_all(select(as_optional(&U::x)), "
+                              "select(as_optional(&U::x), left_join<U>(on(c(&U::id) == &T::a)))));",
+                              "auto rows = storage.select(union_(select(as_optional(&U::y)), "
+                              "select(as_optional(&U::y), left_join<U>(on(c(&U::id) == &T::a)))));",
+                          });
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"3,NULL,3", "NULL,yy"});
+}
+
 // The widening rule leaves an operator over a NULL test alone, and it is right to: sqlite3 3.45.1
 // answers `NOT (a IS NULL)` with 0 over a NULL row and 1 over `a = 7`, never with a NULL. (The
 // arithmetic forms of the same rule are run in

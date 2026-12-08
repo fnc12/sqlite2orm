@@ -3922,11 +3922,15 @@ TEST_CASE("runtime: a star over the alias of a CTE in another CTE returns SQLite
                 "cte<cte_1>(std::ignore, std::ignore, &Orders::amount).as(select(columns(column<cte_0>(c__a), "
                 "column<cte_0>(c__b), " +
                 amountJoin + "column<cte_0>(c__a))))))" + fromD,
-            prefix2 + cCte +
-                "cte<cte_1>(&Users::id, &Users::name, "
-                "&Users::name).as(select(columns(alias_column<alias_a<cte_0>>(&Users::id), "
-                "alias_column<alias_a<cte_0>>(&Users::name), alias_column<alias_b<cte_0>>(&Users::name)), "
-                "from<alias_a<cte_0>>(), join<alias_b<cte_0>>(on(alias_column<alias_b<cte_0>>(&Users::id) == "
+            prefix2 +
+                "constexpr auto d__id = colalias_a{};\n"
+                "constexpr auto d__name = colalias_b{};\n"
+                "constexpr auto d__n2 = colalias_c{};\n" +
+                cCte +
+                "cte<cte_1>(\"id\", \"name\", \"n2\").as(select(columns(alias_column<alias_a<cte_0>>(&Users::id) >>= "
+                "d__id, alias_column<alias_a<cte_0>>(&Users::name) >>= d__name, "
+                "alias_column<alias_b<cte_0>>(&Users::name) >>= d__n2), from<alias_a<cte_0>>(), "
+                "join<alias_b<cte_0>>(on(alias_column<alias_b<cte_0>>(&Users::id) == "
                 "alias_column<alias_a<cte_0>>(&Users::id) + 1)))))" +
                 fromD,
             prefix + "auto rows = storage.with(cte<cte_0>().as(select(columns(&Users::id, &Users::name))), "
@@ -5960,4 +5964,55 @@ TEST_CASE("runtime: a column of a CTE over another CTE returns SQLite's rows") {
             });
     REQUIRE(usersOrdersRowValues(statements) ==
             std::vector<std::string>{"a,b,c", "b|2,c|3", "a,b,c", "a,b,c", "a,b,c", "t1,t2,NULL", "a|5,b|7,a|9"});
+}
+
+// Two columns of a CTE with no column list read through one member — both sides of a self-join of
+// another CTE or of a table, a CTE beside the table it reads — have no member apart: sqlite_orm reads
+// `column<cte_1>(&Users::name)` off the first of them, and the second was read as the first. Such a
+// CTE is generated with the names of its columns as its column list (cards 655, 673). Expected rows
+// checked against sqlite3 3.51 over the same rows.
+TEST_CASE("runtime: two columns of a CTE read through one member return SQLite's rows") {
+    const std::string schema(usersOrdersSchema);
+    const std::string selfJoin = "WITH d AS (SELECT id, name FROM users), c AS (SELECT y.name AS a, z.name AS b FROM d "
+                                 "y JOIN d z ON z.id = y.id + 1) ";
+    const std::vector<std::string> statements{
+        generateLastOfBatch(schema + selfJoin + "SELECT a, b FROM c;").code,
+        generateLastOfBatch(schema + selfJoin + "SELECT b FROM c;").code,
+        generateLastOfBatch(schema + "WITH d AS (SELECT id, name FROM users), c AS (SELECT d.name AS a, users.name "
+                                     "AS b FROM d JOIN users ON users.id = d.id + 1) SELECT b, a FROM c;")
+            .code,
+        generateLastOfBatch(schema + "WITH c AS (SELECT y.name AS a, z.name AS b FROM users y JOIN users z ON z.id = "
+                                     "y.id + 1) SELECT b FROM c;")
+            .code,
+    };
+    const std::string listPrefix = "using namespace sqlite_orm::literals;\n"
+                                   "using cte_0 = decltype(1_ctealias);\n"
+                                   "using cte_1 = decltype(2_ctealias);\n"
+                                   "constexpr auto c__a = colalias_a{};\n"
+                                   "constexpr auto c__b = colalias_b{};\n";
+    const std::string selfJoinCtes =
+        "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(columns(&Users::id, &Users::name))), "
+        "cte<cte_1>(\"a\", \"b\").as(select(columns(alias_column<alias_a<cte_0>>(&Users::name) >>= c__a, "
+        "alias_column<alias_b<cte_0>>(&Users::name) >>= c__b), from<alias_a<cte_0>>(), "
+        "join<alias_b<cte_0>>(on(alias_column<alias_b<cte_0>>(&Users::id) == alias_column<alias_a<cte_0>>(&Users::id) "
+        "+ 1))))), ";
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                listPrefix + selfJoinCtes + "select(columns(column<cte_1>(c__a), column<cte_1>(c__b))));",
+                listPrefix + selfJoinCtes + "select(column<cte_1>(c__b)));",
+                listPrefix +
+                    "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(columns(&Users::id, "
+                    "&Users::name))), cte<cte_1>(\"a\", \"b\").as(select(columns(column<cte_0>(&Users::name) >>= "
+                    "c__a, &Users::name >>= c__b), join<Users>(on(c(&Users::id) == column<cte_0>(&Users::id) + 1))))), "
+                    "select(columns(column<cte_1>(c__b), column<cte_1>(c__a))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "constexpr auto c__a = colalias_a{};\n"
+                "constexpr auto c__b = colalias_b{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"a\", \"b\").as(select(columns(alias_column<alias_a<Users>>("
+                "&Users::name) >>= c__a, alias_column<alias_b<Users>>(&Users::name) >>= c__b), from<alias_a<Users>>(), "
+                "join<alias_b<Users>>(on(alias_column<alias_b<Users>>(&Users::id) == alias_column<alias_a<Users>>("
+                "&Users::id) + 1)))), select(column<cte_0>(c__b)));",
+            });
+    REQUIRE(usersOrdersRowValues(statements) == std::vector<std::string>{"a|b,b|c", "b,c", "b|a,c|b", "b,c"});
 }

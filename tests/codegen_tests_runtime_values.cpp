@@ -1470,6 +1470,34 @@ TEST_CASE("runtime: a coalesce, ifnull or iif over operators and calls reads the
             std::vector<std::string>{"NULL,8", "NULL,1", "NULL,7.5", "NULL,3", "NULL,8"});
 }
 
+// sqlite_orm types `likely`, `unlikely` and `likelihood` as their first argument, so over a
+// condition or a call typed without a NULL a NULL row read back as 0 (card 670). Over a nullable
+// column the call is typed `std::optional` already and is left alone. Expected rows checked against
+// sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a likely, unlikely or likelihood over a condition or a call reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT likely(a > 1) FROM t ORDER BY id;"),
+        lastOf("SELECT likely(length(b)) FROM t ORDER BY id;"),
+        lastOf("SELECT unlikely(a + 1) FROM t ORDER BY id;"),
+        lastOf("SELECT likelihood(a > 1, 0.5) FROM t ORDER BY id;"),
+        lastOf("SELECT likely(a) FROM t ORDER BY id;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(as_optional(likely(c(&T::a) > 1)), order_by(&T::id));",
+                "auto rows = storage.select(as_optional(likely(length(&T::b))), order_by(&T::id));",
+                "auto rows = storage.select(as_optional(unlikely(c(&T::a) + 1)), order_by(&T::id));",
+                "auto rows = storage.select(as_optional(likelihood(c(&T::a) > 1, 0.5)), order_by(&T::id));",
+                "auto rows = storage.select(likely(&T::a), order_by(&T::id));",
+            });
+    REQUIRE(leftJoinRowValues(statements) ==
+            std::vector<std::string>{"NULL,1", "NULL,3", "NULL,8", "NULL,1", "NULL,7"});
+}
+
 // A NOT NULL column of the right side of a LEFT JOIN is NULL in a row with no match, so the schema
 // does not rule a NULL out of a COALESCE or an IIF over one (card 641 review): the call was read
 // back as the empty string. Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.

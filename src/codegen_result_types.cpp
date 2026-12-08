@@ -242,10 +242,10 @@ namespace sqlite2orm {
          *  `likelihood` are declared as the result of an argument, so the call is nullable exactly
          *  when sqlite_orm types that argument nullably — a nullable column makes it an
          *  `std::optional`. Widening one of those would nest a second nullable around the first.
-         *  `likely`, `unlikely` and `likelihood` are answered over the name alone, and that is the
-         *  hole left: `length(a)` and `CAST(a AS INT)` are typed `int` however NULL the row is, so
-         *  `likely(length(a))` is typed `int` too and reads a NULL back as 0; a known hole, carded
-         *  separately.
+         *  `likely`, `unlikely` and `likelihood` are typed as their first argument, so they drop out
+         *  where that one is typed without a NULL: `likely(a > 1)` is typed `bool` and
+         *  `likely(length(a))` `int` however NULL `a` is, while SQLite answers NULL over a NULL row,
+         *  and both were read back as 0.
          *  `coalesce`, `ifnull`, `nullif` and `iif` drop out of the list where the call spells its
          *  own result type: what sqlite_orm deduces from the arguments is then not what the row is
          *  read back into — see `functionCallResultTypeArgument`. `coalesce`, `ifnull`, `iif` and
@@ -274,10 +274,13 @@ namespace sqlite2orm {
                 }
                 return reducedArgumentTypeMayHoldNull(functionCall, functionLower, resolveColumn);
             }
+            if (isOneOfFunctions(functionLower, {"likelihood", "likely", "unlikely"})) {
+                const auto& arguments = functionCall.arguments;
+                return arguments.empty() || !arguments.front() ||
+                       !generatedArgumentTypeHoldsNoNull(*arguments.front(), resolveColumn);
+            }
             return isOneOfFunctions(functionLower,
                                     {"abs",
-                                     "likelihood",
-                                     "likely",
                                      "max",
                                      "median",
                                      "min",
@@ -287,8 +290,7 @@ namespace sqlite2orm {
                                      "percentile_disc",
                                      "sqlite_compileoption_get",
                                      "sqlite_offset",
-                                     "sum",
-                                     "unlikely"});
+                                     "sum"});
         }
 
         /**

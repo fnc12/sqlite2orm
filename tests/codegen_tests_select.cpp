@@ -2203,10 +2203,9 @@ TEST_CASE("codegen: an iif in its three-argument form is not widened") {
 // `sqliteFunctionOnlyPropagatesANullArgument`. `abs`, `max`, `min` and `sum` are declared
 // `std::unique_ptr` in sqlite_orm and `coalesce`, `ifnull`, `nullif`, `iif`, `likely`, `unlikely`
 // and `likelihood` as the result of an argument, so widening one of those would nest a second
-// nullable around the first. That answer is given over the name alone, and the two `length(a)`
-// cases are what it leaves behind: `length` is typed `int` however NULL the row is, so
-// `iif(1, length(a), 2)` and `likely(length(a))` are typed `int` too and still read a NULL back as
-// 0 — a known hole with a card of its own, not one this widening reaches. `row_number` and the
+// nullable around the first — unless that argument is typed without a NULL: `length` is typed `int`
+// however NULL the row is, so `iif(1, length(a), 2)` and `likely(length(a))` are typed `int` too and
+// are widened, while `likely(a)` over a column is typed nullably already. `row_number` and the
 // other ranks are never NULL, and a `lag` over a column no schema declares is typed as whatever
 // field the caller declares for it, which this layer does not know — the window widening is
 // pinned over a schema in "codegen: a window value function over an argument typed without a NULL
@@ -2241,7 +2240,8 @@ TEST_CASE("codegen: a predicate, a CAST or a function call that cannot be NULL k
     REQUIRE(generate("SELECT iif(1, length(a), 2) FROM users;") ==
             "auto rows = storage.select(as_optional(iif(1, length(&Users::a), 2)));");
     REQUIRE(generate("SELECT likely(length(a)) FROM users;") ==
-            "auto rows = storage.select(likely(length(&Users::a)));");
+            "auto rows = storage.select(as_optional(likely(length(&Users::a))));");
+    REQUIRE(generate("SELECT likely(a) FROM users;") == "auto rows = storage.select(likely(&Users::a));");
     REQUIRE(generate("SELECT lag(a) OVER () FROM users;") == "auto rows = storage.select(lag(&Users::a).over());");
     REQUIRE(generate("SELECT lag(a) OVER (ORDER BY a) FROM users;") ==
             "auto rows = storage.select(lag(&Users::a).over(order_by(&Users::a)));");

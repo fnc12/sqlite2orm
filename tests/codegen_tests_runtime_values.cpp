@@ -1519,6 +1519,33 @@ TEST_CASE("runtime: a coalesce or iif over NOT NULL columns of a LEFT JOIN reads
     REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,3", "NULL,3"});
 }
 
+// A scalar subquery over a NOT NULL column is typed as that column, so beside a condition the call
+// is typed without a NULL and read a NULL row back as 0 (card 671). Expected rows checked against
+// sqlite3 3.51 over `leftJoinSchema`: the second statement reads the 3 of `u` where `a` is NULL.
+TEST_CASE("runtime: a coalesce, ifnull or iif over a scalar subquery reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT coalesce(a > 1, (SELECT x FROM u WHERE id = 9)) FROM t ORDER BY id;"),
+        lastOf("SELECT coalesce(a > 1, (SELECT x FROM u WHERE id = 7)) FROM t ORDER BY id;"),
+        lastOf("SELECT ifnull(a > 10, (SELECT x FROM u WHERE u.id = t.a)) FROM t ORDER BY id;"),
+        lastOf("SELECT iif(a = 7, a > 1, (SELECT x FROM u WHERE id = 9)) FROM t ORDER BY id;"),
+    };
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select(as_optional(coalesce(c(&T::a) > 1, select(&U::x, "
+                              "where(c(&U::id) == 9)))), from<T>(), order_by(&T::id));",
+                              "auto rows = storage.select(as_optional(coalesce(c(&T::a) > 1, select(&U::x, "
+                              "where(c(&U::id) == 7)))), from<T>(), order_by(&T::id));",
+                              "auto rows = storage.select(as_optional(ifnull(c(&T::a) > 10, select(&U::x, from<U>(), "
+                              "where(c(&U::id) == &T::a)))), from<T>(), order_by(&T::id));",
+                              "auto rows = storage.select(as_optional(iif(c(&T::a) == 7, c(&T::a) > 1, select(&U::x, "
+                              "where(c(&U::id) == 9)))), from<T>(), order_by(&T::id));",
+                          });
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,1", "3,1", "NULL,0", "NULL,1"});
+}
+
 // A NOT NULL column read off the right side of a LEFT JOIN is NULL in a row with no match (card
 // 669): `&U::y` read it back as "" and `&U::x` as 0. Expected rows checked against sqlite3 3.51 over
 // `leftJoinSchema`.

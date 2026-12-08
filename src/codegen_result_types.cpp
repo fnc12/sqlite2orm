@@ -199,7 +199,9 @@ namespace sqlite2orm {
             return anyFunctionArgumentMayBeNull(functionCall);
         }
 
-        bool generatedArgumentTypeHoldsNoNull(const AstNode& argument, const ReferencedColumnResolver& resolveColumn);
+        bool generatedArgumentTypeHoldsNoNull(const AstNode& argument,
+                                              const ReferencedColumnResolver& resolveColumn,
+                                              const CodeGeneratorContext* context);
 
         /**
          *  Whether the common type sqlite_orm reduces the arguments of a COALESCE, an IFNULL or a
@@ -212,7 +214,8 @@ namespace sqlite2orm {
          */
         bool reducedArgumentTypeMayHoldNull(const FunctionCallNode& functionCall,
                                             std::string_view functionLower,
-                                            const ReferencedColumnResolver& resolveColumn) {
+                                            const ReferencedColumnResolver& resolveColumn,
+                                            const CodeGeneratorContext* context) {
             const auto& arguments = functionCall.arguments;
             const size_t firstReduced = functionLower == "iif" || functionLower == "if" ? 1 : 0;
             bool anyValue = false;
@@ -225,7 +228,7 @@ namespace sqlite2orm {
                     continue;
                 }
                 anyValue = true;
-                if (!generatedArgumentTypeHoldsNoNull(*arguments[index], resolveColumn)) {
+                if (!generatedArgumentTypeHoldsNoNull(*arguments[index], resolveColumn, context)) {
                     return true;
                 }
             }
@@ -255,7 +258,8 @@ namespace sqlite2orm {
          *  `iif(1, length(a), 2)`, typed `int`; see `reducedArgumentTypeMayHoldNull`.
          */
         bool generatedFunctionResultIsAlreadyNullable(const FunctionCallNode& functionCall,
-                                                      const ReferencedColumnResolver& resolveColumn) {
+                                                      const ReferencedColumnResolver& resolveColumn,
+                                                      const CodeGeneratorContext* context) {
             const std::string functionLower = toLowerAscii(functionCall.name);
             if (iifNotInItsThreeArgumentForm(functionCall, functionLower)) {
                 return false;
@@ -272,12 +276,12 @@ namespace sqlite2orm {
                         functionCallReducedTypeIsNullable(functionCall, resolveColumn)) {
                     return *reduced;
                 }
-                return reducedArgumentTypeMayHoldNull(functionCall, functionLower, resolveColumn);
+                return reducedArgumentTypeMayHoldNull(functionCall, functionLower, resolveColumn, context);
             }
             if (isOneOfFunctions(functionLower, {"likelihood", "likely", "unlikely"})) {
                 const auto& arguments = functionCall.arguments;
                 return arguments.empty() || !arguments.front() ||
-                       !generatedArgumentTypeHoldsNoNull(*arguments.front(), resolveColumn);
+                       !generatedArgumentTypeHoldsNoNull(*arguments.front(), resolveColumn, context);
             }
             return isOneOfFunctions(functionLower,
                                     {"abs",
@@ -832,10 +836,18 @@ namespace sqlite2orm {
          *  Whether the C++ type sqlite_orm gives `argument` is known to hold no NULL. A constant
          *  other than NULL, a column of a NOT NULL field, an operator, a predicate, a CAST, a CASE
          *  and a call sqlite_orm does not already type nullably all answer yes; a column the scope
-         *  does not resolve, a bind parameter and a subquery answer no, the type they are read
-         *  back as being one this layer does not know.
+         *  does not resolve and a bind parameter answer no, the type they are read back as being
+         *  one this layer does not know.
+         *  A scalar subquery is typed by sqlite_orm as its one result column, so it answers what
+         *  that column answers over the subquery's own FROM: `select(&U::x, where(…))` over a NOT
+         *  NULL `x` is an `int64_t`, and `coalesce(a > 1, (SELECT x FROM u WHERE id = 9))` was taken
+         *  for a call typed nullably already and read a NULL row back as 0. The NULL the subquery
+         *  answers over no row is not in that type — it is what `expressionMayBeNull` is asked for.
+         *  A compound or a WITH subquery, and any subquery where `context` is null, answer no.
          */
-        bool generatedArgumentTypeHoldsNoNull(const AstNode& argument, const ReferencedColumnResolver& resolveColumn) {
+        bool generatedArgumentTypeHoldsNoNull(const AstNode& argument,
+                                              const ReferencedColumnResolver& resolveColumn,
+                                              const CodeGeneratorContext* context) {
             const AstNode& generatedNode = generatedOperandNode(argument);
             if (const std::optional<GeneratedValueCppType> valueType = generatedValueCppType(generatedNode)) {
                 return *valueType != GeneratedValueCppType::null;
@@ -851,7 +863,22 @@ namespace sqlite2orm {
             }
             if (auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedNode)) {
                 // SQLite refuses a window call nested in the argument of another one.
-                return !functionCall->over && !generatedFunctionResultIsAlreadyNullable(*functionCall, resolveColumn);
+                return !functionCall->over &&
+                       !generatedFunctionResultIsAlreadyNullable(*functionCall, resolveColumn, context);
+            }
+            if (auto* subquery = dynamic_cast<const SubqueryNode*>(&generatedNode)) {
+                auto* nestedSelect = dynamic_cast<const SelectNode*>(subquery->select.get());
+                if (!context || !nestedSelect || nestedSelect->columns.size() != 1u ||
+                    !nestedSelect->columns.front().expression) {
+                    return false;
+                }
+                const AstNode& nestedColumn = *nestedSelect->columns.front().expression;
+                if (nestedSelect->fromClause.empty()) {
+                    // Every reference of a select with no FROM is correlated, read over the scope around it.
+                    return generatedArgumentTypeHoldsNoNull(nestedColumn, resolveColumn, context);
+                }
+                const SelectScopeColumns nestedScope(*nestedSelect, *context, resolveColumn);
+                return generatedArgumentTypeHoldsNoNull(nestedColumn, nestedScope.resolver(), context);
             }
             return false;
         }
@@ -1073,7 +1100,7 @@ namespace sqlite2orm {
                         return true;
                     }
                     return scalarSubqueryMayAnswerNoRow(*nestedSelect) &&
-                           generatedArgumentTypeHoldsNoNull(nestedColumn, nestedResolver);
+                           generatedArgumentTypeHoldsNoNull(nestedColumn, nestedResolver, &context);
                 };
                 // The nested select names its own sources, so what its column is read back through is
                 // answered over ITS FROM clause: asking the outer scope resolved a name of the inner
@@ -1105,7 +1132,7 @@ namespace sqlite2orm {
                             return false;
                         }
                         const AstNode& value = *functionCall->arguments.front();
-                        if (!generatedArgumentTypeHoldsNoNull(value, resolveColumn)) {
+                        if (!generatedArgumentTypeHoldsNoNull(value, resolveColumn, &context)) {
                             return false;
                         }
                         return windowValueCallMayAnswerNull(*functionCall,
@@ -1127,7 +1154,7 @@ namespace sqlite2orm {
                     // `sum`, `max` and `min` are typed `std::unique_ptr` already, and `count` and
                     // `total` are never NULL.
                 }
-                if (generatedFunctionResultIsAlreadyNullable(*functionCall, resolveColumn)) {
+                if (generatedFunctionResultIsAlreadyNullable(*functionCall, resolveColumn, &context)) {
                     return false;
                 }
                 return expressionMayBeNull(generatedNode);
@@ -1215,7 +1242,9 @@ namespace sqlite2orm {
                 !spelledType.empty()) {
                 return spelledType;
             }
-            if (generatedFunctionResultIsAlreadyNullable(functionCall, resolveColumn)) {
+            // No context answers the scope of a subquery argument here, so one is taken for an argument
+            // typed nullably and the call is left untyped.
+            if (generatedFunctionResultIsAlreadyNullable(functionCall, resolveColumn, nullptr)) {
                 return std::nullopt;
             }
             return declaredFunctionCallCppType(functionCall);

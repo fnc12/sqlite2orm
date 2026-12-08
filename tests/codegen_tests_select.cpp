@@ -2955,6 +2955,37 @@ TEST_CASE("codegen: a coalesce, ifnull or iif over conditions alone is widened")
             "auto rows = storage.select(coalesce(&T::a, c(&T::a) + 1));");
 }
 
+// sqlite_orm types a scalar subquery as its one result column, so a subquery over a NOT NULL
+// column next to a condition leaves the common type without a NULL: the call was taken for one
+// typed nullably already and read a NULL row back as 0 (card 671). A nullable column and a
+// `max(...)` typed `std::unique_ptr` keep the call nullable, and a bind parameter is a variable of
+// a type this layer does not know.
+TEST_CASE("codegen: a coalesce, ifnull or iif over a scalar subquery of a NOT NULL column is widened") {
+    constexpr std::string_view schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL); ";
+    const auto lastOf = [schema](std::string_view sql) {
+        return generateLastOfBatch(std::string(schema) + std::string(sql));
+    };
+    auto result = lastOf("SELECT coalesce(a > 1, (SELECT x FROM u WHERE id = 9)) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce(c(&T::a) > 1, select(&U::x, "
+                           "where(c(&U::id) == 9)))), from<T>());");
+    REQUIRE(result.warnings.empty());
+    REQUIRE(lastOf("SELECT ifnull(a > 10, (SELECT x FROM u WHERE u.id = t.a)) FROM t;").code ==
+            "auto rows = storage.select(as_optional(ifnull(c(&T::a) > 10, select(&U::x, from<U>(), "
+            "where(c(&U::id) == &T::a)))), from<T>());");
+    REQUIRE(lastOf("SELECT iif(a = 7, a > 1, (SELECT x FROM u WHERE id = 9)) FROM t;").code ==
+            "auto rows = storage.select(as_optional(iif(c(&T::a) == 7, c(&T::a) > 1, select(&U::x, "
+            "where(c(&U::id) == 9)))), from<T>());");
+    REQUIRE(lastOf("SELECT coalesce(a > 1, (SELECT x + 1 FROM u)) FROM t;").code ==
+            "auto rows = storage.select(as_optional(coalesce(c(&T::a) > 1, select(c(&U::x) + 1))), from<T>());");
+
+    // A nullable column makes the common type an `std::optional` already.
+    REQUIRE(lastOf("SELECT coalesce(a > 1, (SELECT a FROM t WHERE id = 1)) FROM t;").code ==
+            "auto rows = storage.select(coalesce(c(&T::a) > 1, select(&T::a, where(c(&T::id) == 1))));");
+    REQUIRE(lastOf("SELECT coalesce(a > 1, ?) FROM t;").code ==
+            "auto rows = storage.select(coalesce(c(&T::a) > 1, bindParam1));");
+}
+
 // A NOT NULL column of the right side of a LEFT JOIN is NULL in a row with no match, so the schema
 // does not rule a NULL out of a COALESCE or an IIF over one (card 641 review).
 TEST_CASE("codegen: a coalesce or iif over NOT NULL columns of a LEFT JOIN is widened") {

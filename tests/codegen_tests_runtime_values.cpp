@@ -3592,8 +3592,8 @@ TEST_CASE("runtime: a star over a table alias in a CTE returns SQLite's rows") {
 // `extract_colref_expressions`, which has no overload for a `distinct_t`, and its column names with
 // a collector that leaves a column under DISTINCT unnamed (card 644). One unaliased column is named
 // by the member the CTE is given — a column of the table, one read through an alias, the driving arm
-// of a compound — and an expression keeps its numeric alias; a DISTINCT over a column of another CTE
-// is read by its star. The cross join repeats every name three times, so the rows show the DISTINCT
+// of a compound, a column of another CTE (card 655) — and an expression keeps its numeric alias. The
+// cross join repeats every name three times, so the rows show the DISTINCT
 // held. Expected rows checked against sqlite3 over the same rows.
 TEST_CASE("runtime: a DISTINCT over one column in the driving SELECT of a CTE returns SQLite's rows") {
     const std::string schema(correlatedSchema);
@@ -3635,7 +3635,7 @@ TEST_CASE("runtime: a DISTINCT over one column in the driving SELECT of a CTE re
                 "using cte_0 = decltype(1_ctealias);\n"
                 "using cte_1 = decltype(2_ctealias);\n"
                 "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(&T::Name, cross_join<U>())), "
-                "cte<cte_1>().as(select(distinct(column<cte_0>(&T::Name))))), select(asterisk<cte_1>(), "
+                "cte<cte_1>(&T::Name).as(select(distinct(column<cte_0>(&T::Name))))), select(asterisk<cte_1>(), "
                 "order_by(1)));",
             });
     REQUIRE(correlatedRowValues(statements) == std::vector<std::string>{"orig1,orig2,orig3",
@@ -3923,7 +3923,8 @@ TEST_CASE("runtime: a star over the alias of a CTE in another CTE returns SQLite
                 "column<cte_0>(c__b), " +
                 amountJoin + "column<cte_0>(c__a))))))" + fromD,
             prefix2 + cCte +
-                "cte<cte_1>().as(select(columns(alias_column<alias_a<cte_0>>(&Users::id), "
+                "cte<cte_1>(&Users::id, &Users::name, "
+                "&Users::name).as(select(columns(alias_column<alias_a<cte_0>>(&Users::id), "
                 "alias_column<alias_a<cte_0>>(&Users::name), alias_column<alias_b<cte_0>>(&Users::name)), "
                 "from<alias_a<cte_0>>(), join<alias_b<cte_0>>(on(alias_column<alias_b<cte_0>>(&Users::id) == "
                 "alias_column<alias_a<cte_0>>(&Users::id) + 1)))))" +
@@ -5899,4 +5900,64 @@ TEST_CASE("runtime: a row id of an alias a subquery's FROM reads in its place") 
                               "auto rows = storage.select(&U::m);",
                           });
     REQUIRE(ftsSelectedRowValues(statements) == std::vector<std::string>{"", "hello world,bye"});
+}
+
+// A CTE reading another CTE with no column list names its column by the member the other CTE reads
+// it through, `column<cte_0>(&Users::name)`, so it is read back as `column<cte_1>(&Users::name)`:
+// `column<cte_1>("name")` found no column and did not compile (card 655). Expected rows checked
+// against sqlite3 3.51 over the same rows.
+TEST_CASE("runtime: a column of a CTE over another CTE returns SQLite's rows") {
+    const std::string schema(usersOrdersSchema);
+    const std::vector<std::string> statements{
+        generateLastOfBatch(schema +
+                            "WITH d AS (SELECT name FROM users), c AS (SELECT name FROM d) SELECT name FROM c;")
+            .code,
+        generateLastOfBatch(schema + "WITH d AS (SELECT id, name FROM users), c AS (SELECT id, name FROM d) "
+                                     "SELECT name, id FROM c WHERE id > 1 ORDER BY id;")
+            .code,
+        generateLastOfBatch(schema + "WITH d AS (SELECT name FROM users), c AS (SELECT name FROM d), "
+                                     "e AS (SELECT name FROM c) SELECT name FROM e;")
+            .code,
+        generateLastOfBatch(schema + "WITH d(n) AS (SELECT name FROM users), c AS (SELECT n FROM d) SELECT n FROM c;")
+            .code,
+        generateLastOfBatch(schema +
+                            "WITH d AS (SELECT name FROM users), c AS (SELECT name AS m FROM d) SELECT m FROM c;")
+            .code,
+        generateLastOfBatch(schema +
+                            "WITH d AS (SELECT tag FROM users), c AS (SELECT y.tag FROM d AS y) SELECT c.tag FROM c;")
+            .code,
+        generateLastOfBatch(schema + "WITH d AS (SELECT name FROM users), c AS (SELECT name FROM d) SELECT c.name, "
+                                     "orders.amount FROM c JOIN orders ON orders.name = c.name ORDER BY orders.oid;")
+            .code,
+    };
+    const std::string prefix2 = "using namespace sqlite_orm::literals;\n"
+                                "using cte_0 = decltype(1_ctealias);\n"
+                                "using cte_1 = decltype(2_ctealias);\n";
+    const std::string nameCtes = "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(&Users::name)), "
+                                 "cte<cte_1>().as(select(column<cte_0>(&Users::name)))), ";
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                prefix2 + nameCtes + "select(column<cte_1>(&Users::name)));",
+                prefix2 + "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(columns(&Users::id, "
+                          "&Users::name))), cte<cte_1>().as(select(columns(column<cte_0>(&Users::id), "
+                          "column<cte_0>(&Users::name))))), select(columns(column<cte_1>(&Users::name), "
+                          "column<cte_1>(&Users::id)), where(column<cte_1>(&Users::id) > 1), "
+                          "order_by(column<cte_1>(&Users::id))));",
+                prefix2 + "using cte_2 = decltype(3_ctealias);\n"
+                          "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(&Users::name)), "
+                          "cte<cte_1>().as(select(column<cte_0>(&Users::name))), "
+                          "cte<cte_2>().as(select(column<cte_1>(&Users::name)))), "
+                          "select(column<cte_2>(&Users::name)));",
+                prefix2 + "constexpr auto d__n = colalias_a{};\n"
+                          "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"n\").as(select(&Users::name >>= "
+                          "d__n)), cte<cte_1>().as(select(column<cte_0>(d__n)))), select(column<cte_1>(d__n)));",
+                prefix2 + nameCtes + "select(column<cte_1>(&Users::name)));",
+                prefix2 + "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(&Users::tag)), "
+                          "cte<cte_1>().as(select(column<cte_0>(&Users::tag)))), select(column<cte_1>(&Users::tag)));",
+                prefix2 + nameCtes +
+                    "select(columns(column<cte_1>(&Users::name), &Orders::amount), "
+                    "join<Orders>(on(c(&Orders::name) == column<cte_1>(&Users::name))), order_by(&Orders::oid)));",
+            });
+    REQUIRE(usersOrdersRowValues(statements) ==
+            std::vector<std::string>{"a,b,c", "b|2,c|3", "a,b,c", "a,b,c", "a,b,c", "t1,t2,NULL", "a|5,b|7,a|9"});
 }

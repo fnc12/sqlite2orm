@@ -60,9 +60,12 @@ namespace sqlite2orm {
          *  A column naming no table that belongs to the CTE of `cteTypedef` — the single source of
          *  the FROM, or the one source of several declaring it. `cteTableKey` is the CTE's
          *  normalized name, and `alias` the alias of the source where the FROM reads the CTE under
-         *  several names, null otherwise.
+         *  several names, null otherwise. A column the CTE reads through a member pointer is noted
+         *  as the column `astNode` emitted, so a CTE whose driving SELECT reads it names its own
+         *  column by that member too.
          */
-        CodeGenResult generateCteColumnRef(std::string_view columnName,
+        CodeGenResult generateCteColumnRef(const AstNode& astNode,
+                                           std::string_view columnName,
                                            const std::string& cteTypedef,
                                            const std::optional<std::string>& cteTableKey,
                                            const TableAliasInfo* alias = nullptr);

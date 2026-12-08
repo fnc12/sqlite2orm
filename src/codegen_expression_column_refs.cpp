@@ -71,7 +71,8 @@ namespace sqlite2orm {
             // A CTE of the FROM declaring the column, or the first of a FROM of CTEs alone: `k` of
             // `FROM c JOIN u` is `c`'s, and `&U::k` names a member `U` does not have. It is no
             // member of the prefix structs either.
-            return this->generateCteColumnRef(columnRef->columnName,
+            return this->generateCteColumnRef(astNode,
+                                              columnRef->columnName,
                                               source.structName,
                                               source.cteTableKey,
                                               source.alias ? &*source.alias : nullptr);
@@ -190,7 +191,8 @@ namespace sqlite2orm {
         return CodeGenResult{std::move(code), {}};
     }
 
-    CodeGenResult ExpressionCodeGenerator::generateCteColumnRef(std::string_view columnName,
+    CodeGenResult ExpressionCodeGenerator::generateCteColumnRef(const AstNode& astNode,
+                                                                std::string_view columnName,
                                                                 const std::string& cteTypedef,
                                                                 const std::optional<std::string>& cteTableKey,
                                                                 const TableAliasInfo* alias) {
@@ -209,6 +211,18 @@ namespace sqlite2orm {
                 return CodeGenResult{alias->ormAliasType + "->*" + column, {}, {}, {}};
             }
             return CodeGenResult{"alias_column<" + alias->ormAliasType + ">(" + column + ")", {}, {}, {}};
+        };
+        // sqlite_orm names the column of a CTE reading `column<cte_0>(&T::x)` — or `column<cte_0>(c__x)`
+        // of a column list — by that member too, and finds no column of it by its SQL name: a CTE
+        // over this one is read back through the same member.
+        const auto memberColumn = [&](const std::string& member) -> CodeGenResult {
+            this->context.emittedColumnNode = &astNode;
+            this->context.emittedColumnMember = member;
+            if (alias) {
+                this->context.emittedAliasColumnNode = &astNode;
+                this->context.emittedAliasColumnMember = member;
+            }
+            return cteColumn(member);
         };
         const auto monikerColumn = [&](const std::string& moniker, const std::string& column) -> CodeGenResult {
             return CodeGenResult{(alias ? alias->ormAliasType : moniker) + "->*" + column, {}, {}, {}};
@@ -235,13 +249,13 @@ namespace sqlite2orm {
             if (this->context.withCteLegacyColalias()) {
                 auto colIt = this->context.withCteLegacyColVarByPipeKey.find(pipe);
                 if (colIt != this->context.withCteLegacyColVarByPipeKey.end()) {
-                    return cteColumn(colIt->second);
+                    return memberColumn(colIt->second);
                 }
             }
             {
                 auto indexedIt = this->context.withCteIndexedColVarByPipeKey.find(pipe);
                 if (indexedIt != this->context.withCteIndexedColVarByPipeKey.end()) {
-                    return cteColumn(indexedIt->second);
+                    return memberColumn(indexedIt->second);
                 }
             }
         }
@@ -249,14 +263,14 @@ namespace sqlite2orm {
             const std::string fallbackPipe = *cteTableKey + "|" + normalizeSqlIdentifier(columnName);
             auto indexedIt = this->context.withCteIndexedColVarByPipeKey.find(fallbackPipe);
             if (indexedIt != this->context.withCteIndexedColVarByPipeKey.end()) {
-                return cteColumn(indexedIt->second);
+                return memberColumn(indexedIt->second);
             }
             if (this->context.isExplicitCteColumn(*cteTableKey, columnName)) {
                 return cteColumn(identifierToCppStringLiteral(columnName));
             }
             const std::string member = this->context.cteColumnMemberPointer(*cteTableKey, columnName);
             if (!member.empty()) {
-                return cteColumn(member);
+                return memberColumn(member);
             }
         }
         return cteColumn(identifierToCppStringLiteral(columnName));
@@ -289,7 +303,8 @@ namespace sqlite2orm {
                     *qualifiedRef));
             }
             CodeGenResult cteColumn =
-                this->generateCteColumnRef(qualifiedRef->columnName,
+                this->generateCteColumnRef(*qualifiedRef,
+                                           qualifiedRef->columnName,
                                            this->context.activeCteTypedefByTableKey.at(cteTableKey),
                                            cteSource.cteTableKey,
                                            cteSource.alias ? &*cteSource.alias : nullptr);

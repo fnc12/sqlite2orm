@@ -9,6 +9,7 @@
 #include <sqlite2orm/utils.h>
 
 #include <map>
+#include <set>
 #include <utility>
 
 namespace sqlite2orm {
@@ -461,6 +462,12 @@ namespace sqlite2orm {
         }
         if (collectsAliasColumnMembers) {
             this->context.collectingAnchorCteAliasColumnMembers = false;
+            std::set<std::string> readMembers;
+            for (const std::string& member: this->context.anchorCteColumnMembers) {
+                if (!member.empty() && !readMembers.insert(member).second) {
+                    this->context.anchorCteRepeatsMember = true;
+                }
+            }
             // The CTE's column is named by the alias, or else by the column the result reads, and
             // sqlite_orm refers to it through the member that column is read through.
             for (size_t colIndex = 0; colIndex < resultColumns.size(); ++colIndex) {

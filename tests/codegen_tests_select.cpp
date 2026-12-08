@@ -1469,12 +1469,12 @@ TEST_CASE("codegen: a result column typed by the common type of its arguments re
     // A NULL carries no value of its own, so where every other argument carries a number the call
     // is read back as that number and there is nothing lost to report.
     result = generateFull("SELECT coalesce(NULL, 1);");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<int>(nullptr, 1)));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<int>(nullptr, 1));");
     REQUIRE(result.warnings.empty());
 
     // A text among the values is not a number, and the text fallback is reported as ever.
     result = generateFull("SELECT coalesce(NULL, 1, 'x');");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(nullptr, 1, \"x\")));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<std::string>(nullptr, 1, \"x\"));");
     REQUIRE(result.warnings == typeWarning("coalesce", "std::string", "a `std::nullptr_t`", "an `int`", 8));
 
     result = generateFull("SELECT coalesce(x'41', 1);");
@@ -1504,7 +1504,7 @@ TEST_CASE("codegen: a result column typed by the common type of its arguments re
 // against the pinned headers.
 TEST_CASE("codegen: a result column over schema columns of two C++ types spells the type it is read as") {
     auto result = generateLastOfBatch("CREATE TABLE t(b TEXT, i INTEGER); SELECT coalesce(b, 1) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(&T::b, 1)));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<std::string>(&T::b, 1));");
     REQUIRE(result.warnings.size() == 1);
     REQUIRE(result.warnings.at(0).message ==
             "result column computed with `coalesce` comes back as text: sqlite_orm types the call as the common "
@@ -1528,13 +1528,13 @@ TEST_CASE("codegen: a result column over schema columns of two C++ types spells 
     // The `int` of a 32-bit integer constant is carried by a `double` exactly, so that pair keeps
     // its number where the `int64_t` one does not.
     result = generateLastOfBatch("CREATE TABLE t(r REAL); SELECT coalesce(NULL, 1, r) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<double>(nullptr, 1, &T::r)));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<double>(nullptr, 1, &T::r));");
     REQUIRE(result.warnings.empty());
 
     // And a 64-bit integer constant next to a REAL one is the same sibling pair, read as text.
     result = generateLastOfBatch("SELECT coalesce(NULL, 9007199254740993, 1.5);");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(nullptr, 9007199254740993, "
-                           "1.5)));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<std::string>(nullptr, 9007199254740993, "
+                           "1.5));");
     REQUIRE(result.warnings.size() == 1);
     REQUIRE(result.warnings.at(0).message ==
             "result column computed with `coalesce` comes back as text: sqlite_orm types the call as the common "
@@ -1554,7 +1554,7 @@ TEST_CASE("codegen: a result column over schema columns of two C++ types spells 
 
     // The same two types NOT NULL are two plain arithmetic types, which reduce to one.
     result = generateLastOfBatch("CREATE TABLE t(i INTEGER NOT NULL, r REAL NOT NULL); SELECT coalesce(i, r) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(coalesce(&T::i, &T::r));");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce(&T::i, &T::r)));");
     REQUIRE(result.warnings.empty());
 
     // And so does a nullable field next to an `std::optional<bool>`.
@@ -1569,18 +1569,18 @@ TEST_CASE("codegen: a result column over schema columns of two C++ types spells 
     REQUIRE(result.warnings.empty());
 
     result = generateLastOfBatch("CREATE TABLE t(f BOOLEAN); SELECT coalesce(f, 2.5) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<double>(&T::f, 2.5)));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<double>(&T::f, 2.5));");
     REQUIRE(result.warnings.empty());
 
     // So is any other `std::optional` next to a wider plain number: `coalesce(&T::i, 2.5)` is an
     // `std::optional<int64_t>`, which reads the 2.5 back as 2. The call spells the `double`
     // sqlite_orm gives the same call over a NOT NULL column.
     result = generateLastOfBatch("CREATE TABLE t(i INTEGER); SELECT coalesce(i, 2.5) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<double>(&T::i, 2.5)));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<double>(&T::i, 2.5));");
     REQUIRE(result.warnings.empty());
 
     result = generateLastOfBatch("CREATE TABLE t(i INTEGER); SELECT ifnull(i, 2.5) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(ifnull<double>(&T::i, 2.5)));");
+    REQUIRE(result.code == "auto rows = storage.select(ifnull<double>(&T::i, 2.5));");
     REQUIRE(result.warnings.empty());
 
     result = generateLastOfBatch("CREATE TABLE t(i INTEGER NOT NULL); SELECT coalesce(i, 2.5) FROM t;");
@@ -1610,13 +1610,13 @@ TEST_CASE("codegen: a result column over schema columns of two C++ types spells 
     REQUIRE(result.warnings.empty());
 
     result = generateLastOfBatch("CREATE TABLE t(i INTEGER, n INTEGER NOT NULL); SELECT coalesce(i, n, 2.5) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<double>(&T::i, &T::n, 2.5)));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<double>(&T::i, &T::n, 2.5));");
     REQUIRE(result.warnings.empty());
 
     // A pair with no common type is the one reported, even after a narrowing pair: the
     // `std::optional<int64_t>` next to the 2.5 has one, the text next to either has none.
     result = generateLastOfBatch("CREATE TABLE t(i INTEGER); SELECT coalesce(i, 2.5, 'z') FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(&T::i, 2.5, \"z\")));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<std::string>(&T::i, 2.5, \"z\"));");
     REQUIRE(result.warnings.size() == 1);
     REQUIRE(result.warnings.at(0).message ==
             "result column computed with `coalesce` comes back as text: sqlite_orm types the call as the common "
@@ -1642,7 +1642,7 @@ TEST_CASE("codegen: a result column over schema columns of two C++ types spells 
     // The two plain types reduce to the `int64_t`.
     result =
         generateLastOfBatch("CREATE TABLE t(i INTEGER NOT NULL, b BOOLEAN NOT NULL); SELECT coalesce(i, b) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(coalesce(&T::i, &T::b));");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce(&T::i, &T::b)));");
     REQUIRE(result.warnings.empty());
 
     result = generateLastOfBatch("CREATE TABLE t(bl BLOB, i INTEGER); SELECT coalesce(bl, i) FROM t;");
@@ -1663,7 +1663,7 @@ TEST_CASE("codegen: a result column over schema columns of two C++ types spells 
     // A column name two tables declare is typed by the struct the reference comes out a member
     // of — the source the select reads — and not by whichever table happens to declare the name.
     result = generateLastOfBatch("CREATE TABLE t(b TEXT); CREATE TABLE u(b INTEGER); SELECT coalesce(b, 1) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(&T::b, 1)));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<std::string>(&T::b, 1));");
     REQUIRE(result.warnings.size() == 1);
 
     // The same two tables and the same call over the other source: `&U::b` is an
@@ -1689,14 +1689,12 @@ TEST_CASE("codegen: a call around a call that spells its result type reduces wit
     };
 
     auto result = generateLastOfBatch(schema + "SELECT coalesce(nullif(a, 'x'), 'y') FROM t;");
-    REQUIRE(result.code ==
-            "auto rows = storage.select(as_optional(coalesce<std::string>(nullif<int64_t>(&T::a, \"x\"), \"y\")));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<std::string>(nullif<int64_t>(&T::a, \"x\"), \"y\"));");
     REQUIRE(result.warnings.size() == 1);
     REQUIRE(result.warnings.at(0).message == warning("coalesce", "a `nullif` call typed `int64_t`", "a `const char*`"));
 
     result = generateLastOfBatch(schema + "SELECT ifnull(nullif(a, 'x'), 'y') FROM t;");
-    REQUIRE(result.code ==
-            "auto rows = storage.select(as_optional(ifnull<std::string>(nullif<int64_t>(&T::a, \"x\"), \"y\")));");
+    REQUIRE(result.code == "auto rows = storage.select(ifnull<std::string>(nullif<int64_t>(&T::a, \"x\"), \"y\"));");
     REQUIRE(result.warnings.size() == 1);
     REQUIRE(result.warnings.at(0).message == warning("ifnull", "a `nullif` call typed `int64_t`", "a `const char*`"));
 
@@ -1713,8 +1711,7 @@ TEST_CASE("codegen: a call around a call that spells its result type reduces wit
     REQUIRE(result.warnings.empty());
 
     result = generateLastOfBatch(schema + "SELECT coalesce(nullif(i, r), 'y') FROM t;");
-    REQUIRE(result.code ==
-            "auto rows = storage.select(as_optional(coalesce<std::string>(nullif<int64_t>(&T::i, &T::r), \"y\")));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<std::string>(nullif<int64_t>(&T::i, &T::r), \"y\"));");
     REQUIRE(result.warnings.size() == 1);
     REQUIRE(result.warnings.at(0).message == warning("coalesce", "a `nullif` call typed `int64_t`", "a `const char*`"));
 
@@ -1724,14 +1721,13 @@ TEST_CASE("codegen: a call around a call that spells its result type reduces wit
     REQUIRE(result.warnings.empty());
 
     result = generateFull("SELECT coalesce(nullif(1, 'x'), 'y');");
-    REQUIRE(result.code ==
-            "auto rows = storage.select(as_optional(coalesce<std::string>(nullif<int>(1, \"x\"), \"y\")));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<std::string>(nullif<int>(1, \"x\"), \"y\"));");
     REQUIRE(result.warnings.size() == 1);
     REQUIRE(result.warnings.at(0).message == warning("coalesce", "a `nullif` call typed `int`", "a `const char*`"));
 
     result = generateFull("SELECT coalesce(json_extract('{\"x\":5}', '$.x'), 1);");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>("
-                           "json_extract<std::string>(\"{\\\"x\\\":5}\", \"$.x\"), 1)));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<std::string>("
+                           "json_extract<std::string>(\"{\\\"x\\\":5}\", \"$.x\"), 1));");
     REQUIRE(result.warnings.size() == 1);
     REQUIRE(result.warnings.at(0).message ==
             warning("coalesce", "a `json_extract` call typed `std::string`", "an `int`"));
@@ -1746,27 +1742,24 @@ TEST_CASE("codegen: a call around a call that spells its result type reduces wit
 TEST_CASE("codegen: a call over an std::unique_ptr aggregate spells the type it is read as") {
     const std::string schema = "CREATE TABLE t(a INTEGER, b TEXT); CREATE TABLE u(b INTEGER, c TEXT); ";
     auto result = generateLastOfBatch(schema + "SELECT coalesce(sum(b) OVER (ORDER BY b), 1) FROM u;");
-    REQUIRE(result.code ==
-            "auto rows = storage.select(as_optional(coalesce<int64_t>(sum(&U::b).over(order_by(&U::b)), 1)));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<int64_t>(sum(&U::b).over(order_by(&U::b)), 1));");
     REQUIRE(result.warnings.empty());
 
     result = generateLastOfBatch(schema + "SELECT coalesce((SELECT sum(b) OVER (ORDER BY b) FROM u), 1) FROM u;");
-    REQUIRE(result.code ==
-            "auto rows = storage.select(as_optional(coalesce<int64_t>(select(sum(&U::b).over(order_by(&U::b))), 1)), "
-            "from<U>());");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<int64_t>(select(sum(&U::b).over(order_by(&U::b))), 1), "
+                           "from<U>());");
     REQUIRE(result.warnings.empty());
 
     result = generateLastOfBatch(schema + "SELECT coalesce(max(b), 1) FROM u;");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<int64_t>(max(&U::b), 1)));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<int64_t>(max(&U::b), 1));");
     REQUIRE(result.warnings.empty());
 
     result = generateLastOfBatch(schema + "SELECT coalesce(sum(b) FILTER (WHERE b > 0), 1) FROM u;");
-    REQUIRE(result.code ==
-            "auto rows = storage.select(as_optional(coalesce<int64_t>(sum(&U::b).filter(where(c(&U::b) > 0)), 1)));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<int64_t>(sum(&U::b).filter(where(c(&U::b) > 0)), 1));");
     REQUIRE(result.warnings.empty());
 
     result = generateLastOfBatch(schema + "SELECT ifnull(max(c) OVER (), 'x') FROM u;");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(ifnull<std::string>(max(&U::c).over(), \"x\")));");
+    REQUIRE(result.code == "auto rows = storage.select(ifnull<std::string>(max(&U::c).over(), \"x\"));");
     REQUIRE(result.warnings.size() == 1);
 
     result = generateLastOfBatch(schema + "SELECT nullif(sum(b) OVER (), 0) FROM u;");
@@ -1793,7 +1786,7 @@ TEST_CASE("codegen: a call over an std::unique_ptr aggregate spells the type it 
     // `double` is the `double`, and an `avg` next to a `sum` is typed by the `double` `avg` declares.
     const std::string realSchema = "CREATE TABLE u(b INTEGER, c TEXT, r REAL); ";
     result = generateLastOfBatch(realSchema + "SELECT coalesce(sum(b), 1.5) FROM u;");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<double>(sum(&U::b), 1.5)));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<double>(sum(&U::b), 1.5));");
     REQUIRE(result.warnings.empty());
 
     result = generateLastOfBatch(realSchema + "SELECT coalesce(max(b), max(r)) FROM u;");
@@ -1816,7 +1809,7 @@ TEST_CASE("codegen: a call over an std::unique_ptr aggregate spells the type it 
     REQUIRE(result.warnings.empty());
 
     result = generateLastOfBatch(realSchema + "SELECT coalesce(sum(b), count(*)) FROM u;");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<int64_t>(sum(&U::b), count<U>())));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<int64_t>(sum(&U::b), count<U>()));");
     REQUIRE(result.warnings.empty());
 
     result = generateLastOfBatch(realSchema + "SELECT ifnull(max(b), round(r)) FROM u;");
@@ -1843,8 +1836,7 @@ TEST_CASE("codegen: a call over an std::unique_ptr aggregate spells the type it 
             "as its digits. Spell the result type the call answers with where it is known");
 
     result = generateLastOfBatch(realSchema + "SELECT coalesce(max(b), randomblob(2)) FROM u;");
-    REQUIRE(result.code ==
-            "auto rows = storage.select(as_optional(coalesce<std::vector<char>>(max(&U::b), randomblob(2))));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<std::vector<char>>(max(&U::b), randomblob(2)));");
     REQUIRE(result.warnings.size() == 1);
     REQUIRE(result.warnings.at(0).message ==
             "result column computed with `coalesce` comes back as bytes: sqlite_orm types the call as the common C++ "
@@ -1932,8 +1924,7 @@ TEST_CASE("codegen: a call over a column that is not a schema column spells no r
     // A table alias is the one qualifier that still names a schema column: the form is
     // `alias_column<alias_a<T>>(&T::b)`, which reads the very field `&T::b` does.
     result = generateLastOfBatch("CREATE TABLE t(b TEXT NOT NULL); SELECT coalesce(u.b, 1) FROM t u;");
-    REQUIRE(result.code ==
-            "auto rows = storage.select(as_optional(coalesce<std::string>(alias_column<alias_a<T>>(&T::b), 1)));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<std::string>(alias_column<alias_a<T>>(&T::b), 1));");
     REQUIRE(result.warnings.size() == 1);
 }
 
@@ -2149,12 +2140,12 @@ TEST_CASE("codegen: the number a call is read back as reduces over a lattice, no
     // those pairs keep their number and report nothing.
     result = generateLastOfBatch("CREATE TABLE t(i INTEGER, r REAL, f BOOLEAN);\n"
                                  "SELECT coalesce(NULL, f, 1) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<int>(nullptr, &T::f, 1)));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<int>(nullptr, &T::f, 1));");
     REQUIRE(result.warnings.empty());
 
     result = generateLastOfBatch("CREATE TABLE t(i INTEGER, r REAL, f BOOLEAN);\n"
                                  "SELECT coalesce(NULL, 1, r) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<double>(nullptr, 1, &T::r)));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<double>(nullptr, 1, &T::r));");
     REQUIRE(result.warnings.empty());
 }
 
@@ -2248,7 +2239,7 @@ TEST_CASE("codegen: a predicate, a CAST or a function call that cannot be NULL k
     REQUIRE(generate("SELECT coalesce(a, 1) FROM users;") == "auto rows = storage.select(coalesce(&Users::a, 1));");
     REQUIRE(generate("SELECT iif(a, 1, 2) FROM users;") == "auto rows = storage.select(iif(&Users::a, 1, 2));");
     REQUIRE(generate("SELECT iif(1, length(a), 2) FROM users;") ==
-            "auto rows = storage.select(iif(1, length(&Users::a), 2));");
+            "auto rows = storage.select(as_optional(iif(1, length(&Users::a), 2)));");
     REQUIRE(generate("SELECT likely(length(a)) FROM users;") ==
             "auto rows = storage.select(likely(length(&Users::a)));");
     REQUIRE(generate("SELECT lag(a) OVER () FROM users;") == "auto rows = storage.select(lag(&Users::a).over());");
@@ -2655,11 +2646,11 @@ TEST_CASE("codegen: an EXISTS argument a function is typed by is cast to a bool"
             "where(coalesce(cast<bool>(exists(select(&Orders::b))), 0)));");
     // A call around a MAX over an EXISTS reads its type off the CAST.
     REQUIRE(generate("SELECT coalesce(max(EXISTS (SELECT b FROM orders), a), 1) FROM users;") ==
-            "auto rows = storage.select(as_optional(coalesce<int64_t>(max(cast<int64_t>(exists(select(&Orders::b))), "
-            "&Users::a), 1)), from<Users>());");
+            "auto rows = storage.select(coalesce<int64_t>(max(cast<int64_t>(exists(select(&Orders::b))), "
+            "&Users::a), 1), from<Users>());");
     REQUIRE(generate("SELECT coalesce(max(EXISTS (SELECT b FROM orders)), 2.5) FROM users;") ==
-            "auto rows = storage.select(as_optional(coalesce<double>(max(cast<bool>(exists(select(&Orders::b)))), "
-            "2.5)), from<Users>());");
+            "auto rows = storage.select(coalesce<double>(max(cast<bool>(exists(select(&Orders::b)))), "
+            "2.5), from<Users>());");
     // Parentheses generate their operand's code, so the operand is what carries the CAST.
     REQUIRE(generate("SELECT coalesce((EXISTS (SELECT b FROM orders)), 2) FROM users;") ==
             "auto rows = storage.select(coalesce(cast<bool>(exists(select(&Orders::b))), 2), from<Users>());");
@@ -2700,7 +2691,7 @@ TEST_CASE("codegen: the first argument of a scalar max or min is cast to the com
             "auto rows = storage.select(max(cast<double>(exists(select(&Orders::b))), 2.5), from<Users>());");
     // A call around reads its type off the CAST.
     REQUIRE(generate("SELECT coalesce(max(1, 2.5), 1);") ==
-            "auto rows = storage.select(as_optional(coalesce<double>(max(cast<double>(1), 2.5), 1)));");
+            "auto rows = storage.select(coalesce<double>(max(cast<double>(1), 2.5), 1));");
     // Nothing to widen: the first argument is the widest number already, the others carry none,
     // their type is not known next to a number, or the call is the aggregate.
     REQUIRE(generate("SELECT max(2.5, 1);") == "auto rows = storage.select(max(2.5, 1));");
@@ -2774,7 +2765,7 @@ TEST_CASE("codegen: a condition next to a text or a NULL spells the type of the 
             "with where it is known");
 
     result = lastOf("SELECT coalesce(a > 1, 'x') FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(c(&T::a) > 1, \"x\")));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<std::string>(c(&T::a) > 1, \"x\"));");
     REQUIRE(result.warnings.size() == 1);
     REQUIRE(result.warnings.at(0).message ==
             "result column computed with `coalesce` comes back as text: sqlite_orm types the call as the common "
@@ -2789,18 +2780,18 @@ TEST_CASE("codegen: a condition next to a text or a NULL spells the type of the 
 
     // Every condition is one `bool`: a NOT, an IS NULL, a BETWEEN, an IN, a LIKE, an AND.
     REQUIRE(lastOf("SELECT coalesce(NOT a, 'x') FROM t;").code ==
-            "auto rows = storage.select(as_optional(coalesce<std::string>(not column<T>(&T::a), \"x\")));");
+            "auto rows = storage.select(coalesce<std::string>(not column<T>(&T::a), \"x\"));");
     REQUIRE(lastOf("SELECT coalesce(a IS NULL, 'x') FROM t;").code ==
             "auto rows = storage.select(coalesce<std::string>(is_null(&T::a), \"x\"));");
     REQUIRE(lastOf("SELECT coalesce(a BETWEEN 1 AND 2, 'x') FROM t;").code ==
-            "auto rows = storage.select(as_optional(coalesce<std::string>(between(&T::a, 1, 2), \"x\")));");
+            "auto rows = storage.select(coalesce<std::string>(between(&T::a, 1, 2), \"x\"));");
     REQUIRE(lastOf("SELECT coalesce(a IN (1, 2), 'x') FROM t;").code ==
-            "auto rows = storage.select(as_optional(coalesce<std::string>(in(&T::a, {1, 2}), \"x\")));");
+            "auto rows = storage.select(coalesce<std::string>(in(&T::a, {1, 2}), \"x\"));");
     REQUIRE(lastOf("SELECT coalesce(b LIKE 'x', 'x') FROM t;").code ==
-            "auto rows = storage.select(as_optional(coalesce<std::string>(like(&T::b, \"x\"), \"x\")));");
+            "auto rows = storage.select(coalesce<std::string>(like(&T::b, \"x\"), \"x\"));");
     REQUIRE(lastOf("SELECT coalesce(a > 1 AND a < 5, 'x') FROM t;").code ==
-            "auto rows = storage.select(as_optional(coalesce<std::string>(c(&T::a) > 1 and c(&T::a) < 5, "
-            "\"x\")));");
+            "auto rows = storage.select(coalesce<std::string>(c(&T::a) > 1 and c(&T::a) < 5, "
+            "\"x\"));");
 
     // Next to a NULL every argument that carries a value carries a `bool`, and that is spelled.
     result = lastOf("SELECT coalesce(a > 1, NULL) FROM t;");
@@ -2813,8 +2804,8 @@ TEST_CASE("codegen: a condition next to a text or a NULL spells the type of the 
 
     // The EXISTS cast to `bool` is the same type.
     result = lastOf("SELECT coalesce(b, EXISTS (SELECT b FROM u)) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(&T::b, "
-                           "cast<bool>(exists(select(&U::b))))), from<T>());");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<std::string>(&T::b, "
+                           "cast<bool>(exists(select(&U::b)))), from<T>());");
     REQUIRE(result.warnings.size() == 1);
     result = lastOf("SELECT coalesce(EXISTS (SELECT b FROM u), 'x') FROM t;");
     REQUIRE(result.code == "auto rows = storage.select(coalesce<std::string>(cast<bool>(exists(select(&U::b))), "
@@ -2827,14 +2818,13 @@ TEST_CASE("codegen: a condition next to a text or a NULL spells the type of the 
             "`coalesce<std::string>(…)` — a number comes back as its digits. Spell the result type the call answers "
             "with where it is known");
     result = lastOf("SELECT coalesce(EXISTS (SELECT b FROM u), NULL) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<bool>(cast<bool>(exists(select(&U::b))), "
-                           "nullptr)), from<T>());");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<bool>(cast<bool>(exists(select(&U::b))), "
+                           "nullptr), from<T>());");
     REQUIRE(result.warnings.empty());
 
     // A call sqlite_orm types itself is typed as the common type of its arguments.
     result = lastOf("SELECT coalesce(nullif(a > 1, 1), 'y') FROM t;");
-    REQUIRE(result.code ==
-            "auto rows = storage.select(as_optional(coalesce<std::string>(nullif(c(&T::a) > 1, 1), \"y\")));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<std::string>(nullif(c(&T::a) > 1, 1), \"y\"));");
     REQUIRE(result.warnings.size() == 1);
     REQUIRE(result.warnings.at(0).message ==
             "result column computed with `coalesce` comes back as text: sqlite_orm types the call as the common "
@@ -2843,11 +2833,11 @@ TEST_CASE("codegen: a condition next to a text or a NULL spells the type of the 
             "`coalesce<std::string>(…)` — a number comes back as its digits. Spell the result type the call answers "
             "with where it is known");
     result = lastOf("SELECT coalesce(nullif(EXISTS (SELECT b FROM u), 1), 'y') FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(nullif(cast<bool>(exists("
-                           "select(&U::b))), 1), \"y\")), from<T>());");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<std::string>(nullif(cast<bool>(exists("
+                           "select(&U::b))), 1), \"y\"), from<T>());");
     REQUIRE(result.warnings.size() == 1);
     result = lastOf("SELECT coalesce(nullif(a, 1), 'y') FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<std::string>(nullif(&T::a, 1), \"y\")));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<std::string>(nullif(&T::a, 1), \"y\"));");
     REQUIRE(result.warnings.size() == 1);
     REQUIRE(result.warnings.at(0).message ==
             "result column computed with `coalesce` comes back as text: sqlite_orm types the call as the common "
@@ -2856,7 +2846,7 @@ TEST_CASE("codegen: a condition next to a text or a NULL spells the type of the 
             "`coalesce<std::string>(…)` — a number comes back as its digits. Spell the result type the call answers "
             "with where it is known");
     REQUIRE(lastOf("SELECT coalesce(ifnull(a, 1), 'y') FROM t;").code ==
-            "auto rows = storage.select(as_optional(coalesce<std::string>(ifnull(&T::a, 1), \"y\")));");
+            "auto rows = storage.select(coalesce<std::string>(ifnull(&T::a, 1), \"y\"));");
 
     // A NULLIF is declared the `std::optional` of its arguments' common type, a plain one included:
     // an `std::optional<int>` next to a nullable column of another type has no common type either.
@@ -2880,8 +2870,7 @@ TEST_CASE("codegen: a condition next to a text or a NULL spells the type of the 
     REQUIRE(result.warnings.empty());
     // Two conditions make an `std::optional<bool>`, which would read the 7 back as `true`.
     result = realLastOf("SELECT coalesce(nullif(a > 1, a > 2), 7) FROM t;");
-    REQUIRE(result.code ==
-            "auto rows = storage.select(as_optional(coalesce<int>(nullif(c(&T::a) > 1, c(&T::a) > 2), 7)));");
+    REQUIRE(result.code == "auto rows = storage.select(coalesce<int>(nullif(c(&T::a) > 1, c(&T::a) > 2), 7));");
     REQUIRE(result.warnings.empty());
     // Over a nullable column the NULLIF already is that column's `std::optional`.
     REQUIRE(realLastOf("SELECT coalesce(nullif(a, 1), a) FROM t;").code ==
@@ -2917,6 +2906,71 @@ TEST_CASE("codegen: a condition next to a text or a NULL spells the type of the 
             "auto rows = storage.select(coalesce(&T::a, c(&T::a) > 1));");
     REQUIRE(lastOf("SELECT coalesce(nullif(a, 1), 2) FROM t;").code ==
             "auto rows = storage.select(coalesce(nullif(&T::a, 1), 2));");
+}
+
+// sqlite_orm types COALESCE, IFNULL and IIF as the common type of the arguments they reduce, and
+// a condition is a `bool` however NULL its column is, so over conditions alone the call was a
+// `bool` that read a NULL row back as 0 (card 641). Where the common type holds no NULL the call is
+// widened the way a lone condition is, and only where SQLite can answer NULL: COALESCE and IFNULL
+// answer one only where every argument may.
+TEST_CASE("codegen: a coalesce, ifnull or iif over conditions alone is widened") {
+    constexpr std::string_view schema = "CREATE TABLE t(a INTEGER, b TEXT); ";
+    const auto lastOf = [schema](std::string_view sql) {
+        return generateLastOfBatch(std::string(schema) + std::string(sql));
+    };
+    auto result = lastOf("SELECT coalesce(a > 1, a < 0) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce(c(&T::a) > 1, c(&T::a) < 0)));");
+    REQUIRE(result.warnings.empty());
+    result = lastOf("SELECT ifnull(a > 1, a < 0) FROM t;");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(ifnull(c(&T::a) > 1, c(&T::a) < 0)));");
+    REQUIRE(result.warnings.empty());
+    result = lastOf("SELECT iif(b = 'x', a > 1, a < 0) FROM t;");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(iif(c(&T::b) == \"x\", c(&T::a) > 1, c(&T::a) < 0)));");
+    REQUIRE(result.warnings.empty());
+
+    // A constant among the arguments is what COALESCE and IFNULL answer where the rest is NULL.
+    REQUIRE(lastOf("SELECT coalesce(a > 1, 0) FROM t;").code ==
+            "auto rows = storage.select(coalesce(c(&T::a) > 1, 0));");
+    REQUIRE(lastOf("SELECT ifnull(a > 1, b IS NULL) FROM t;").code ==
+            "auto rows = storage.select(ifnull(c(&T::a) > 1, is_null(&T::b)));");
+    // A nullable column makes the common type an `std::optional` already.
+    REQUIRE(lastOf("SELECT coalesce(a, a > 1) FROM t;").code ==
+            "auto rows = storage.select(coalesce(&T::a, c(&T::a) > 1));");
+    REQUIRE(lastOf("SELECT nullif(a > 1, 0) FROM t;").code == "auto rows = storage.select(nullif(c(&T::a) > 1, 0));");
+
+    // An operator and a call are typed `double` and `int` beside a condition however NULL the row is.
+    REQUIRE(lastOf("SELECT coalesce(a + 1, a > 1) FROM t;").code ==
+            "auto rows = storage.select(as_optional(coalesce(c(&T::a) + 1, c(&T::a) > 1)));");
+    REQUIRE(lastOf("SELECT coalesce(a > 1, a + 1) FROM t;").code ==
+            "auto rows = storage.select(as_optional(coalesce(c(&T::a) > 1, c(&T::a) + 1)));");
+    REQUIRE(lastOf("SELECT coalesce(a + 0.5, a > 1) FROM t;").code ==
+            "auto rows = storage.select(as_optional(coalesce(c(&T::a) + 0.5, c(&T::a) > 1)));");
+    REQUIRE(lastOf("SELECT coalesce(length(b), a > 1) FROM t;").code ==
+            "auto rows = storage.select(as_optional(coalesce(length(&T::b), c(&T::a) > 1)));");
+    REQUIRE(lastOf("SELECT iif(1, length(b), 2) FROM t;").code ==
+            "auto rows = storage.select(as_optional(iif(1, length(&T::b), 2)));");
+    // A nullable column beside them makes the common type an `std::optional` already.
+    REQUIRE(lastOf("SELECT coalesce(a, a + 1) FROM t;").code ==
+            "auto rows = storage.select(coalesce(&T::a, c(&T::a) + 1));");
+}
+
+// A NOT NULL column of the right side of a LEFT JOIN is NULL in a row with no match, so the schema
+// does not rule a NULL out of a COALESCE or an IIF over one (card 641 review).
+TEST_CASE("codegen: a coalesce or iif over NOT NULL columns of a LEFT JOIN is widened") {
+    constexpr std::string_view schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [schema](std::string_view sql) {
+        return generateLastOfBatch(std::string(schema) + std::string(sql)).code;
+    };
+    REQUIRE(lastOf("SELECT coalesce(u.x, u.y) FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(as_optional(coalesce<std::string>(&U::x, &U::y)), "
+            "left_join<U>(on(c(&U::id) == &T::a)));");
+    REQUIRE(lastOf("SELECT iif(t.a > 1, u.x, u.y) FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(as_optional(iif<std::string>(c(&T::a) > 1, &U::x, &U::y)), "
+            "left_join<U>(on(c(&U::id) == &T::a)));");
+    REQUIRE(lastOf("SELECT coalesce(u.x, 0) FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(coalesce(&U::x, 0), left_join<U>(on(c(&U::id) == &T::a)));");
 }
 
 TEST_CASE("codegen: an EXISTS argument a function is typed by carries its comment") {
@@ -4856,8 +4910,8 @@ TEST_CASE("codegen: a compound SELECT widens a call typed alike over different c
 TEST_CASE("codegen: a compound SELECT widens a call spelled with its result type") {
     REQUIRE(generateLastOfBatch("CREATE TABLE t(b TEXT); SELECT coalesce(b, 1) FROM t "
                                 "UNION ALL SELECT coalesce(b, 1) FROM t;")
-                .code == "auto rows = storage.select(union_all(select(as_optional(coalesce<std::string>(&T::b, 1))), "
-                         "select(as_optional(coalesce<std::string>(&T::b, 1)))));");
+                .code == "auto rows = storage.select(union_all(select(coalesce<std::string>(&T::b, 1)), "
+                         "select(coalesce<std::string>(&T::b, 1))));");
     REQUIRE(generateLastOfBatch("CREATE TABLE t(b TEXT); SELECT nullif(b, 1) FROM t "
                                 "UNION SELECT nullif(b, 1) FROM t;")
                 .code == "auto rows = storage.select(union_(select(as_optional(nullif<std::string>(&T::b, 1))), "

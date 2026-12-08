@@ -1131,6 +1131,18 @@ namespace sqlite2orm {
         return std::string(argumentValueType(*type));
     }
 
+    std::optional<bool> functionCallReducedTypeIsNullable(const FunctionCallNode& functionCall,
+                                                          const ReferencedColumnResolver& resolveColumn) {
+        if (!functionCallSpelledResultType(functionCall, resolveColumn).empty()) {
+            return std::nullopt;
+        }
+        const std::optional<ArgumentCppType> type = reducedCallCppType(functionCall, resolveColumn);
+        if (!type) {
+            return std::nullopt;
+        }
+        return !type->optionalFieldType.empty() || type->kind == ArgumentTypeKind::null;
+    }
+
     std::string functionCallSpelledResultType(const FunctionCallNode& functionCall,
                                               const CodeGeneratorContext& context) {
         return functionCallSpelledResultType(functionCall, [&context](const AstNode& argument) {

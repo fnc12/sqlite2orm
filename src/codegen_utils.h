@@ -456,6 +456,17 @@ namespace sqlite2orm {
     std::string functionCallReducedValueType(const FunctionCallNode& functionCall,
                                              const ReferencedColumnResolver& resolveColumn);
 
+    /**
+     *  Whether the type sqlite_orm reads a COALESCE, IFNULL, NULLIF or IIF back as, where it types
+     *  the call itself out of the common type of the arguments it reduces, holds a NULL: an
+     *  `std::optional` a nullable argument wraps it in, the one NULLIF is declared with, or the
+     *  `std::nullptr_t` of arguments that are all NULL. `coalesce(c(&T::a) > 1, c(&T::a) < 0)` is
+     *  typed `bool` over a nullable column — the conditions are — and answers no. Nothing where
+     *  `functionCallReducedValueType` has nothing.
+     */
+    std::optional<bool> functionCallReducedTypeIsNullable(const FunctionCallNode& functionCall,
+                                                          const ReferencedColumnResolver& resolveColumn);
+
     /** `"->"`, `"->>"` or an empty view for any other operator — the text a JSON arrow is written as. */
     std::string_view jsonArrowOperatorText(BinaryOperator binaryOperator);
 

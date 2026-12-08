@@ -1129,13 +1129,17 @@ namespace sqlite2orm {
      *  is read back as 0 / "" / false. A scalar subquery is typed from the result column of the
      *  nested `select(...)`, so it needs the widening when that column does, and also when the
      *  nested select may answer no row — SQLite reads that as NULL — over a column whose type
-     *  holds none: a constant, an operator, or a column the schema declares NOT NULL. `as_optional`
-     *  leaves the SQL untouched and yields `std::optional<T>` instead. Every other expression
+     *  holds none: a constant, an operator, or a column the schema declares NOT NULL. Such a column
+     *  is widened on its own too where a LEFT JOIN of `selectNode` reaches its source, which is
+     *  NULL in a row with no match. `as_optional` leaves the SQL untouched and yields
+     *  `std::optional<T>` instead. Every other expression
      *  sqlite_orm already types nullably where it has to (a column carries its field's type,
      *  `abs(...)` is a `std::unique_ptr`, `max(...)` and `coalesce(...)` carry the type of an
      *  argument, NULL itself is a `std::nullptr_t`).
      */
-    bool selectResultNeedsAsOptional(const AstNode& astNode, const CodeGeneratorContext& context);
+    bool selectResultNeedsAsOptional(const AstNode& astNode,
+                                     const SelectNode& selectNode,
+                                     const CodeGeneratorContext& context);
     /**
      *  The C++ type sqlite_orm reads a result column back through, spelled the way the generated
      *  code spells it, for the expressions whose type the operator, the CAST or the declaration of

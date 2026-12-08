@@ -441,6 +441,11 @@ namespace sqlite2orm {
         std::vector<std::string> anchorCteColumnMembers;
         std::string anchorCteKey;
         /**
+         *  Set by that driving SELECT when two of its result columns are read through one member,
+         *  which then names neither of them apart (see `WithCodeGenerator::generateWithQuery`).
+         */
+        bool anchorCteRepeatsMember = false;
+        /**
          *  `cte|column` (normalized) → the member pointer `&T::x` the driving SELECT of a CTE with no
          *  column list reads that column through. An `AS` name declares no member: sqlite_orm refers
          *  to the column of `WITH c AS (SELECT id AS cid FROM users)` as `column<cte_0>(&Users::id)`,

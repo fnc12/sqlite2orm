@@ -4061,6 +4061,82 @@ TEST_CASE("runtime: a star over the alias of a CTE in another CTE returns SQLite
                                                                          "1|a|b,2|b|c"});
 }
 
+// `using_()` takes no alias, so its column names the plain table — the joined one's, or for a joined
+// CTE that of the source before it — and sqlite_orm collects that into the FROM it infers. A join of
+// an aliased table read elsewhere came out as `FROM "1", "orders" "a" JOIN "orders" "a" USING
+// ("name")`, `SQL logic error`, and a CTE joined after an aliased table as `FROM "orders", "orders"
+// "a" JOIN "1"`, every row twice (card 662). The FROM is written out for both; the last statement
+// is the counter-check, an aliased table joined and read by nothing else, left inferred. Expected
+// rows checked against sqlite3 3.51 over the same rows.
+TEST_CASE("runtime: a USING join of an aliased table or a CTE returns SQLite's rows") {
+    const std::string schema(usersOrdersSchema);
+    const std::string c = "WITH c AS (SELECT id, name FROM users), ";
+    const std::vector<std::string> statements{
+        generateLastOfBatch(schema + c +
+                            "d AS (SELECT y.id, y.name, o.amount FROM c AS y JOIN orders AS o USING (name)) SELECT * "
+                            "FROM d ORDER BY amount;")
+            .code,
+        generateLastOfBatch(
+            schema + c +
+            "d AS (SELECT y.*, o.amount FROM c AS y JOIN orders AS o USING (name)) SELECT * FROM d ORDER BY amount;")
+            .code,
+        generateLastOfBatch(schema +
+                            "WITH c AS (SELECT id, name FROM users) SELECT c.id, o.amount FROM c JOIN orders AS o "
+                            "USING (name) ORDER BY o.amount;")
+            .code,
+        generateLastOfBatch(schema +
+                            "WITH c AS (SELECT name FROM users) SELECT o.amount FROM orders AS o JOIN c USING (name) "
+                            "ORDER BY o.amount;")
+            .code,
+        generateLastOfBatch(schema +
+                            "SELECT users.id, o.amount FROM users JOIN orders AS o USING (name) ORDER BY o.amount;")
+            .code,
+        generateLastOfBatch(schema +
+                            "SELECT u.id, o.amount FROM users AS u JOIN orders AS o USING (name) ORDER BY o.amount;")
+            .code,
+        generateLastOfBatch(schema + "SELECT o.amount FROM orders AS o JOIN users AS u USING (name) ORDER BY o.amount;")
+            .code,
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const std::string inCte = prefix +
+                              "using cte_1 = decltype(2_ctealias);\n"
+                              "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(columns(&Users::id, "
+                              "&Users::name))), cte<cte_1>(std::ignore, std::ignore, "
+                              "&Orders::amount).as(select(columns(column<cte_0>(&Users::id), "
+                              "column<cte_0>(&Users::name), alias_column<alias_a<Orders>>(&Orders::amount)), "
+                              "from<cte_0>(), join<alias_a<Orders>>(using_(&Orders::name))))), "
+                              "select(asterisk<cte_1>(), order_by(column<cte_1>(&Orders::amount))));";
+    REQUIRE(
+        statements ==
+        std::vector<std::string>{
+            inCte,
+            inCte,
+            prefix + "auto rows = storage.with(cte<cte_0>().as(select(columns(&Users::id, &Users::name))), "
+                     "select(columns(column<cte_0>(&Users::id), alias_column<alias_a<Orders>>(&Orders::amount)), "
+                     "from<cte_0>(), join<alias_a<Orders>>(using_(&Orders::name)), "
+                     "order_by(alias_column<alias_a<Orders>>(&Orders::amount))));",
+            prefix + "auto rows = storage.with(cte<cte_0>().as(select(&Users::name)), "
+                     "select(alias_column<alias_a<Orders>>(&Orders::amount), from<alias_a<Orders>>(), "
+                     "join<cte_0>(using_(&Orders::name)), order_by(alias_column<alias_a<Orders>>(&Orders::amount))));",
+            "auto rows = storage.select(columns(&Users::id, alias_column<alias_a<Orders>>(&Orders::amount)), "
+            "from<Users>(), join<alias_a<Orders>>(using_(&Orders::name)), "
+            "order_by(alias_column<alias_a<Orders>>(&Orders::amount)));",
+            "auto rows = storage.select(columns(alias_column<alias_a<Users>>(&Users::id), "
+            "alias_column<alias_b<Orders>>(&Orders::amount)), from<alias_a<Users>>(), "
+            "join<alias_b<Orders>>(using_(&Orders::name)), order_by(alias_column<alias_b<Orders>>(&Orders::amount)));",
+            "auto rows = storage.select(alias_column<alias_a<Orders>>(&Orders::amount), "
+            "join<alias_b<Users>>(using_(&Users::name)), order_by(alias_column<alias_a<Orders>>(&Orders::amount)));",
+        });
+    REQUIRE(usersOrdersRowValues(statements) == std::vector<std::string>{"1|a|5,2|b|7,1|a|9",
+                                                                         "1|a|5,2|b|7,1|a|9",
+                                                                         "1|5,2|7,1|9",
+                                                                         "5,7,9",
+                                                                         "1|5,2|7,1|9",
+                                                                         "1|5,2|7,1|9",
+                                                                         "5,7,9"});
+}
+
 // `match_t` holds the field it compares, and sqlite_orm walks only the pattern argument of it, so
 // a table named inside a MATCH and nowhere else left the select with no FROM to infer: `SELECT 1
 // FROM docs WHERE body MATCH 'hello'` went out as `SELECT 1 WHERE ("docs"."body" MATCH 'hello')`

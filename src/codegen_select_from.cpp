@@ -797,6 +797,48 @@ namespace sqlite2orm {
             return false;
         }
 
+        /**
+         *  Whether a `using_(&T::c)` of a join hands the FROM sqlite_orm infers a source the SQL
+         *  does not read. `using_()` takes no alias, so its column names the plain recordset —
+         *  the joined table's, or for a joined CTE that of the source before it — and sqlite_orm
+         *  collects that one into the FROM like any other mention. Where no source of the FROM
+         *  clause is that plain recordset, it stays there: `FROM orders AS o JOIN c USING (name)`
+         *  came out as `FROM "orders", "orders" "a" JOIN "1"`, every row twice; and where the
+         *  aliased joined table is read as well, the join erases the plain one in its place:
+         *  `FROM c JOIN orders AS o USING (name)` came out as `FROM "1", "orders" "a" JOIN
+         *  "orders" "a"` — `SQL logic error` (card 662). A `from<...>()` keeps the sources read.
+         */
+        bool inferredFromCollectsUsingSource(CodeGeneratorContext& context,
+                                             const std::vector<FromClauseItem>& fromClause,
+                                             const SelectFromSources& sources) {
+            const auto emissions = fromItemEmissions(context, fromClause, 0u);
+            for (size_t joinIndex = 1; joinIndex < fromClause.size(); ++joinIndex) {
+                const auto& joinItem = fromClause.at(joinIndex);
+                const JoinKind kind = emittedJoinKind(context, joinItem);
+                if (emissions.at(joinIndex) != FromItemEmission::joinClause || joinItem.usingColumnNames.size() != 1u ||
+                    kind == JoinKind::crossJoin || kind == JoinKind::naturalInnerJoin ||
+                    kind == JoinKind::naturalLeftJoin) {
+                    continue;
+                }
+                const auto& joinTable = joinItem.table;
+                const auto joinKey = normalizeSqlIdentifier(joinTable.tableName);
+                const bool joinsCte = context.activeCteTypedefByTableKey.contains(joinKey);
+                const auto& usingTable = joinsCte ? fromClause.at(joinIndex - 1).table : joinTable;
+                const auto usingKey = normalizeSqlIdentifier(usingTable.tableName);
+                const auto cteIt = context.activeCteTypedefByTableKey.find(usingKey);
+                const std::string usingType = cteIt != context.activeCteTypedefByTableKey.end()
+                                                  ? cteIt->second
+                                                  : context.structNameForTable(usingTable.tableName);
+                if (sources.covered.contains(usingType)) {
+                    continue;
+                }
+                if (usingKey != joinKey || context.emittedTableTypes.contains(sources.allTypes.at(joinIndex))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
     }  // namespace
 
     /**
@@ -820,7 +862,8 @@ namespace sqlite2orm {
      *  the clause the select would go out with no FROM whatsoever. A self-join of a plain or an
      *  aliased source with an aliased one pins the FROM too: the inferred one would DROP it, and so
      *  do a NATURAL join of the table an aliased source reads, whose inferred FROM drops the
-     *  alias, and a join of an aliased CTE source, whose inferred FROM drops the wrong one.
+     *  alias, and a join of an aliased CTE source, whose inferred FROM drops the wrong one, and a
+     *  `using_()` whose plain recordset the inferred FROM would read beside the aliased one.
      */
     std::string selectExplicitFrom(CodeGeneratorContext& context,
                                    const SelectNode& selectNode,
@@ -844,7 +887,8 @@ namespace sqlite2orm {
         } else if (!sources.implicitTypes.empty() &&
                    (inferredFromDropsSelfJoinedSource(context, selectNode.fromClause) ||
                     inferredFromDropsAliasedSource(context, selectNode.fromClause) ||
-                    joinsAliasedCteSource(context, selectNode.fromClause))) {
+                    joinsAliasedCteSource(context, selectNode.fromClause) ||
+                    inferredFromCollectsUsingSource(context, selectNode.fromClause, sources))) {
             fromTypes = sources.implicitTypes;
         }
         for (const auto& sourceType: sources.allTypes) {

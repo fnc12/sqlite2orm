@@ -1442,6 +1442,34 @@ TEST_CASE("runtime: a coalesce, ifnull or iif over conditions alone reads the NU
     REQUIRE(selectedValues(statements, "std::optional<int>", "7") == std::vector<std::string>{"1", "1", "1", "1"});
 }
 
+// The same holds where an argument beside a condition is an operator or a call, typed `double` or
+// `int` whatever NULL the row holds (card 641 review). Expected rows checked against sqlite3 3.51
+// over `leftJoinSchema`.
+TEST_CASE("runtime: a coalesce, ifnull or iif over operators and calls reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT coalesce(a + 1, a > 1) FROM t ORDER BY id;"),
+        lastOf("SELECT coalesce(a > 1, a + 1) FROM t ORDER BY id;"),
+        lastOf("SELECT coalesce(a + 0.5, a > 1) FROM t ORDER BY id;"),
+        lastOf("SELECT coalesce(length(b), a > 1) FROM t ORDER BY id;"),
+        lastOf("SELECT iif(a > 1, a + 1, a > 2) FROM t ORDER BY id;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(as_optional(coalesce(c(&T::a) + 1, c(&T::a) > 1)), order_by(&T::id));",
+                "auto rows = storage.select(as_optional(coalesce(c(&T::a) > 1, c(&T::a) + 1)), order_by(&T::id));",
+                "auto rows = storage.select(as_optional(coalesce(c(&T::a) + 0.5, c(&T::a) > 1)), order_by(&T::id));",
+                "auto rows = storage.select(as_optional(coalesce(length(&T::b), c(&T::a) > 1)), order_by(&T::id));",
+                "auto rows = storage.select(as_optional(iif(c(&T::a) > 1, c(&T::a) + 1, c(&T::a) > 2)), "
+                "order_by(&T::id));",
+            });
+    REQUIRE(leftJoinRowValues(statements) ==
+            std::vector<std::string>{"NULL,8", "NULL,1", "NULL,7.5", "NULL,3", "NULL,8"});
+}
+
 // A NOT NULL column of the right side of a LEFT JOIN is NULL in a row with no match, so the schema
 // does not rule a NULL out of a COALESCE or an IIF over one (card 641 review): the call was read
 // back as the empty string. Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.

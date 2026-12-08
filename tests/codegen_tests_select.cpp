@@ -2239,7 +2239,7 @@ TEST_CASE("codegen: a predicate, a CAST or a function call that cannot be NULL k
     REQUIRE(generate("SELECT coalesce(a, 1) FROM users;") == "auto rows = storage.select(coalesce(&Users::a, 1));");
     REQUIRE(generate("SELECT iif(a, 1, 2) FROM users;") == "auto rows = storage.select(iif(&Users::a, 1, 2));");
     REQUIRE(generate("SELECT iif(1, length(a), 2) FROM users;") ==
-            "auto rows = storage.select(iif(1, length(&Users::a), 2));");
+            "auto rows = storage.select(as_optional(iif(1, length(&Users::a), 2)));");
     REQUIRE(generate("SELECT likely(length(a)) FROM users;") ==
             "auto rows = storage.select(likely(length(&Users::a)));");
     REQUIRE(generate("SELECT lag(a) OVER () FROM users;") == "auto rows = storage.select(lag(&Users::a).over());");
@@ -2938,6 +2938,21 @@ TEST_CASE("codegen: a coalesce, ifnull or iif over conditions alone is widened")
     REQUIRE(lastOf("SELECT coalesce(a, a > 1) FROM t;").code ==
             "auto rows = storage.select(coalesce(&T::a, c(&T::a) > 1));");
     REQUIRE(lastOf("SELECT nullif(a > 1, 0) FROM t;").code == "auto rows = storage.select(nullif(c(&T::a) > 1, 0));");
+
+    // An operator and a call are typed `double` and `int` beside a condition however NULL the row is.
+    REQUIRE(lastOf("SELECT coalesce(a + 1, a > 1) FROM t;").code ==
+            "auto rows = storage.select(as_optional(coalesce(c(&T::a) + 1, c(&T::a) > 1)));");
+    REQUIRE(lastOf("SELECT coalesce(a > 1, a + 1) FROM t;").code ==
+            "auto rows = storage.select(as_optional(coalesce(c(&T::a) > 1, c(&T::a) + 1)));");
+    REQUIRE(lastOf("SELECT coalesce(a + 0.5, a > 1) FROM t;").code ==
+            "auto rows = storage.select(as_optional(coalesce(c(&T::a) + 0.5, c(&T::a) > 1)));");
+    REQUIRE(lastOf("SELECT coalesce(length(b), a > 1) FROM t;").code ==
+            "auto rows = storage.select(as_optional(coalesce(length(&T::b), c(&T::a) > 1)));");
+    REQUIRE(lastOf("SELECT iif(1, length(b), 2) FROM t;").code ==
+            "auto rows = storage.select(as_optional(iif(1, length(&T::b), 2)));");
+    // A nullable column beside them makes the common type an `std::optional` already.
+    REQUIRE(lastOf("SELECT coalesce(a, a + 1) FROM t;").code ==
+            "auto rows = storage.select(coalesce(&T::a, c(&T::a) + 1));");
 }
 
 // A NOT NULL column of the right side of a LEFT JOIN is NULL in a row with no match, so the schema

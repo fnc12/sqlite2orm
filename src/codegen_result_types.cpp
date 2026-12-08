@@ -199,6 +199,39 @@ namespace sqlite2orm {
             return anyFunctionArgumentMayBeNull(functionCall);
         }
 
+        bool generatedArgumentTypeHoldsNoNull(const AstNode& argument, const ReferencedColumnResolver& resolveColumn);
+
+        /**
+         *  Whether the common type sqlite_orm reduces the arguments of a COALESCE, an IFNULL or a
+         *  three-argument IIF to may hold a NULL, asked argument by argument where
+         *  `functionCallReducedTypeIsNullable` does not know the type of one: an `std::optional`
+         *  next to a plain value is the common type, so the call holds a NULL exactly where one
+         *  of them does. A NULL constant reduces to the other arguments and holds one only alone.
+         *  `coalesce(c(&T::a) + 1, c(&T::a) > 1)` is typed `double`, the operator is, while SQLite
+         *  answers NULL over a NULL row, and was read back as 0.
+         */
+        bool reducedArgumentTypeMayHoldNull(const FunctionCallNode& functionCall,
+                                            std::string_view functionLower,
+                                            const ReferencedColumnResolver& resolveColumn) {
+            const auto& arguments = functionCall.arguments;
+            const size_t firstReduced = functionLower == "iif" || functionLower == "if" ? 1 : 0;
+            bool anyValue = false;
+            for (size_t index = firstReduced; index < arguments.size(); ++index) {
+                if (!arguments[index]) {
+                    return true;
+                }
+                const std::optional<GeneratedValueCppType> valueType = generatedValueCppType(*arguments[index]);
+                if (valueType == GeneratedValueCppType::null) {
+                    continue;
+                }
+                anyValue = true;
+                if (!generatedArgumentTypeHoldsNoNull(*arguments[index], resolveColumn)) {
+                    return true;
+                }
+            }
+            return !anyValue;
+        }
+
         /**
          *  Whether sqlite_orm already types a call of this built-in function nullably. This asks
          *  what the generated C++ carries back, not what SQLite can answer — that one is
@@ -209,16 +242,17 @@ namespace sqlite2orm {
          *  `likelihood` are declared as the result of an argument, so the call is nullable exactly
          *  when sqlite_orm types that argument nullably — a nullable column makes it an
          *  `std::optional`. Widening one of those would nest a second nullable around the first.
-         *  This answers over the name alone, and that is also the hole it leaves: `length(a)` and
-         *  `CAST(a AS INT)` are typed `int` however NULL the row is, so `iif(1, length(a), 2)` and
-         *  `likely(length(a))` are typed `int` too and read a NULL back as 0. Asking the argument
-         *  rather than the name is a rule of its own; a known hole, carded separately.
+         *  `likely`, `unlikely` and `likelihood` are answered over the name alone, and that is the
+         *  hole left: `length(a)` and `CAST(a AS INT)` are typed `int` however NULL the row is, so
+         *  `likely(length(a))` is typed `int` too and reads a NULL back as 0; a known hole, carded
+         *  separately.
          *  `coalesce`, `ifnull`, `nullif` and `iif` drop out of the list where the call spells its
          *  own result type: what sqlite_orm deduces from the arguments is then not what the row is
          *  read back into — see `functionCallResultTypeArgument`. `coalesce`, `ifnull`, `iif` and
          *  `if` drop out as well where the common type of the arguments they reduce holds no NULL:
          *  `coalesce(a > 1, a < 0)` over a nullable `a` is typed `bool`, the conditions are, while
-         *  SQLite answers NULL over a NULL row, and was read back as 0.
+         *  SQLite answers NULL over a NULL row, and was read back as 0 — and so was
+         *  `iif(1, length(a), 2)`, typed `int`; see `reducedArgumentTypeMayHoldNull`.
          */
         bool generatedFunctionResultIsAlreadyNullable(const FunctionCallNode& functionCall,
                                                       const ReferencedColumnResolver& resolveColumn) {
@@ -234,8 +268,11 @@ namespace sqlite2orm {
                 return false;
             }
             if (isOneOfFunctions(functionLower, {"coalesce", "if", "ifnull", "iif"})) {
-                // An argument whose type is not known here leaves the call typed as it may be.
-                return functionCallReducedTypeIsNullable(functionCall, resolveColumn).value_or(true);
+                if (const std::optional<bool> reduced =
+                        functionCallReducedTypeIsNullable(functionCall, resolveColumn)) {
+                    return *reduced;
+                }
+                return reducedArgumentTypeMayHoldNull(functionCall, functionLower, resolveColumn);
             }
             return isOneOfFunctions(functionLower,
                                     {"abs",

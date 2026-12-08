@@ -4904,6 +4904,34 @@ TEST_CASE("runtime: a NULLIF over a condition or a constant next to a nullable c
     REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"0,2,3", "2,2,2", "1,2,3", "7,1,7"});
 }
 
+// Next to a NOT NULL INTEGER the NULLIF's `std::optional<int>` is the common type sqlite_orm reduces
+// the call to, and left unspelled it read 3000000000 back as -1294967296 (card 642), so the call
+// spells `int64_t`. Expected values checked against sqlite3 3.51 over a single row holding a = 0, 5
+// and 3000000000 in turn.
+TEST_CASE("runtime: a NULLIF over a condition or a constant next to a NOT NULL INTEGER keeps the int64") {
+    constexpr std::string_view schema = "CREATE TABLE user(a INTEGER NOT NULL); ";
+    const auto lastOf = [schema](std::string_view sql) {
+        return generateLastOfBatch(std::string(schema) + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT coalesce(nullif(a > 1, 1), a) FROM user;"),
+        lastOf("SELECT coalesce(nullif(1, 1), a) FROM user;"),
+        lastOf("SELECT ifnull(nullif(a > 1, 1), a) FROM user;"),
+        lastOf("SELECT coalesce(a, nullif(1, 1)) FROM user;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(as_optional(coalesce<int64_t>(nullif(c(&User::a) > 1, 1), &User::a)));",
+                "auto rows = storage.select(as_optional(coalesce<int64_t>(nullif(1, 1), &User::a)));",
+                "auto rows = storage.select(as_optional(ifnull<int64_t>(nullif(c(&User::a) > 1, 1), &User::a)));",
+                "auto rows = storage.select(as_optional(coalesce<int64_t>(&User::a, nullif(1, 1))));",
+            });
+    REQUIRE(selectedValues(statements, "int64_t", "0") == std::vector<std::string>{"0", "0", "0", "0"});
+    REQUIRE(selectedValues(statements, "int64_t", "5") == std::vector<std::string>{"5", "5", "5", "5"});
+    REQUIRE(selectedValues(statements, "int64_t", "3000000000") ==
+            std::vector<std::string>{"3000000000", "3000000000", "3000000000", "3000000000"});
+}
+
 // The same shape with a column mention inside the subquery: sqlite_orm collected that mention into
 // the outer FROM and the rows came out right by accident. Writing the FROM out is what stops the
 // outer level from leaning on what a subquery named.

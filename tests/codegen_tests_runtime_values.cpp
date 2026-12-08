@@ -1320,6 +1320,32 @@ TEST_CASE("runtime: a result column that can be NULL reads the NULL back") {
             std::vector<std::string>{"8", "14", "1", "-7", "-7", "1", "NULL", "NULL"});
 }
 
+// COALESCE, IFNULL and IIF over conditions alone are typed `bool` by sqlite_orm, and a NULL row read
+// back as 0 (card 641). Expected values checked against sqlite3 3.51 over `user(a INTEGER)` holding
+// one row, NULL first and 7 second.
+TEST_CASE("runtime: a coalesce, ifnull or iif over conditions alone reads the NULL back") {
+    constexpr std::string_view schema = "CREATE TABLE user(a INTEGER); ";
+    const auto lastOf = [schema](std::string_view sql) {
+        return generateLastOfBatch(std::string(schema) + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT coalesce(a > 1, a < 0) FROM user;"),
+        lastOf("SELECT ifnull(a > 1, a < 0) FROM user;"),
+        lastOf("SELECT iif(a = 7, a > 1, a < 0) FROM user;"),
+        lastOf("SELECT coalesce(a > 1, 0) FROM user;"),
+    };
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select(as_optional(coalesce(c(&User::a) > 1, c(&User::a) < 0)));",
+                              "auto rows = storage.select(as_optional(ifnull(c(&User::a) > 1, c(&User::a) < 0)));",
+                              "auto rows = storage.select(as_optional(iif(c(&User::a) == 7, c(&User::a) > 1, "
+                              "c(&User::a) < 0)));",
+                              "auto rows = storage.select(coalesce(c(&User::a) > 1, 0));",
+                          });
+    REQUIRE(selectedValues(statements, "std::optional<int>", "std::nullopt") ==
+            std::vector<std::string>{"NULL", "NULL", "NULL", "0"});
+    REQUIRE(selectedValues(statements, "std::optional<int>", "7") == std::vector<std::string>{"1", "1", "1", "1"});
+}
+
 // The widening rule leaves an operator over a NULL test alone, and it is right to: sqlite3 3.45.1
 // answers `NOT (a IS NULL)` with 0 over a NULL row and 1 over `a = 7`, never with a NULL. (The
 // arithmetic forms of the same rule are run in
@@ -2434,7 +2460,7 @@ TEST_CASE("runtime: a call typed by the common type of its arguments reads its v
                               "auto rows = storage.select(nullif(\"x\", \"x\"));",
                               "auto rows = storage.select(iif<std::string>(1, \"x\", 2));",
                               "auto rows = storage.select(iif<std::string>(0, \"x\", 2));",
-                              "auto rows = storage.select(as_optional(coalesce<std::string>(&User::a, 1)));",
+                              "auto rows = storage.select(coalesce<std::string>(&User::a, 1));",
                               "auto rows = storage.select(as_optional(nullif<std::string>(&User::a, 1)));",
                           });
     REQUIRE(selectedValues(statements, "std::optional<std::string>", "std::nullopt") ==
@@ -2488,13 +2514,13 @@ TEST_CASE("runtime: a call around a NULLIF typed by its first argument") {
     REQUIRE(
         statements ==
         std::vector<std::string>{
-            "auto rows = storage.select(as_optional(coalesce<std::string>(nullif<int64_t>(&User::a, \"x\"), "
-            "\"y\")));",
-            "auto rows = storage.select(as_optional(ifnull<std::string>(nullif<int64_t>(&User::a, \"x\"), \"y\")));",
+            "auto rows = storage.select(coalesce<std::string>(nullif<int64_t>(&User::a, \"x\"), "
+            "\"y\"));",
+            "auto rows = storage.select(ifnull<std::string>(nullif<int64_t>(&User::a, \"x\"), \"y\"));",
             "auto rows = storage.select(as_optional(iif<std::string>(1, nullif<int64_t>(&User::a, \"x\"), \"y\")));",
             "auto rows = storage.select(as_optional(nullif<int64_t>(nullif<int64_t>(&User::a, \"x\"), \"y\")));",
             "auto rows = storage.select(coalesce(nullif<int64_t>(&User::a, \"x\"), 2.5));",
-            "auto rows = storage.select(as_optional(coalesce<std::string>(nullif<int>(1, \"x\"), \"y\")));",
+            "auto rows = storage.select(coalesce<std::string>(nullif<int>(1, \"x\"), \"y\"));",
         });
     REQUIRE(selectedValues(statements, "std::optional<int64_t>", "7") ==
             std::vector<std::string>{"7", "7", "7", "7", "7", "1"});
@@ -2521,10 +2547,10 @@ TEST_CASE("runtime: a call whose arguments all carry a number reads that number 
         generateLastOfBatch("CREATE TABLE user(a INTEGER); SELECT nullif(NULL, a) FROM user;").code,
     };
     REQUIRE(statements == std::vector<std::string>{
-                              "auto rows = storage.select(as_optional(coalesce<int>(nullptr, 1)));",
-                              "auto rows = storage.select(as_optional(coalesce<double>(nullptr, 2.5)));",
-                              "auto rows = storage.select(as_optional(coalesce<double>(nullptr, 1, 2.5)));",
-                              "auto rows = storage.select(as_optional(ifnull<int>(nullptr, 3)));",
+                              "auto rows = storage.select(coalesce<int>(nullptr, 1));",
+                              "auto rows = storage.select(coalesce<double>(nullptr, 2.5));",
+                              "auto rows = storage.select(coalesce<double>(nullptr, 1, 2.5));",
+                              "auto rows = storage.select(ifnull<int>(nullptr, 3));",
                               "auto rows = storage.select(as_optional(iif<int>(1, nullptr, 2)));",
                               "auto rows = storage.select(as_optional(iif<int>(0, nullptr, 2)));",
                               "auto rows = storage.select(as_optional(nullif<int>(nullptr, 1)));",
@@ -2551,11 +2577,11 @@ TEST_CASE("runtime: a number beside an optional bool is read back as that number
         generateLastOfBatch(schema + "SELECT coalesce(bo, 7) FROM t;").code,
     };
     REQUIRE(statements == std::vector<std::string>{
-                              "auto rows = storage.select(as_optional(coalesce<int64_t>(&T::i, &T::bo)));",
-                              "auto rows = storage.select(as_optional(coalesce<int64_t>(&T::bo, &T::i)));",
-                              "auto rows = storage.select(as_optional(ifnull<int64_t>(&T::bo, &T::i)));",
+                              "auto rows = storage.select(coalesce<int64_t>(&T::i, &T::bo));",
+                              "auto rows = storage.select(coalesce<int64_t>(&T::bo, &T::i));",
+                              "auto rows = storage.select(ifnull<int64_t>(&T::bo, &T::i));",
                               "auto rows = storage.select(as_optional(nullif<int64_t>(&T::i, &T::bo)));",
-                              "auto rows = storage.select(as_optional(coalesce<int>(&T::bo, 7)));",
+                              "auto rows = storage.select(coalesce<int>(&T::bo, 7));",
                           });
     REQUIRE(integerBesideBooleanValues(statements) == std::vector<std::string>{"7", "7", "7", "7", "7"});
 
@@ -2577,8 +2603,8 @@ TEST_CASE("runtime: an integer beside a REAL is read back through text without r
         generateLastOfBatch("CREATE TABLE user(a INTEGER); SELECT coalesce(NULL, a, 1) FROM user;").code,
     };
     REQUIRE(statements == std::vector<std::string>{
-                              "auto rows = storage.select(as_optional(coalesce<std::string>(nullptr, &User::a, 1.5)));",
-                              "auto rows = storage.select(as_optional(coalesce<int64_t>(nullptr, &User::a, 1)));",
+                              "auto rows = storage.select(coalesce<std::string>(nullptr, &User::a, 1.5));",
+                              "auto rows = storage.select(coalesce<int64_t>(nullptr, &User::a, 1));",
                           });
     REQUIRE(selectedValues(statements, "std::optional<int64_t>", "9007199254740993") ==
             std::vector<std::string>{"9007199254740993", "9007199254740993"});
@@ -2599,12 +2625,11 @@ TEST_CASE("runtime: a call over an std::unique_ptr aggregate reads the integer b
         generateLastOfBatch("CREATE TABLE user(a INTEGER); SELECT coalesce((SELECT sum(a) FROM user), 1) FROM user;")
             .code,
     };
-    REQUIRE(statements ==
-            std::vector<std::string>{
-                "auto rows = storage.select(as_optional(coalesce<int64_t>(sum(&User::a).over(), 1)));",
-                "auto rows = storage.select(as_optional(coalesce<int64_t>(max(&User::a), 1)));",
-                "auto rows = storage.select(as_optional(coalesce<int64_t>(select(sum(&User::a)), 1)), from<User>());",
-            });
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select(coalesce<int64_t>(sum(&User::a).over(), 1));",
+                              "auto rows = storage.select(coalesce<int64_t>(max(&User::a), 1));",
+                              "auto rows = storage.select(coalesce<int64_t>(select(sum(&User::a)), 1), from<User>());",
+                          });
     REQUIRE(selectedValues(statements, "std::optional<int64_t>", "9007199254740993") ==
             std::vector<std::string>{"9007199254740993", "9007199254740993", "9007199254740993"});
 }
@@ -2788,8 +2813,8 @@ TEST_CASE("runtime: a call typed by the common type of its arguments reads a BLO
                 "'\\x00'}, 1));",
                 "auto rows = storage.select(ifnull<std::vector<char>>(std::vector<char>{'\\x00', '\\x41', "
                 "'\\x00'}, 1));",
-                "auto rows = storage.select(as_optional(coalesce<std::vector<char>>(nullptr, "
-                "std::vector<char>{'\\x00', '\\x41', '\\x00'})));",
+                "auto rows = storage.select(coalesce<std::vector<char>>(nullptr, "
+                "std::vector<char>{'\\x00', '\\x41', '\\x00'}));",
                 "auto rows = storage.select(iif<std::vector<char>>(0, std::vector<char>{'\\x00', '\\x41', "
                 "'\\x00'}, 65));",
             });
@@ -4538,8 +4563,8 @@ TEST_CASE("runtime: a compound SELECT of calls spelled with their result type re
     REQUIRE(statements == std::vector<std::string>{
                               "auto rows = storage.select(union_all(select(as_optional(nullif<std::string>("
                               "&User::a, 1))), select(as_optional(nullif<std::string>(&User::a, 1)))));",
-                              "auto rows = storage.select(union_all(select(as_optional(coalesce<std::string>("
-                              "&User::a, 1))), select(as_optional(coalesce<std::string>(&User::a, 1)))));",
+                              "auto rows = storage.select(union_all(select(coalesce<std::string>("
+                              "&User::a, 1)), select(coalesce<std::string>(&User::a, 1))));",
                           });
     REQUIRE(selectedValues(statements, "std::optional<std::string>", "std::nullopt") ==
             std::vector<std::string>{"NULL", "1"});
@@ -4809,16 +4834,15 @@ TEST_CASE("runtime: a scalar max or min reads back the value SQLite answers what
         generate("SELECT max(3, 2.5) FROM users;"),
         generate("SELECT coalesce(max(a > 2, 2.5), 0) FROM users;"),
     };
-    REQUIRE(statements ==
-            std::vector<std::string>{
-                "auto rows = storage.select(max(cast<int64_t>(c(&Users::a) > 1), &Users::a));",
-                "auto rows = storage.select(min(cast<double>(c(&Users::a) > 1), 0.5));",
-                "auto rows = storage.select(min(cast<int>(c(&Users::a) > 1), 2));",
-                "auto rows = storage.select(max(cast<double>(1), 2.5), from<Users>());",
-                "auto rows = storage.select(max(cast<double>(3), 2.5), from<Users>());",
-                "auto rows = storage.select(as_optional(coalesce<double>(max(cast<double>(c(&Users::a) > 2), 2.5), "
-                "0)));",
-            });
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select(max(cast<int64_t>(c(&Users::a) > 1), &Users::a));",
+                              "auto rows = storage.select(min(cast<double>(c(&Users::a) > 1), 0.5));",
+                              "auto rows = storage.select(min(cast<int>(c(&Users::a) > 1), 2));",
+                              "auto rows = storage.select(max(cast<double>(1), 2.5), from<Users>());",
+                              "auto rows = storage.select(max(cast<double>(3), 2.5), from<Users>());",
+                              "auto rows = storage.select(coalesce<double>(max(cast<double>(c(&Users::a) > 2), 2.5), "
+                              "0));",
+                          });
     REQUIRE(selectedRowValues(statements) ==
             std::vector<std::string>{"1,2,3", "0,0.5,0.5", "0,1,1", "2.5,2.5,2.5", "3,3,3", "2.5,2.5,2.5"});
 }
@@ -4840,20 +4864,19 @@ TEST_CASE("runtime: a condition next to a text or a NULL in a call typed by its 
         generateLastOfBatch("CREATE TABLE users(a INTEGER); SELECT coalesce(nullif(a, 1), 'y') FROM users;").code,
         generate("SELECT typeof(coalesce(a > 1, 'x')) FROM users;"),
     };
-    REQUIRE(statements ==
-            std::vector<std::string>{
-                "auto rows = storage.select(as_optional(coalesce<std::string>(c(&Users::a) > 1, \"x\")));",
-                "auto rows = storage.select(as_optional(ifnull<std::string>(in(&Users::a, {1, 2}), \"x\")));",
-                "auto rows = storage.select(as_optional(coalesce<bool>(c(&Users::a) > 1, nullptr)));",
-                "auto rows = storage.select(as_optional(nullif<bool>(c(&Users::a) > 1, \"x\")));",
-                "auto rows = storage.select(as_optional(coalesce<std::string>(nullif(c(&Users::a) > 1, 1), \"y\")));",
-                "auto rows = storage.select(as_optional(coalesce<std::string>(nullif(cast<bool>(exists(select("
-                "&Users::a, where(c(&Users::a) > 5)))), 1), \"y\")), from<Users>());",
-                "auto rows = storage.select(coalesce<std::string>(cast<bool>(exists(select(&Users::a, "
-                "where(c(&Users::a) > 2)))), \"x\"), from<Users>());",
-                "auto rows = storage.select(as_optional(coalesce<std::string>(nullif(&Users::a, 1), \"y\")));",
-                "auto rows = storage.select(typeof_(coalesce<std::string>(c(&Users::a) > 1, \"x\")));",
-            });
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select(coalesce<std::string>(c(&Users::a) > 1, \"x\"));",
+                              "auto rows = storage.select(ifnull<std::string>(in(&Users::a, {1, 2}), \"x\"));",
+                              "auto rows = storage.select(as_optional(coalesce<bool>(c(&Users::a) > 1, nullptr)));",
+                              "auto rows = storage.select(as_optional(nullif<bool>(c(&Users::a) > 1, \"x\")));",
+                              "auto rows = storage.select(coalesce<std::string>(nullif(c(&Users::a) > 1, 1), \"y\"));",
+                              "auto rows = storage.select(coalesce<std::string>(nullif(cast<bool>(exists(select("
+                              "&Users::a, where(c(&Users::a) > 5)))), 1), \"y\"), from<Users>());",
+                              "auto rows = storage.select(coalesce<std::string>(cast<bool>(exists(select(&Users::a, "
+                              "where(c(&Users::a) > 2)))), \"x\"), from<Users>());",
+                              "auto rows = storage.select(coalesce<std::string>(nullif(&Users::a, 1), \"y\"));",
+                              "auto rows = storage.select(typeof_(coalesce<std::string>(c(&Users::a) > 1, \"x\")));",
+                          });
     REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"0,1,1",
                                                                       "1,1,0",
                                                                       "0,1,1",
@@ -4898,8 +4921,8 @@ TEST_CASE("runtime: a NULLIF over a condition or a constant next to a nullable c
                 "auto rows = storage.select(as_optional(coalesce<int64_t>(nullif(c(&Users::a) > 1, 1), &Users::a)));",
                 "auto rows = storage.select(as_optional(ifnull<int64_t>(nullif(2, 3), &Users::a)));",
                 "auto rows = storage.select(as_optional(coalesce<int64_t>(nullif(1, 1), &Users::a)));",
-                "auto rows = storage.select(as_optional(coalesce<int>(nullif(c(&Users::a) > 1, c(&Users::a) > 2), "
-                "7)));",
+                "auto rows = storage.select(coalesce<int>(nullif(c(&Users::a) > 1, c(&Users::a) > 2), "
+                "7));",
             });
     REQUIRE(selectedRowValues(statements) == std::vector<std::string>{"0,2,3", "2,2,2", "1,2,3", "7,1,7"});
 }
@@ -4919,13 +4942,12 @@ TEST_CASE("runtime: a NULLIF over a condition or a constant next to a NOT NULL I
         lastOf("SELECT ifnull(nullif(a > 1, 1), a) FROM user;"),
         lastOf("SELECT coalesce(a, nullif(1, 1)) FROM user;"),
     };
-    REQUIRE(statements ==
-            std::vector<std::string>{
-                "auto rows = storage.select(as_optional(coalesce<int64_t>(nullif(c(&User::a) > 1, 1), &User::a)));",
-                "auto rows = storage.select(as_optional(coalesce<int64_t>(nullif(1, 1), &User::a)));",
-                "auto rows = storage.select(as_optional(ifnull<int64_t>(nullif(c(&User::a) > 1, 1), &User::a)));",
-                "auto rows = storage.select(as_optional(coalesce<int64_t>(&User::a, nullif(1, 1))));",
-            });
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select(coalesce<int64_t>(nullif(c(&User::a) > 1, 1), &User::a));",
+                              "auto rows = storage.select(coalesce<int64_t>(nullif(1, 1), &User::a));",
+                              "auto rows = storage.select(ifnull<int64_t>(nullif(c(&User::a) > 1, 1), &User::a));",
+                              "auto rows = storage.select(coalesce<int64_t>(&User::a, nullif(1, 1)));",
+                          });
     REQUIRE(selectedValues(statements, "int64_t", "0") == std::vector<std::string>{"0", "0", "0", "0"});
     REQUIRE(selectedValues(statements, "int64_t", "5") == std::vector<std::string>{"5", "5", "5", "5"});
     REQUIRE(selectedValues(statements, "int64_t", "3000000000") ==

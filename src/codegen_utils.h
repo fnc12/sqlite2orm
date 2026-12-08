@@ -349,6 +349,11 @@ namespace sqlite2orm {
 
     struct SourceTableColumn;
     std::vector<SourceTableColumn> sourceTableColumnsFromCreateTable(const CreateTableNode& createTable);
+    /**
+     *  The type of the struct field `column` is mapped to, which a reference to the column is read
+     *  back as: `std::optional<T>` for a column that may hold a NULL, the plain T for a NOT NULL one.
+     */
+    std::string sourceColumnFieldCppType(const SourceTableColumn& column);
 
     /**
      *  Appends the warnings of `source` whose message `destination` has none of yet, `source`
@@ -1178,13 +1183,15 @@ namespace sqlite2orm {
      *  type, which is what keeps that common type defined. Both are answered for each arm over its
      *  own FROM clause (`SelectScopeColumns`), since a call such as `coalesce(b, 1)` spells its
      *  result type from the columns it reads: `upper(b) FROM t UNION ALL upper(c) FROM u` is
-     *  `std::string` in both arms and is widened in both. Where nothing here can name the type — a
-     *  column reference, a call sqlite_orm types as one of its arguments, a literal — every arm
-     *  spelling the same expression over the same FROM clause is the same type by construction,
-     *  whatever that type is, so `coalesce(a, b) UNION coalesce(a, b)` is widened like a plain
-     *  `coalesce(a, b)` — by each arm, in the scope of its own FROM
-     *  (`ResultColumnWidening::asOptionalAsPlainSelect`). Any other arm leaves the
-     *  column as written, since widening one arm beside it is exactly what may have no common type.
+     *  `std::string` in both arms and is widened in both, and so is a column reference, typed by
+     *  the field it names over the FROM of its arm: `u.x FROM u UNION ALL u.x FROM t LEFT JOIN u`
+     *  is `int64_t` in both arms, and the second answers NULL. Where nothing here can name the
+     *  type — a column the arm does not resolve, a call sqlite_orm types as one of its arguments,
+     *  a literal — every arm spelling the same expression over the same FROM clause is the same
+     *  type by construction, whatever that type is, so `coalesce(a, b) UNION coalesce(a, b)` is
+     *  widened like a plain `coalesce(a, b)` — by each arm, in the scope of its own FROM
+     *  (`ResultColumnWidening::asOptionalAsPlainSelect`). Any other arm leaves the column as
+     *  written, since widening one arm beside it is exactly what may have no common type.
      *  The `cast<int64_t>` a bitwise result column needs (`selectResultNeedsIntegerCast`) follows the
      *  same rule: it changes the C++ type of the arm, so it is placed only when every arm of the
      *  column is a bitwise operator, and then in all of them, which move from `int` to `int64_t`

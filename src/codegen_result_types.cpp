@@ -1403,12 +1403,28 @@ namespace sqlite2orm {
                 armNullExtensions.push_back(armScopes.back()->nullExtension());
             }
         }
+        // A column reference is read back as the field it names, which the arm answers over its own
+        // FROM: `u.x` over `FROM u` and over `FROM t LEFT JOIN u` is `U::x`, an `int64_t`, in both
+        // arms, and only the second may answer NULL.
+        const auto armResultCppType = [](const AstNode& expression,
+                                         const ReferencedColumnResolver& resolveColumn) -> std::optional<std::string> {
+            if (std::optional<std::string> cppType = generatedResultColumnCppType(expression, resolveColumn)) {
+                return cppType;
+            }
+            const AstNode& generatedNode = generatedOperandNode(expression);
+            if (dynamic_cast<const ColumnRefNode*>(&generatedNode) ||
+                dynamic_cast<const QualifiedColumnRefNode*>(&generatedNode)) {
+                if (const SourceTableColumn* column = resolveColumn(generatedNode)) {
+                    return sourceColumnFieldCppType(*column);
+                }
+            }
+            return std::nullopt;
+        };
         std::vector<ResultColumnWidening> widenedColumns(columnCount);
         const SelectNode& leadingArm = *arms.front();
         for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
             const AstNode& leadingExpression = *leadingArm.columns.at(columnIndex).expression;
-            const std::optional<std::string> cppType =
-                generatedResultColumnCppType(leadingExpression, armResolvers.front());
+            const std::optional<std::string> cppType = armResultCppType(leadingExpression, armResolvers.front());
             bool sameTypeEverywhere = true;
             bool everyArmNeedsIntegerCast = true;
             bool someArmNeedsWidening = false;
@@ -1417,10 +1433,11 @@ namespace sqlite2orm {
                 const ReferencedColumnResolver& resolveColumn = armResolvers[armIndex];
                 const AstNode& columnExpression = *arm.columns.at(columnIndex).expression;
                 // Where no type can be named here — a call sqlite_orm types as one of its arguments,
-                // a column reference — an arm spelling the same expression over the same sources is
-                // generated as the same code, and so comes out as the same type whatever it is.
+                // a column the scope does not resolve — an arm spelling the same expression over the
+                // same sources is generated as the same code, and so comes out as the same type
+                // whatever it is.
                 const bool sameType =
-                    cppType ? generatedResultColumnCppType(columnExpression, resolveColumn) == cppType
+                    cppType ? armResultCppType(columnExpression, resolveColumn) == cppType
                             : arm.fromClause == leadingArm.fromClause && columnExpression == leadingExpression;
                 if (!sameType) {
                     sameTypeEverywhere = false;
@@ -1441,7 +1458,8 @@ namespace sqlite2orm {
             if (cppType) {
                 // `upper(b) UNION ALL upper(c)` comes out `std::string` in both arms, and either
                 // arm reads a NULL back as the empty string, so both arms move to
-                // `std::optional<std::string>` together, whichever of them answers the NULL.
+                // `std::optional<std::string>` together, whichever of them answers the NULL. So
+                // does `u.y FROM u UNION u.y FROM t LEFT JOIN u`, the NULL of the second arm.
                 widenedColumns[columnIndex].asOptional = someArmNeedsWidening;
             } else {
                 // Whether a call sqlite_orm types as an argument needs the widening turns on the

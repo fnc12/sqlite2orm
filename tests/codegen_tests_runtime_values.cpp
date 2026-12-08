@@ -710,6 +710,102 @@ namespace {
     }
 
     /**
+     *  The schema `leftJoinRowValues` runs statements over: the columns of `u` are NOT NULL, and a
+     *  LEFT JOIN reads them back as NULL in a row of `t` with no match all the same.
+     */
+    constexpr std::string_view leftJoinSchema =
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+
+    /**
+     *  Builds a program around generated select statements over `leftJoinSchema`, with `t` holding
+     *  (1, NULL, NULL) and (2, 7, 'xyz') and `u` holding (7, 3, 'yy') — the first row of `t` has
+     *  no match in `u` over `u.id = t.a` —, compiles and links it against sqlite_orm, runs it and
+     *  returns the rows each statement came back with, comma separated, a NULL as `NULL`.
+     */
+    std::vector<std::string> leftJoinRowValues(const std::vector<std::string>& statements) {
+        std::ostringstream program;
+        program << "#include <sqlite_orm/sqlite_orm.h>\n"
+                   "#include <iostream>\n"
+                   "#include <optional>\n"
+                   "#include <string>\n"
+                   "\n"
+                   "struct T {\n"
+                   "    int64_t id = 0;\n"
+                   "    std::optional<int64_t> a;\n"
+                   "    std::optional<std::string> b;\n"
+                   "};\n"
+                   "\n"
+                   "struct U {\n"
+                   "    int64_t id = 0;\n"
+                   "    int64_t x = 0;\n"
+                   "    std::string y;\n"
+                   "};\n"
+                   "\n"
+                   "template<class V>\n"
+                   "void printValue(const V& value) {\n"
+                   "    std::cout << value;\n"
+                   "}\n"
+                   "\n"
+                   "template<class V>\n"
+                   "void printValue(const std::optional<V>& value) {\n"
+                   "    value ? printValue(*value) : void(std::cout << \"NULL\");\n"
+                   "}\n"
+                   "\n"
+                   "int main() {\n"
+                   "    using namespace sqlite_orm;\n"
+                   "    auto storage = make_storage(\"\",\n"
+                   "        make_table(\"t\", make_column(\"id\", &T::id, primary_key()), make_column(\"a\", &T::a), "
+                   "make_column(\"b\", &T::b)),\n"
+                   "        make_table(\"u\", make_column(\"id\", &U::id, primary_key()), make_column(\"x\", &U::x), "
+                   "make_column(\"y\", &U::y)));\n"
+                   "    storage.sync_schema();\n"
+                   "    storage.replace(T{1, std::nullopt, std::nullopt});\n"
+                   "    storage.replace(T{2, 7, \"xyz\"});\n"
+                   "    storage.replace(U{7, 3, \"yy\"});\n";
+        for (const auto& statement: statements) {
+            program << "    {\n        " << statement
+                    << "\n        const char* separator = \"\";\n"
+                       "        for(const auto& row: rows) {\n"
+                       "            std::cout << separator;\n"
+                       "            printValue(row);\n"
+                       "            separator = \",\";\n"
+                       "        }\n"
+                       "        std::cout << '\\n';\n    }\n";
+        }
+        program << "    return 0;\n"
+                   "}\n";
+
+        const TempBuildDir dir;
+        const std::filesystem::path cpppath = dir.write("left_join.cpp", program.str());
+        const std::filesystem::path binpath = dir.file("left_join");
+        const std::filesystem::path outpath = dir.file("left_join.out");
+
+        std::ostringstream cmd;
+        cmd << TempBuildDir::compilerCommand();
+        cmd << ' ' << cpppath.string();
+        cmd << ' ' << TempBuildDir::sqlite3LinkFlags() << " -o " << binpath.string();
+        cmd << " && " << binpath.string() << " > " << outpath.string();
+        cmd << " 2>&1";
+
+        const int exitCode = TempBuildDir::run(cmd.str());
+        std::vector<std::string> rows;
+        {
+            std::ifstream out(outpath);
+            for (std::string line; std::getline(out, line);) {
+                rows.push_back(line);
+            }
+        }
+        if (exitCode != 0) {
+            WARN("building the generated selects failed (exit " << exitCode
+                                                                << "); ensure c++, sqlite_orm headers and "
+                                                                   "libsqlite3 are usable");
+        }
+        REQUIRE(exitCode == 0);
+        return rows;
+    }
+
+    /**
      *  Builds the generated `make_storage` of a single CREATE TABLE, compiles and links it against
      *  sqlite_orm, runs `sync_schema()` and returns one line per probe value saying whether an
      *  insert of it was accepted, followed by the CHECK clause SQLite stored. The generated storage
@@ -1344,6 +1440,27 @@ TEST_CASE("runtime: a coalesce, ifnull or iif over conditions alone reads the NU
     REQUIRE(selectedValues(statements, "std::optional<int>", "std::nullopt") ==
             std::vector<std::string>{"NULL", "NULL", "NULL", "0"});
     REQUIRE(selectedValues(statements, "std::optional<int>", "7") == std::vector<std::string>{"1", "1", "1", "1"});
+}
+
+// A NOT NULL column of the right side of a LEFT JOIN is NULL in a row with no match, so the schema
+// does not rule a NULL out of a COALESCE or an IIF over one (card 641 review): the call was read
+// back as the empty string. Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a coalesce or iif over NOT NULL columns of a LEFT JOIN reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT coalesce(u.x, u.y) FROM t LEFT JOIN u ON u.id = t.a ORDER BY t.id;"),
+        lastOf("SELECT iif(t.a > 1, u.x, u.y) FROM t LEFT JOIN u ON u.id = t.a ORDER BY t.id;"),
+    };
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select(as_optional(coalesce<std::string>(&U::x, &U::y)), "
+                              "left_join<U>(on(c(&U::id) == &T::a)), order_by(&T::id));",
+                              "auto rows = storage.select(as_optional(iif<std::string>(c(&T::a) > 1, &U::x, &U::y)), "
+                              "left_join<U>(on(c(&U::id) == &T::a)), order_by(&T::id));",
+                          });
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,3", "NULL,3"});
 }
 
 // The widening rule leaves an operator over a NULL test alone, and it is right to: sqlite3 3.45.1
@@ -2577,9 +2694,9 @@ TEST_CASE("runtime: a number beside an optional bool is read back as that number
         generateLastOfBatch(schema + "SELECT coalesce(bo, 7) FROM t;").code,
     };
     REQUIRE(statements == std::vector<std::string>{
-                              "auto rows = storage.select(coalesce<int64_t>(&T::i, &T::bo));",
-                              "auto rows = storage.select(coalesce<int64_t>(&T::bo, &T::i));",
-                              "auto rows = storage.select(ifnull<int64_t>(&T::bo, &T::i));",
+                              "auto rows = storage.select(as_optional(coalesce<int64_t>(&T::i, &T::bo)));",
+                              "auto rows = storage.select(as_optional(coalesce<int64_t>(&T::bo, &T::i)));",
+                              "auto rows = storage.select(as_optional(ifnull<int64_t>(&T::bo, &T::i)));",
                               "auto rows = storage.select(as_optional(nullif<int64_t>(&T::i, &T::bo)));",
                               "auto rows = storage.select(coalesce<int>(&T::bo, 7));",
                           });
@@ -4942,12 +5059,13 @@ TEST_CASE("runtime: a NULLIF over a condition or a constant next to a NOT NULL I
         lastOf("SELECT ifnull(nullif(a > 1, 1), a) FROM user;"),
         lastOf("SELECT coalesce(a, nullif(1, 1)) FROM user;"),
     };
-    REQUIRE(statements == std::vector<std::string>{
-                              "auto rows = storage.select(coalesce<int64_t>(nullif(c(&User::a) > 1, 1), &User::a));",
-                              "auto rows = storage.select(coalesce<int64_t>(nullif(1, 1), &User::a));",
-                              "auto rows = storage.select(ifnull<int64_t>(nullif(c(&User::a) > 1, 1), &User::a));",
-                              "auto rows = storage.select(coalesce<int64_t>(&User::a, nullif(1, 1)));",
-                          });
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(as_optional(coalesce<int64_t>(nullif(c(&User::a) > 1, 1), &User::a)));",
+                "auto rows = storage.select(as_optional(coalesce<int64_t>(nullif(1, 1), &User::a)));",
+                "auto rows = storage.select(as_optional(ifnull<int64_t>(nullif(c(&User::a) > 1, 1), &User::a)));",
+                "auto rows = storage.select(as_optional(coalesce<int64_t>(&User::a, nullif(1, 1))));",
+            });
     REQUIRE(selectedValues(statements, "int64_t", "0") == std::vector<std::string>{"0", "0", "0", "0"});
     REQUIRE(selectedValues(statements, "int64_t", "5") == std::vector<std::string>{"5", "5", "5", "5"});
     REQUIRE(selectedValues(statements, "int64_t", "3000000000") ==

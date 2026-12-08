@@ -1554,7 +1554,7 @@ TEST_CASE("codegen: a result column over schema columns of two C++ types spells 
 
     // The same two types NOT NULL are two plain arithmetic types, which reduce to one.
     result = generateLastOfBatch("CREATE TABLE t(i INTEGER NOT NULL, r REAL NOT NULL); SELECT coalesce(i, r) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(coalesce(&T::i, &T::r));");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce(&T::i, &T::r)));");
     REQUIRE(result.warnings.empty());
 
     // And so does a nullable field next to an `std::optional<bool>`.
@@ -1565,7 +1565,7 @@ TEST_CASE("codegen: a result column over schema columns of two C++ types spells 
     // An `std::optional<bool>` next to a plain number has a common type too, but it is the
     // `std::optional<bool>`, which reads the number back as a `bool`. The call spells the number.
     result = generateLastOfBatch("CREATE TABLE t(i INTEGER NOT NULL, f BOOLEAN); SELECT coalesce(i, f) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(coalesce<int64_t>(&T::i, &T::f));");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<int64_t>(&T::i, &T::f)));");
     REQUIRE(result.warnings.empty());
 
     result = generateLastOfBatch("CREATE TABLE t(f BOOLEAN); SELECT coalesce(f, 2.5) FROM t;");
@@ -1642,7 +1642,7 @@ TEST_CASE("codegen: a result column over schema columns of two C++ types spells 
     // The two plain types reduce to the `int64_t`.
     result =
         generateLastOfBatch("CREATE TABLE t(i INTEGER NOT NULL, b BOOLEAN NOT NULL); SELECT coalesce(i, b) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(coalesce(&T::i, &T::b));");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce(&T::i, &T::b)));");
     REQUIRE(result.warnings.empty());
 
     result = generateLastOfBatch("CREATE TABLE t(bl BLOB, i INTEGER); SELECT coalesce(bl, i) FROM t;");
@@ -2886,16 +2886,17 @@ TEST_CASE("codegen: a condition next to a text or a NULL spells the type of the 
         return generateLastOfBatch(std::string(notNullSchema) + std::string(sql));
     };
     result = notNullLastOf("SELECT coalesce(nullif(n > 1, 1), n) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(coalesce<int64_t>(nullif(c(&T::n) > 1, 1), &T::n));");
+    REQUIRE(result.code ==
+            "auto rows = storage.select(as_optional(coalesce<int64_t>(nullif(c(&T::n) > 1, 1), &T::n)));");
     REQUIRE(result.warnings.empty());
     result = notNullLastOf("SELECT coalesce(nullif(1, 1), n) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(coalesce<int64_t>(nullif(1, 1), &T::n));");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<int64_t>(nullif(1, 1), &T::n)));");
     REQUIRE(result.warnings.empty());
     result = notNullLastOf("SELECT ifnull(nullif(n > 1, 1), n) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(ifnull<int64_t>(nullif(c(&T::n) > 1, 1), &T::n));");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(ifnull<int64_t>(nullif(c(&T::n) > 1, 1), &T::n)));");
     REQUIRE(result.warnings.empty());
     result = notNullLastOf("SELECT coalesce(n, nullif(1, 1)) FROM t;");
-    REQUIRE(result.code == "auto rows = storage.select(coalesce<int64_t>(&T::n, nullif(1, 1)));");
+    REQUIRE(result.code == "auto rows = storage.select(as_optional(coalesce<int64_t>(&T::n, nullif(1, 1))));");
     REQUIRE(result.warnings.empty());
 
     // Where a common type is there, the call is left for sqlite_orm to type.
@@ -2937,6 +2938,24 @@ TEST_CASE("codegen: a coalesce, ifnull or iif over conditions alone is widened")
     REQUIRE(lastOf("SELECT coalesce(a, a > 1) FROM t;").code ==
             "auto rows = storage.select(coalesce(&T::a, c(&T::a) > 1));");
     REQUIRE(lastOf("SELECT nullif(a > 1, 0) FROM t;").code == "auto rows = storage.select(nullif(c(&T::a) > 1, 0));");
+}
+
+// A NOT NULL column of the right side of a LEFT JOIN is NULL in a row with no match, so the schema
+// does not rule a NULL out of a COALESCE or an IIF over one (card 641 review).
+TEST_CASE("codegen: a coalesce or iif over NOT NULL columns of a LEFT JOIN is widened") {
+    constexpr std::string_view schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [schema](std::string_view sql) {
+        return generateLastOfBatch(std::string(schema) + std::string(sql)).code;
+    };
+    REQUIRE(lastOf("SELECT coalesce(u.x, u.y) FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(as_optional(coalesce<std::string>(&U::x, &U::y)), "
+            "left_join<U>(on(c(&U::id) == &T::a)));");
+    REQUIRE(lastOf("SELECT iif(t.a > 1, u.x, u.y) FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(as_optional(iif<std::string>(c(&T::a) > 1, &U::x, &U::y)), "
+            "left_join<U>(on(c(&U::id) == &T::a)));");
+    REQUIRE(lastOf("SELECT coalesce(u.x, 0) FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(coalesce(&U::x, 0), left_join<U>(on(c(&U::id) == &T::a)));");
 }
 
 TEST_CASE("codegen: an EXISTS argument a function is typed by carries its comment") {

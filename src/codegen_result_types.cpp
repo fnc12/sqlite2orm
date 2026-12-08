@@ -148,30 +148,24 @@ namespace sqlite2orm {
         }
 
         /**
-         *  Whether a COALESCE, an IFNULL or a three-argument IIF can answer NULL, `argumentMayBeNull`
-         *  asked about the arguments it answers with. COALESCE and IFNULL answer the first argument
-         *  that holds a value, so NULL only where every one may be NULL: `coalesce(a > 1, 0)` never
-         *  is. A NULL condition picks the third argument of an IIF as a false one does:
-         *  `iif(NULL, 1, 2)` is 2. Nothing for every other call.
+         *  Whether a COALESCE, an IFNULL or a three-argument IIF can answer NULL, over what
+         *  `expressionMayBeNull` answers for the arguments it answers with. COALESCE and IFNULL
+         *  answer the first argument that holds a value, so NULL only where every one may be NULL:
+         *  `coalesce(a > 1, 0)` never is. A NULL condition picks the third argument of an IIF as a
+         *  false one does: `iif(NULL, 1, 2)` is 2. Nothing for every other call. The schema is not
+         *  asked: a NOT NULL column of the right side of a LEFT JOIN is NULL in a row with no match.
          */
-        template<class ArgumentMayBeNull>
         std::optional<bool> selectingCallMayBeNull(const FunctionCallNode& functionCall,
-                                                   std::string_view functionLower,
-                                                   const ArgumentMayBeNull& argumentMayBeNull) {
+                                                   std::string_view functionLower) {
+            const auto argumentMayBeNull = [](const AstNodePointer& argument) {
+                return !argument || expressionMayBeNull(*argument);
+            };
             const auto& arguments = functionCall.arguments;
             if (functionLower == "coalesce" || functionLower == "ifnull") {
-                return std::all_of(arguments.begin(),
-                                   arguments.end(),
-                                   [&argumentMayBeNull](const AstNodePointer& argument) {
-                                       return !argument || argumentMayBeNull(*argument);
-                                   });
+                return std::all_of(arguments.begin(), arguments.end(), argumentMayBeNull);
             }
             if ((functionLower == "iif" || functionLower == "if") && arguments.size() == 3) {
-                return std::any_of(std::next(arguments.begin()),
-                                   arguments.end(),
-                                   [&argumentMayBeNull](const AstNodePointer& argument) {
-                                       return argument && argumentMayBeNull(*argument);
-                                   });
+                return std::any_of(std::next(arguments.begin()), arguments.end(), argumentMayBeNull);
             }
             return std::nullopt;
         }
@@ -199,10 +193,7 @@ namespace sqlite2orm {
             if (!sqliteFunctionOnlyPropagatesANullArgument(functionLower)) {
                 return true;
             }
-            if (const std::optional<bool> selecting =
-                    selectingCallMayBeNull(functionCall, functionLower, [](const AstNode& argument) {
-                        return expressionMayBeNull(argument);
-                    })) {
+            if (const std::optional<bool> selecting = selectingCallMayBeNull(functionCall, functionLower)) {
                 return *selecting;
             }
             return anyFunctionArgumentMayBeNull(functionCall);
@@ -1122,16 +1113,6 @@ namespace sqlite2orm {
                 }
                 if (generatedFunctionResultIsAlreadyNullable(*functionCall, resolveColumn)) {
                     return false;
-                }
-                // The schema answers for a column the call may answer with: `coalesce(i, r)` over
-                // NOT NULL columns is never NULL.
-                if (const std::optional<bool> selecting =
-                        selectingCallMayBeNull(*functionCall,
-                                               toLowerAscii(functionCall->name),
-                                               [&resolveColumn](const AstNode& argument) {
-                                                   return operandMayBeNull(argument, resolveColumn);
-                                               })) {
-                    return *selecting;
                 }
                 return expressionMayBeNull(generatedNode);
             }

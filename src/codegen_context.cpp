@@ -157,6 +157,12 @@ namespace sqlite2orm {
         return aliasIterator != tableIterator->second.end() ? &*aliasIterator : nullptr;
     }
 
+    const SourceTableColumn* CodeGeneratorContext::aliasRowIdColumn(const TableAliasInfo& alias,
+                                                                    std::string_view columnName) const {
+        return this->columnIsImplicitRowId(alias.tableName, columnName) ? this->sourceTableRowidAlias(alias.tableName)
+                                                                        : nullptr;
+    }
+
     std::optional<std::vector<const SourceTableColumn*>>
     CodeGeneratorContext::sourceTablePrimaryKey(std::string_view tableName) const {
         const auto tableIterator = this->sourceTableColumnsByNormalizedName.find(normalizeSqlIdentifier(tableName));
@@ -300,6 +306,23 @@ namespace sqlite2orm {
         return nullptr;
     }
 
+    namespace {
+
+        /**
+         *  The field a column of the aliased source `alias` is read back through: the member of its
+         *  base struct the SQL names, or the rowid alias a row id of it is written as.
+         */
+        const SourceTableColumn* aliasReferencedColumn(const CodeGeneratorContext& context,
+                                                       const TableAliasInfo& alias,
+                                                       std::string_view columnName) {
+            if (const SourceTableColumn* column = context.findStructColumn(alias.baseStructName, columnName)) {
+                return column;
+            }
+            return context.aliasRowIdColumn(alias, columnName);
+        }
+
+    }  // namespace
+
     const SourceTableColumn* CodeGeneratorContext::findReferencedColumn(const AstNode& node) const {
         // A COLLATE or a unary plus generates its operand and nothing else, so the column named
         // under one is the column the expression is built over.
@@ -317,7 +340,7 @@ namespace sqlite2orm {
             // A correlated column is a member of the struct the enclosing query names it by.
             if (const ColumnNameScope* enclosing = this->qualifierEnclosingScope(*qualifiedRef)) {
                 if (const TableAliasInfo* alias = this->qualifierAlias(*qualifiedRef)) {
-                    return this->findStructColumn(alias->baseStructName, qualifiedRef->columnName);
+                    return aliasReferencedColumn(*this, *alias, qualifiedRef->columnName);
                 }
                 const auto fromIterator = enclosing->fromTableAliasToStructName.find(tableKey);
                 return this->findStructColumn(fromIterator != enclosing->fromTableAliasToStructName.end()
@@ -327,9 +350,10 @@ namespace sqlite2orm {
             }
             if (const auto aliasIterator = this->activeTableAliases.find(tableKey);
                 aliasIterator != this->activeTableAliases.end()) {
-                const TableAliasInfo* alias = this->qualifierAlias(*qualifiedRef);
-                return this->findStructColumn((alias ? *alias : aliasIterator->second).baseStructName,
-                                              qualifiedRef->columnName);
+                if (const TableAliasInfo* alias = this->qualifierAlias(*qualifiedRef)) {
+                    return aliasReferencedColumn(*this, *alias, qualifiedRef->columnName);
+                }
+                return this->findStructColumn(aliasIterator->second.baseStructName, qualifiedRef->columnName);
             }
             if (const auto fromIterator = this->fromTableAliasToStructName.find(tableKey);
                 fromIterator != this->fromTableAliasToStructName.end()) {
@@ -378,6 +402,9 @@ namespace sqlite2orm {
             if (source.cteTableKey) {
                 // A column of a CTE is no field of a source table either.
                 return nullptr;
+            }
+            if (source.alias && !this->isWrittenWithoutAlias(*source.alias)) {
+                return aliasReferencedColumn(*this, *source.alias, columnRef->columnName);
             }
             return this->findStructColumn(source.alias ? source.alias->baseStructName : source.structName,
                                           columnRef->columnName);

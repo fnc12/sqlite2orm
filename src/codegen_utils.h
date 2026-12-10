@@ -449,6 +449,8 @@ namespace sqlite2orm {
      *  `rowid`, `oid` or `_rowid_` the source declares no column of, which `resolveColumn` answers
      *  no schema column for. The emitter writes it `rowid<T>()`, read back as an `int64_t` that
      *  holds no NULL, while the right side of a LEFT JOIN reads it NULL in a row with no match.
+     *  The row id of an alias whose table has a rowid alias is no such node: it is written as
+     *  that column, `alias_column<alias_a<U>>(&U::id)`, and `resolveColumn` answers the column.
      */
     bool readsImplicitRowId(const AstNode& node, const ReferencedColumnResolver& resolveColumn);
 

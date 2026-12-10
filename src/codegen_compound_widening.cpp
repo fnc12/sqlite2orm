@@ -57,11 +57,12 @@ namespace sqlite2orm {
          *  The C++ type an arm reads a result column back through, where it can be named. A column
          *  reference is read back as the field it names, which the arm answers over its own FROM:
          *  `u.x` over `FROM u` and over `FROM t LEFT JOIN u` is `U::x`, an `int64_t`, in both arms,
-         *  and only the second may answer NULL. A row id is read back as the `int64_t` of
-         *  `rowid<T>()`. A literal is read back as the C++ constant it is generated as: `SELECT 1`
-         *  beside `a > 1` is an `int` beside a `bool`. A call sqlite_orm
-         *  types as an argument carries the type of that argument: `likely(a > 1)` is a `bool`, and
-         *  so is `coalesce(a > 1, a < 0)`, whose arguments all come out as one type.
+         *  and only the second may answer NULL. A row id written `rowid<T>()` is read back as its
+         *  `int64_t`; one of an alias with a rowid alias is that column, which the resolver answers.
+         *  A literal is read back as the C++ constant it is generated as: `SELECT 1` beside `a > 1`
+         *  is an `int` beside a `bool`. A call sqlite_orm types as an argument carries the type of
+         *  that argument: `likely(a > 1)` is a `bool`, and so is `coalesce(a > 1, a < 0)`, whose
+         *  arguments all come out as one type.
          */
         std::optional<std::string> armResultCppType(const AstNode& expression,
                                                     const ReferencedColumnResolver& resolveColumn) {

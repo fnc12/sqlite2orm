@@ -103,9 +103,19 @@ namespace sqlite2orm {
         return "&" + baseIterator->second + "::" + this->structColumnMember(baseIterator->second, columnName);
     }
 
-    bool CodeGeneratorContext::readsNullExtendedCteColumn(const AstNode& node) const {
-        if (this->cteColumnsReadingNullExtendedRow.empty()) {
-            return false;
+    const SourceTableColumn* CodeGeneratorContext::nullExtendedCteColumn(std::string_view cteKeyNorm,
+                                                                         std::string_view columnName) const {
+        if (this->nullExtendedCteColumns.empty()) {
+            return nullptr;
+        }
+        const auto iterator =
+            this->nullExtendedCteColumns.find(std::string(cteKeyNorm) + "|" + normalizeSqlIdentifier(columnName));
+        return iterator != this->nullExtendedCteColumns.end() ? &iterator->second : nullptr;
+    }
+
+    const SourceTableColumn* CodeGeneratorContext::nullExtendedCteColumn(const AstNode& node) const {
+        if (this->nullExtendedCteColumns.empty()) {
+            return nullptr;
         }
         const AstNode& valueNode = generatedOperandNode(node);
         std::optional<std::string> cteKey;
@@ -119,13 +129,12 @@ namespace sqlite2orm {
             columnName = columnRef->columnName;
             if (this->activeSelectColumnAliases.contains(toLowerAscii(stripIdentifierQuotes(columnName))) ||
                 this->resultColumnAliasExpression(columnName) || this->correlatedColumnNameScope(columnName)) {
-                return false;
+                return nullptr;
             }
             cteKey = this->implicitSingleSourceCteTypedef ? this->implicitCteFromTableKeyNorm
                                                           : this->implicitColumnSource(columnName).cteTableKey;
         }
-        return cteKey &&
-               this->cteColumnsReadingNullExtendedRow.contains(*cteKey + "|" + normalizeSqlIdentifier(columnName));
+        return cteKey ? this->nullExtendedCteColumn(*cteKey, columnName) : nullptr;
     }
 
     void CodeGeneratorContext::registerSourceTable(std::string_view tableName,
@@ -352,6 +361,11 @@ namespace sqlite2orm {
         // A COLLATE or a unary plus generates its operand and nothing else, so the column named
         // under one is the column the expression is built over.
         const AstNode& valueNode = generatedOperandNode(node);
+        // `column<cte_0>(&U::y)` is typed by the field `&U::y` is. Which field that is the schema
+        // does not say, but the CTE noted it for a column a LEFT JOIN of its body null-extends.
+        if (const SourceTableColumn* cteColumn = this->nullExtendedCteColumn(node)) {
+            return cteColumn;
+        }
         // What a reference is read back as is the type of the field the form the emitter wrote
         // names it a member of, so what is asked here is which struct that form names — and not
         // which table of the batch happens to declare a column of that name.

@@ -113,6 +113,12 @@ namespace sqlite2orm {
          *  source of this FROM or the table has no rowid alias.
          */
         const SourceTableColumn* aliasRowIdColumn(std::string_view alias, std::string_view columnName) const;
+        /**
+         *  The field a column `columnName` of a CTE of this FROM is read through where the CTE
+         *  noted it null-extended (`CodeGeneratorContext::nullExtendedCteColumns`) — the one
+         *  column of a CTE this scope knows the type of — and `nullptr` for any other.
+         */
+        const SourceTableColumn* nullExtendedCteColumn(std::string_view columnName) const;
 
         const CodeGeneratorContext& context;
         ReferencedColumnResolver enclosingResolver;
@@ -129,6 +135,10 @@ namespace sqlite2orm {
         std::set<std::string> nullExtendedQualifierNames;
         /** Normalized alias → the source name it stands for. */
         std::map<std::string, std::string> sourceByAlias;
+        /** Normalized keys of the CTEs this FROM reads, in FROM order. */
+        std::vector<std::string> cteSources;
+        /** Normalized qualifier — an alias where one is given — → the key of the CTE it names. */
+        std::map<std::string, std::string> cteByQualifier;
         /** Normalized names — sources and their aliases both — that name no schema table. */
         std::set<std::string> opaqueNames;
         /** The source a reference naming no table comes out a member of, where there is one. */

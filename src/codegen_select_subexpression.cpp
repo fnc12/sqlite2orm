@@ -368,9 +368,10 @@ namespace sqlite2orm {
             this->context.anchorCteColumnMembers.assign(resultColumns.size(), std::string{});
         }
         // The driving SELECT of a CTE notes which of the CTE's columns read a NOT NULL column a
-        // LEFT JOIN leaves NULL, for the select reading the CTE to widen (see
-        // `cteColumnsReadingNullExtendedRow`). The column is named by the CTE's column list, or else
-        // by the alias or the column the result reads, as SQLite names it.
+        // LEFT JOIN leaves NULL, and through which field, for the select reading the CTE to widen
+        // (see `nullExtendedCteColumns`). The column is named by the CTE's column list, or else by
+        // the alias or the column the result reads, as SQLite names it. A row id is no field of
+        // the schema and is read back as the `int64_t` `rowid<U>()` is.
         const auto cteColumnListIterator = this->context.cteColumnNamesByTableKey.find(this->context.anchorCteKey);
         auto noteNullExtendedCteColumn = [&](size_t colIndex) {
             const SelectColumn& column = resultColumns.at(colIndex);
@@ -392,7 +393,9 @@ namespace sqlite2orm {
             } else {
                 columnName = normalizeSqlIdentifier(columnRef ? columnRef->columnName : qualifiedRef->columnName);
             }
-            this->context.cteColumnsReadingNullExtendedRow.insert(this->context.anchorCteKey + "|" + columnName);
+            const SourceTableColumn* field = this->context.findReferencedColumn(*column.expression);
+            this->context.nullExtendedCteColumns[this->context.anchorCteKey + "|" + columnName] =
+                field ? *field : SourceTableColumn{columnName, "int64_t"};
         };
         auto resultColumnCode = [&](size_t colIndex) -> std::string {
             const AstNode& columnExpression = *resultColumns.at(colIndex).expression;

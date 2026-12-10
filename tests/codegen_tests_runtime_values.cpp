@@ -1639,6 +1639,46 @@ TEST_CASE("runtime: a CTE column over a NOT NULL column of a LEFT JOIN reads the
     REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,yy", "NULL,3", "NULL,yy", "NULL,yy", "yy"});
 }
 
+// An expression over such a CTE column is NULL in a row with no match too (card 675): the column is
+// typed by the field its driving SELECT reads, so `iif(1, column<cte_0>(&U::y), "q")` was a
+// `std::string` reading that row back as "", `coalesce(column<cte_0>(&U::x) > 1, …)` a `bool` reading
+// it back as 0, and a scalar subquery over the CTE was not widened either — the same forms over
+// `t LEFT JOIN u` itself all were. Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: an expression over a CTE column over a NOT NULL column of a LEFT JOIN reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    constexpr std::string_view cte = "WITH c AS (SELECT u.x, u.y FROM t LEFT JOIN u ON u.id = t.a ORDER BY t.id) ";
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "auto rows = storage.with(cte<cte_0>().as(select(columns(&U::x, &U::y), "
+                               "left_join<U>(on(c(&U::id) == &T::a)), order_by(&T::id))), ";
+    const std::vector<std::string> statements{
+        lastOf(std::string(cte) + "SELECT iif(1, y, 'q') FROM c;"),
+        lastOf(std::string(cte) + "SELECT coalesce(x > 1, x) FROM c;"),
+        lastOf(std::string(cte) + "SELECT (SELECT y FROM c LIMIT 1) FROM t;"),
+        lastOf(std::string(cte) + "SELECT iif(1, k.y, 'q') FROM c AS k;"),
+        lastOf("WITH c(m) AS (SELECT u.x FROM t LEFT JOIN u ON u.id = t.a ORDER BY t.id) "
+               "SELECT coalesce(m > 1, m) FROM c;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                prefix + "select(as_optional(iif(1, column<cte_0>(&U::y), \"q\"))));",
+                prefix + "select(as_optional(coalesce(column<cte_0>(&U::x) > 1, column<cte_0>(&U::x)))));",
+                prefix + "select(as_optional(select(column<cte_0>(&U::y), limit(1))), from<T>()));",
+                prefix + "select(as_optional(iif(1, column<cte_0>(&U::y), \"q\"))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "constexpr auto c__m = colalias_a{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"m\").as(select(&U::x >>= c__m, left_join<U>(on(c(&U::id) == "
+                "&T::a)), order_by(&T::id))), select(as_optional(coalesce(column<cte_0>(c__m) > 1, "
+                "column<cte_0>(c__m)))));",
+            });
+    REQUIRE(leftJoinRowValues(statements) ==
+            std::vector<std::string>{"NULL,yy", "NULL,1", "NULL,NULL", "NULL,yy", "NULL,1"});
+}
+
 // Arms reading a NOT NULL field over different FROM clauses, one of them the right side of a LEFT
 // JOIN, are widened together (card 669): the second arm read its NULL back as 0 and as "". Expected
 // rows checked against sqlite3 3.51 over `leftJoinSchema`.
@@ -6161,7 +6201,9 @@ TEST_CASE("runtime: a view field over a double-quoted string reads the string ba
 // (3, 4, 1.5, 1) sqlite3 3.51.0 answers 2.5,3 for `coalesce(i, 2.5)`, `ifnull(i, 2.5)`,
 // `coalesce(nullif(i, 'x'), 2.5)` and `iif(c, i, 2.5)`, NULL,3 for `coalesce(nullif(i, 'x'), r)`,
 // 4,3 for `coalesce(i, n, 2.5)` and 4,4 for `coalesce(n, 2.5)`. The field used to take the type of
-// the first argument — an `int64_t` that read the 2.5 back as 2 (card 624).
+// the first argument — an `int64_t` that read the 2.5 back as 2 (card 624). A constant or a NOT NULL
+// column among the arguments of a COALESCE or an IFNULL keeps the NULL out, so only the call over
+// `nullif(i, 'x')` and `r` holds one (card 675).
 TEST_CASE("runtime: a view field over a COALESCE of an integer and a REAL reads the REAL back") {
     constexpr std::string_view table = "CREATE TABLE t(i INTEGER, n INTEGER NOT NULL, r REAL, c INTEGER); ";
     constexpr std::string_view rows = " INSERT INTO t VALUES (NULL, 4, NULL, 0), (3, 4, 1.5, 1);";
@@ -6174,19 +6216,19 @@ TEST_CASE("runtime: a view field over a COALESCE of an integer and a REAL reads 
     const std::vector<Case> cases{
         {"CREATE VIEW w AS SELECT coalesce(i, 2.5) AS k FROM t;",
          "struct [[= \"w\"_orm_name]] W {\n"
-         "    std::optional<double> k;\n"
+         "    double k = 0.0;\n"
          "};",
          "make_view<W>(select(coalesce<double>(&T::i, 2.5)))",
          {"2.5", "3"}},
         {"CREATE VIEW w AS SELECT ifnull(i, 2.5) AS k FROM t;",
          "struct [[= \"w\"_orm_name]] W {\n"
-         "    std::optional<double> k;\n"
+         "    double k = 0.0;\n"
          "};",
          "make_view<W>(select(ifnull<double>(&T::i, 2.5)))",
          {"2.5", "3"}},
         {"CREATE VIEW w AS SELECT coalesce(nullif(i, 'x'), 2.5) AS k FROM t;",
          "struct [[= \"w\"_orm_name]] W {\n"
-         "    std::optional<double> k;\n"
+         "    double k = 0.0;\n"
          "};",
          "make_view<W>(select(coalesce(nullif<int64_t>(&T::i, \"x\"), 2.5)))",
          {"2.5", "3"}},
@@ -6204,7 +6246,7 @@ TEST_CASE("runtime: a view field over a COALESCE of an integer and a REAL reads 
          {"2.5", "3"}},
         {"CREATE VIEW w AS SELECT coalesce(i, n, 2.5) AS k FROM t;",
          "struct [[= \"w\"_orm_name]] W {\n"
-         "    std::optional<double> k;\n"
+         "    double k = 0.0;\n"
          "};",
          "make_view<W>(select(coalesce<double>(&T::i, &T::n, 2.5)))",
          {"4", "3"}},
@@ -6282,6 +6324,21 @@ TEST_CASE("runtime: a view field over a NOT NULL column of a LEFT JOIN reads the
                                    viewCase.mapping + ");");
         REQUIRE(viewFieldValues(schema + std::string(rows), viewCase.viewStruct) == viewCase.values);
     }
+
+    // A COALESCE with a constant keeps the NULL out, and the field keeps the type the column has.
+    const std::string coalesced =
+        std::string(tables) + "CREATE VIEW w AS SELECT coalesce(u.y, 'z') AS k FROM t LEFT JOIN u ON u.id = t.a;";
+    REQUIRE(generateLastOfBatch(coalesced).code == "struct [[= \"w\"_orm_name]] W {\n"
+                                                   "    std::string k;\n"
+                                                   "};\n"
+                                                   "\n"
+                                                   "auto storage = make_storage(\"\",\n"
+                                                   "    make_view<W>(select(coalesce(&U::y, \"z\"), "
+                                                   "left_join<U>(on(c(&U::id) == &T::a)))));");
+    REQUIRE(viewFieldValues(coalesced + std::string(rows),
+                            "struct [[= \"w\"_orm_name]] W {\n"
+                            "    std::string k;\n"
+                            "};") == std::vector<std::string>{"z", "yy"});
 
     // What the field the schema types reads back: the row with no match is "".
     REQUIRE(viewFieldValues(std::string(tables) + "CREATE VIEW w AS SELECT u.y AS k FROM t LEFT JOIN u ON u.id = t.a;" +

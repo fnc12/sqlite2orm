@@ -721,7 +721,8 @@ namespace {
      *  Builds a program around generated select statements over `leftJoinSchema`, with `t` holding
      *  (1, NULL, NULL) and (2, 7, 'xyz') and `u` holding (7, 3, 'yy') — the first row of `t` has
      *  no match in `u` over `u.id = t.a` —, compiles and links it against sqlite_orm, runs it and
-     *  returns the rows each statement came back with, comma separated, a NULL as `NULL`.
+     *  returns the rows each statement came back with, comma separated, the columns of a row `|`
+     *  separated, a NULL as `NULL`.
      */
     std::vector<std::string> leftJoinRowValues(const std::vector<std::string>& statements) {
         std::ostringstream program;
@@ -729,6 +730,7 @@ namespace {
                    "#include <iostream>\n"
                    "#include <optional>\n"
                    "#include <string>\n"
+                   "#include <tuple>\n"
                    "\n"
                    "struct T {\n"
                    "    int64_t id = 0;\n"
@@ -750,6 +752,14 @@ namespace {
                    "template<class V>\n"
                    "void printValue(const std::optional<V>& value) {\n"
                    "    value ? printValue(*value) : void(std::cout << \"NULL\");\n"
+                   "}\n"
+                   "\n"
+                   "template<class... V>\n"
+                   "void printValue(const std::tuple<V...>& value) {\n"
+                   "    const char* separator = \"\";\n"
+                   "    std::apply([&](const auto&... column) {\n"
+                   "        ((std::cout << separator, printValue(column), separator = \"|\"), ...);\n"
+                   "    }, value);\n"
                    "}\n"
                    "\n"
                    "int main() {\n"
@@ -1597,6 +1607,97 @@ TEST_CASE("runtime: a NOT NULL LEFT JOIN column of a compound over other sources
                               "select(as_optional(&U::y), left_join<U>(on(c(&U::id) == &T::a)))));",
                           });
     REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"3,NULL,3", "NULL,yy"});
+}
+
+// Arms of different arithmetic types are read back through the widest of them, the `int` of a
+// literal beside a `bool`, and on master were left as written: `a > 1 UNION ALL 1` read the NULL of
+// the comparison back as 0, in the first arm and in the second (card 684). The arms of the common
+// type are widened, and the NULL of any arm reads back. Expected rows checked against sqlite3 3.51
+// over `leftJoinSchema`.
+TEST_CASE("runtime: a compound of mixed arithmetic arms reads the NULL of any arm back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT a > 1 FROM t UNION ALL SELECT 1 FROM t;"),
+        lastOf("SELECT 1 FROM t UNION ALL SELECT a > 1 FROM t;"),
+        lastOf("SELECT length(b) FROM t UNION ALL SELECT 1 FROM t;"),
+        lastOf("SELECT 1 FROM t UNION ALL SELECT length(b) FROM t;"),
+        lastOf("SELECT coalesce(a > 1, a < 0) FROM t UNION ALL SELECT 1 FROM t;"),
+        lastOf("SELECT 1 FROM t UNION ALL SELECT coalesce(a > 1, a < 0) FROM t;"),
+        lastOf("SELECT likely(a > 1) FROM t UNION ALL SELECT 1 FROM t;"),
+        lastOf("SELECT 1 FROM t UNION ALL SELECT likely(a > 1) FROM t;"),
+        lastOf("SELECT a > 1 FROM t UNION ALL SELECT 2.5 FROM t UNION ALL SELECT length(b) FROM t;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(union_all(select(c(&T::a) > 1), select(as_optional(1), from<T>())));",
+                "auto rows = storage.select(union_all(select(as_optional(1), from<T>()), select(c(&T::a) > 1)));",
+                "auto rows = storage.select(union_all(select(as_optional(length(&T::b))), "
+                "select(as_optional(1), from<T>())));",
+                "auto rows = storage.select(union_all(select(as_optional(1), from<T>()), "
+                "select(as_optional(length(&T::b)))));",
+                "auto rows = storage.select(union_all(select(coalesce(c(&T::a) > 1, c(&T::a) < 0)), "
+                "select(as_optional(1), from<T>())));",
+                "auto rows = storage.select(union_all(select(as_optional(1), from<T>()), "
+                "select(coalesce(c(&T::a) > 1, c(&T::a) < 0))));",
+                "auto rows = storage.select(union_all(select(likely(c(&T::a) > 1)), "
+                "select(as_optional(1), from<T>())));",
+                "auto rows = storage.select(union_all(select(as_optional(1), from<T>()), "
+                "select(likely(c(&T::a) > 1))));",
+                "auto rows = storage.select(union_all(select(c(&T::a) > 1), select(as_optional(2.5), from<T>()), "
+                "select(length(&T::b))));",
+            });
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,1,1,1",
+                                                                      "1,1,NULL,1",
+                                                                      "NULL,3,1,1",
+                                                                      "1,1,NULL,3",
+                                                                      "NULL,1,1,1",
+                                                                      "1,1,NULL,1",
+                                                                      "NULL,1,1,1",
+                                                                      "1,1,NULL,1",
+                                                                      "NULL,1,2.5,2.5,NULL,3"});
+}
+
+// Arms of several columns are read back as one `std::tuple` row the others convert to, and the
+// column widened per arm on the first round of card 684 left none, so `a > 1, a UNION ALL 1, 5`
+// stopped compiling. The arm all the rows convert to is widened, and the NULL of the comparison
+// reads back. Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a compound of several columns of mixed arithmetic arms reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT a > 1, a FROM t UNION ALL SELECT 1, 5 FROM t;"),
+        lastOf("SELECT a > 1, b FROM t UNION ALL SELECT 1, 'z' FROM t;"),
+        lastOf("SELECT id, a > 1 FROM t UNION ALL SELECT 3, 1 FROM t;"),
+        lastOf("SELECT a > 1, a > 2 FROM t UNION ALL SELECT 1, 2 FROM t;"),
+        lastOf("SELECT 1, a FROM t UNION ALL SELECT a > 1, 5 FROM t;"),
+        lastOf("SELECT a > 1, a FROM t UNION ALL SELECT 0, 5 FROM t UNION ALL SELECT TRUE, a FROM t;"),
+    };
+    REQUIRE(statements == std::vector<std::string>{
+                              "auto rows = storage.select(union_all(select(columns(as_optional(c(&T::a) > 1), "
+                              "&T::a)), select(columns(1, 5), from<T>())));",
+                              "auto rows = storage.select(union_all(select(columns(as_optional(c(&T::a) > 1), "
+                              "&T::b)), select(columns(1, \"z\"), from<T>())));",
+                              "auto rows = storage.select(union_all(select(columns(&T::id, as_optional(c(&T::a) > "
+                              "1))), select(columns(3, 1), from<T>())));",
+                              "auto rows = storage.select(union_all(select(columns(c(&T::a) > 1, c(&T::a) > 2)), "
+                              "select(columns(as_optional(1), as_optional(2)), from<T>())));",
+                              "auto rows = storage.select(union_all(select(columns(as_optional(1), &T::a)), "
+                              "select(columns(c(&T::a) > 1, 5))));",
+                              "auto rows = storage.select(union_all(select(columns(as_optional(c(&T::a) > 1), "
+                              "&T::a)), select(columns(0, 5), from<T>()), select(columns(as_optional(true), "
+                              "&T::a))));",
+                          });
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL|NULL,1|7,1|5,1|5",
+                                                                      "NULL|NULL,1|xyz,1|z,1|z",
+                                                                      "1|NULL,2|1,3|1,3|1",
+                                                                      "NULL|NULL,1|1,1|2,1|2",
+                                                                      "1|NULL,1|7,NULL|5,1|5",
+                                                                      "NULL|NULL,1|7,0|5,0|5,1|NULL,1|7"});
 }
 
 // The widening rule leaves an operator over a NULL test alone, and it is right to: sqlite3 3.45.1
@@ -4986,8 +5087,8 @@ TEST_CASE("runtime: a compound of three arms of one operator builds and reads ba
                               "select(as_optional(c(&User::a) * 2)), select(as_optional(c(&User::a) - 3))));",
                               "auto rows = storage.select(union_all(select(&User::a), select(c(&User::a) + 1), "
                               "select(c(&User::a) + 2)));",
-                              "auto rows = storage.select(intersect(select(c(&User::a) + 1), select(8), "
-                              "select(c(&User::a) + 1)));",
+                              "auto rows = storage.select(intersect(select(as_optional(c(&User::a) + 1)), select(8), "
+                              "select(as_optional(c(&User::a) + 1))));",
                               "auto rows = storage.select(except(select(&User::a), select(c(&User::a) + 1), "
                               "select(c(&User::a) + 2)));",
                           });
@@ -5032,10 +5133,11 @@ TEST_CASE("runtime: a compound of bitwise arms reads the whole int64 back") {
 
 // The arms left alone still compile, which is the whole reason they are left alone: an
 // `std::optional<double>` beside the `std::optional<int>` a nullable column carries has no common
-// type, and one beside the `std::optional<int>` an `&` comes out as has none either. What the first
-// pair loses by staying as written is nothing — the column's own type carries the NULL — while the
-// second pair still reads a NULL row back as 0, the hole a widening of `&` to `int64_t` in the arms
-// would have to close. Expected rows checked against sqlite3 3.51 over the same one-row `users`.
+// type. What the first pair loses by staying as written is nothing — the column's own type carries
+// the NULL. The second pair is an `int` beside a `double`, read back as the `double`: on master it
+// was left as written and read a NULL row back as 0, and now only the `double` arm is widened, which
+// the `int` arm converts to (card 684). Expected rows checked against sqlite3 3.51 over the same
+// one-row `users`.
 TEST_CASE("runtime: compound arms without one common result type are left compiling as they were") {
     const std::vector<std::string> statements{
         generate("SELECT a + 1 UNION SELECT a;"),
@@ -5043,9 +5145,11 @@ TEST_CASE("runtime: compound arms without one common result type are left compil
     };
     REQUIRE(statements == std::vector<std::string>{
                               "auto rows = storage.select(union_(select(c(&User::a) + 1), select(&User::a)));",
-                              "auto rows = storage.select(union_(select(c(&User::a) & 1), select(c(&User::a) + 1)));",
+                              "auto rows = storage.select(union_(select(c(&User::a) & 1), "
+                              "select(as_optional(c(&User::a) + 1))));",
                           });
-    REQUIRE(selectedValues(statements, "std::optional<int>", "std::nullopt") == std::vector<std::string>{"NULL", "0"});
+    REQUIRE(selectedValues(statements, "std::optional<int>", "std::nullopt") ==
+            std::vector<std::string>{"NULL", "NULL"});
     REQUIRE(selectedValues(statements, "std::optional<int>", "7") == std::vector<std::string>{"7", "1"});
 }
 

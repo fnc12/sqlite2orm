@@ -8,6 +8,7 @@
 #include <sqlite2orm/codegen.h>
 #include <sqlite2orm/utils.h>
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <utility>
@@ -322,8 +323,11 @@ namespace sqlite2orm {
                 widened = "cast<int64_t>(" + widened + ")";
                 this->context.recordComment(sourceSpanComment(kCommentBitwiseResultCast, columnExpression));
             }
-            if (widening.asOptional || (widening.asOptionalAsPlainSelect &&
-                                        selectResultNeedsAsOptional(columnExpression, selectNode, this->context))) {
+            const bool asOptionalArm =
+                std::find(widening.asOptionalArms.begin(), widening.asOptionalArms.end(), &selectNode) !=
+                widening.asOptionalArms.end();
+            if (asOptionalArm || (widening.asOptionalAsPlainSelect &&
+                                  selectResultNeedsAsOptional(columnExpression, selectNode, this->context))) {
                 widened = "as_optional(" + widened + ")";
             }
             return widened;

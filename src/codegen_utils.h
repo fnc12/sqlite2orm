@@ -1146,6 +1146,17 @@ namespace sqlite2orm {
                                      const SelectNode& selectNode,
                                      const CodeGeneratorContext& context);
     /**
+     *  `selectResultNeedsAsOptional` over one scope: `resolveColumn` answers what the emitter
+     *  writes a reference of the select the column belongs to as, which is the select this
+     *  stands in and not always the one the context holds — a scalar subquery carries a scope
+     *  of its own, and the descent into it swaps the resolver for that scope's. `readsNullExtendedRow`
+     *  answers over the same scope which references a LEFT JOIN may read as NULL.
+     */
+    bool resultNeedsAsOptional(const AstNode& astNode,
+                               const CodeGeneratorContext& context,
+                               const ReferencedColumnResolver& resolveColumn,
+                               const NullExtendedReference& readsNullExtendedRow);
+    /**
      *  The C++ type sqlite_orm reads a result column back through, spelled the way the generated
      *  code spells it, for the expressions whose type the operator, the CAST or the declaration of
      *  a built-in function alone settles — `upper(b)` is `std::string`, `length(b)` `int` — and for
@@ -1168,7 +1179,7 @@ namespace sqlite2orm {
     /**
      *  How the result columns of a compound SELECT are widened — `cast<int64_t>(...)`,
      *  `as_optional(...)` — the single home of that rule. One entry per result column position,
-     *  each widening applied in EVERY arm of that column, an entry that widens nothing included:
+     *  each widening applied in the arms it names, an entry that widens nothing included:
      *  an arm handed entries knows the caller reads its result columns back, and reports what the
      *  ordinary SELECT reports about such a column. Empty where the arms do not line up as columns.
      *  sqlite_orm reads a compound back through `std::common_type` of the types its arms come out
@@ -1190,8 +1201,15 @@ namespace sqlite2orm {
      *  a literal — every arm spelling the same expression over the same FROM clause is the same
      *  type by construction, whatever that type is, so `coalesce(a, b) UNION coalesce(a, b)` is
      *  widened like a plain `coalesce(a, b)` — by each arm, in the scope of its own FROM
-     *  (`ResultColumnWidening::asOptionalAsPlainSelect`). Any other arm leaves the column as
-     *  written, since widening one arm beside it is exactly what may have no common type.
+     *  (`ResultColumnWidening::asOptionalAsPlainSelect`). Arms of different arithmetic types — `bool`,
+     *  `int`, `int64_t`, `double`, a literal included — meet at the widest of them, and only the arms
+     *  of that type are widened: `a > 1 UNION ALL 1` is read back as the `int` of the arm `1`, which
+     *  moves to `std::optional<int>`, while the `bool` arm beside it still converts to that. Any
+     *  other arm leaves the column as written, since widening one arm beside it is exactly what may
+     *  have no common type. Arms of several columns are read back as `std::tuple` rows, which meet
+     *  only where all of them convert to one row, so there the arms of that row are widened, the
+     *  other arms converting to it without losing a value (`a > 1, a UNION ALL 1, 5` widens the
+     *  `bool`, which takes the `1`), and the columns stay as written where no arm is that row.
      *  The `cast<int64_t>` a bitwise result column needs (`selectResultNeedsIntegerCast`) follows the
      *  same rule: it changes the C++ type of the arm, so it is placed only when every arm of the
      *  column is a bitwise operator, and then in all of them, which move from `int` to `int64_t`

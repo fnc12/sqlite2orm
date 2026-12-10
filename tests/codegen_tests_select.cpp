@@ -4135,6 +4135,45 @@ TEST_CASE("codegen: a bare star over a self-join spells out the columns of every
                          "1)), join<U>(on(c(&U::TId) == alias_column<alias_a<T>>(&T::Id))));");
 }
 
+// A bare `*` over a join of different tables answers the columns of every source as well. It came
+// out as `get_all<T>(join<U>(...))`, the two columns of `t` where SQLite answers five, with no word
+// said (card 663). The star is spelled out by column, each read through its source's alias where it
+// has one, and USING or NATURAL leave out the columns they merge. A source the batch does not
+// declare keeps the star and warns. Rows checked in "runtime: a bare star over a join of different
+// tables returns the columns of every source".
+TEST_CASE("codegen: a bare star over a join of different tables spells out the columns of every source") {
+    const std::string schema = "CREATE TABLE t (\"Id\" INTEGER, [Name] TEXT, PRIMARY KEY(ID)); "
+                               "CREATE TABLE u (uid INTEGER PRIMARY KEY, TId INTEGER, Name TEXT); ";
+    const auto result = generateLastOfBatch(schema + "SELECT * FROM t JOIN u ON u.TId = t.Id;");
+    REQUIRE(result.code == "auto rows = storage.select(columns(&T::Id, &T::Name, &U::uid, &U::TId, &U::Name), "
+                           "join<U>(on(c(&U::TId) == &T::Id)));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{});
+    REQUIRE(std::none_of(result.decisionPoints.begin(), result.decisionPoints.end(), [](const DecisionPoint& point) {
+        return point.category == "api_level";
+    }));
+    REQUIRE(generateLastOfBatch(schema + "SELECT * FROM t LEFT JOIN u ON u.TId = t.Id;").code ==
+            "auto rows = storage.select(columns(&T::Id, &T::Name, &U::uid, &U::TId, &U::Name), "
+            "left_join<U>(on(c(&U::TId) == &T::Id)));");
+    REQUIRE(
+        generateLastOfBatch(schema + "SELECT * FROM t AS x JOIN u AS y ON y.TId = x.Id;").code ==
+        "auto rows = storage.select(columns(alias_column<alias_a<T>>(&T::Id), alias_column<alias_a<T>>(&T::Name), "
+        "alias_column<alias_b<U>>(&U::uid), alias_column<alias_b<U>>(&U::TId), alias_column<alias_b<U>>(&U::Name)), "
+        "join<alias_b<U>>(on(alias_column<alias_b<U>>(&U::TId) == alias_column<alias_a<T>>(&T::Id))));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT * FROM t JOIN u USING (Name);").code ==
+            "auto rows = storage.select(columns(&T::Id, &T::Name, &U::uid, &U::TId), join<U>(using_(&U::Name)));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT * FROM t NATURAL JOIN u;").code ==
+            "auto rows = storage.select(columns(&T::Id, &T::Name, &U::uid, &U::TId), natural_join<U>());");
+    REQUIRE(generateLastOfBatch(schema + "SELECT * FROM t, u WHERE u.TId = t.Id;").code ==
+            "auto rows = storage.select(columns(&T::Id, &T::Name, &U::uid, &U::TId, &U::Name), cross_join<U>(), "
+            "where(c(&U::TId) == &T::Id));");
+    // The batch declares no `v`: the star stays and says so.
+    const auto undeclared =
+        generateLastOfBatch(schema + "SELECT * FROM t JOIN u ON u.TId = t.Id JOIN v ON v.k = t.Id;");
+    REQUIRE(undeclared.code ==
+            "auto rows = storage.get_all<T>(join<U>(on(c(&U::TId) == &T::Id)), join<V>(on(c(&V::k) == &T::Id)));");
+    REQUIRE(undeclared.warnings == std::vector<CodegenWarning>{joinStarWarning(SourceLocation{1, 128}, 59)});
+}
+
 // An arm of a compound, or a subquery, spells out a bare `*` over a self-join the way the ordinary
 // SELECT does. It kept `asterisk<T>()` with the leading alias written as the plain table: two
 // columns where SQLite answers four, no warning, and beside a literal row of four the compound did

@@ -6000,6 +6000,76 @@ TEST_CASE("runtime: a bare star over a self-join returns the columns of every so
                                      "1|a|t1,2|b|t2"});
 }
 
+// A bare `*` over a join of different tables, spelled out by column (card 663): before,
+// `get_all<Users>(join<Orders>(...))` read the leading table alone, three of SQLite's seven columns.
+// USING and NATURAL leave out the column they merge, a LEFT JOIN reads NULL for the row it extends,
+// and a compound arm takes the row of seven beside a literal one. Expected rows checked against
+// sqlite3 3.51 over the same rows.
+TEST_CASE("runtime: a bare star over a join of different tables returns the columns of every source") {
+    const std::string schema(usersOrdersSchema);
+    const std::vector<CodeGenResult> results{
+        generateLastOfBatch(schema + "SELECT * FROM users JOIN orders ON orders.uid = users.id ORDER BY orders.oid;"),
+        generateLastOfBatch(schema + "SELECT * FROM users LEFT JOIN orders ON orders.uid = users.id ORDER BY users.id, "
+                                     "orders.oid;"),
+        generateLastOfBatch(schema + "SELECT * FROM users JOIN orders USING (name) ORDER BY orders.oid;"),
+        generateLastOfBatch(schema + "SELECT * FROM users NATURAL JOIN orders ORDER BY oid;"),
+        generateLastOfBatch(schema + "SELECT * FROM users u, orders o WHERE o.uid = u.id AND o.amount > 5 ORDER BY "
+                                     "o.oid;"),
+        generateLastOfBatch(schema + "SELECT * FROM orders CROSS JOIN users WHERE users.id = orders.uid AND users.id = "
+                                     "2;"),
+        generateLastOfBatch(schema + "SELECT * FROM users JOIN orders ON orders.uid = users.id WHERE orders.oid = 11 "
+                                     "UNION ALL SELECT 9, 'z', NULL, 8, 9, 'y', 1;"),
+        generateLastOfBatch(schema + "SELECT * FROM users a JOIN orders b ON id = uid ORDER BY oid;"),
+    };
+    std::vector<std::string> statements;
+    for (const CodeGenResult& result: results) {
+        REQUIRE(result.warnings == std::vector<CodegenWarning>{});
+        statements.push_back(result.code);
+    }
+    REQUIRE(
+        statements ==
+        std::vector<std::string>{
+            "auto rows = storage.select(columns(&Users::id, &Users::name, &Users::tag, &Orders::oid, &Orders::uid, "
+            "&Orders::name, &Orders::amount), join<Orders>(on(c(&Orders::uid) == &Users::id)), "
+            "order_by(&Orders::oid));",
+            "auto rows = storage.select(columns(&Users::id, &Users::name, &Users::tag, &Orders::oid, &Orders::uid, "
+            "&Orders::name, &Orders::amount), left_join<Orders>(on(c(&Orders::uid) == &Users::id)), "
+            "multi_order_by(order_by(&Users::id), order_by(&Orders::oid)));",
+            "auto rows = storage.select(columns(&Users::id, &Users::name, &Users::tag, &Orders::oid, &Orders::uid, "
+            "&Orders::amount), join<Orders>(using_(&Orders::name)), order_by(&Orders::oid));",
+            "auto rows = storage.select(columns(&Users::id, &Users::name, &Users::tag, &Orders::oid, &Orders::uid, "
+            "&Orders::amount), natural_join<Orders>(), order_by(&Orders::oid));",
+            "auto rows = storage.select(columns(alias_column<alias_a<Users>>(&Users::id), "
+            "alias_column<alias_a<Users>>(&Users::name), alias_column<alias_a<Users>>(&Users::tag), "
+            "alias_column<alias_b<Orders>>(&Orders::oid), alias_column<alias_b<Orders>>(&Orders::uid), "
+            "alias_column<alias_b<Orders>>(&Orders::name), alias_column<alias_b<Orders>>(&Orders::amount)), "
+            "from<alias_a<Users>, alias_b<Orders>>(), where(alias_column<alias_b<Orders>>(&Orders::uid) == "
+            "alias_column<alias_a<Users>>(&Users::id) and alias_column<alias_b<Orders>>(&Orders::amount) > 5), "
+            "order_by(alias_column<alias_b<Orders>>(&Orders::oid)));",
+            "auto rows = storage.select(columns(&Orders::oid, &Orders::uid, &Orders::name, &Orders::amount, "
+            "&Users::id, &Users::name, &Users::tag), cross_join<Users>(), where(c(&Users::id) == &Orders::uid and "
+            "c(&Users::id) == 2));",
+            "auto rows = storage.select(union_all(select(columns(&Users::id, &Users::name, &Users::tag, "
+            "&Orders::oid, &Orders::uid, &Orders::name, &Orders::amount), join<Orders>(on(c(&Orders::uid) == "
+            "&Users::id)), where(c(&Orders::oid) == 11)), select(columns(9, \"z\", nullptr, 8, 9, \"y\", 1))));",
+            "auto rows = storage.select(columns(alias_column<alias_a<Users>>(&Users::id), "
+            "alias_column<alias_a<Users>>(&Users::name), alias_column<alias_a<Users>>(&Users::tag), "
+            "alias_column<alias_b<Orders>>(&Orders::oid), alias_column<alias_b<Orders>>(&Orders::uid), "
+            "alias_column<alias_b<Orders>>(&Orders::name), alias_column<alias_b<Orders>>(&Orders::amount)), "
+            "join<alias_b<Orders>>(on(c(alias_column<alias_a<Users>>(&Users::id)) == "
+            "alias_column<alias_b<Orders>>(&Orders::uid))), order_by(alias_column<alias_b<Orders>>(&Orders::oid)));",
+        });
+    REQUIRE(usersOrdersRowValues(statements) ==
+            std::vector<std::string>{"1|a|t1|10|1|a|5,2|b|t2|11|2|b|7,1|a|t1|12|1|a|9",
+                                     "1|a|t1|10|1|a|5,1|a|t1|12|1|a|9,2|b|t2|11|2|b|7,3|c|NULL|NULL|NULL|NULL|NULL",
+                                     "1|a|t1|10|1|5,2|b|t2|11|2|7,1|a|t1|12|1|9",
+                                     "1|a|t1|10|1|5,2|b|t2|11|2|7,1|a|t1|12|1|9",
+                                     "2|b|t2|11|2|b|7,1|a|t1|12|1|a|9",
+                                     "11|2|b|7|2|b|t2",
+                                     "2|b|t2|11|2|b|7,9|z|NULL|8|9|y|1",
+                                     "1|a|t1|10|1|a|5,2|b|t2|11|2|b|7,1|a|t1|12|1|a|9"});
+}
+
 // The arms of a compound and a subquery over a self-join, card 658. Expected rows checked against
 // sqlite3 3.51 over the same rows; the UNION beside a literal row of six did not compile before.
 TEST_CASE("runtime: a bare star over a self-join in a compound arm or a subquery returns the columns of every source") {

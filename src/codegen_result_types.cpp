@@ -1245,8 +1245,12 @@ namespace sqlite2orm {
          */
         std::optional<std::string> generatedFunctionCallCppType(const FunctionCallNode& functionCall,
                                                                 const ReferencedColumnResolver& resolveColumn) {
-            if (functionCall.over || functionCall.filterWhere || functionCall.star) {
+            if (functionCall.over || functionCall.filterWhere) {
                 return std::nullopt;
+            }
+            if (functionCall.star) {
+                // `count<T>()` and `count()` are both typed `int`, as `count(a)` is.
+                return toLowerAscii(functionCall.name) == "count" ? std::optional<std::string>("int") : std::nullopt;
             }
             if (std::string spelledType = functionCallSpelledResultType(functionCall, resolveColumn);
                 !spelledType.empty()) {
@@ -1332,9 +1336,10 @@ namespace sqlite2orm {
             return std::nullopt;
         }
         if (dynamic_cast<const BetweenNode*>(&generatedNode) || dynamic_cast<const InNode*>(&generatedNode) ||
-            dynamic_cast<const LikeNode*>(&generatedNode) || dynamic_cast<const GlobNode*>(&generatedNode)) {
-            // `between_t`, `in_t`, `like_t`, `glob_t` and the `negated_condition_t` a NOT form
-            // comes out as are all typed `bool`.
+            dynamic_cast<const LikeNode*>(&generatedNode) || dynamic_cast<const GlobNode*>(&generatedNode) ||
+            dynamic_cast<const IsNullNode*>(&generatedNode) || dynamic_cast<const IsNotNullNode*>(&generatedNode)) {
+            // `between_t`, `in_t`, `like_t`, `glob_t`, `is_null_t`, `is_not_null_t` and the
+            // `negated_condition_t` a NOT form comes out as are all typed `bool`.
             return "bool";
         }
         if (dynamic_cast<const ExistsNode*>(&generatedNode)) {

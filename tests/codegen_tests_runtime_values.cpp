@@ -1643,7 +1643,9 @@ TEST_CASE("runtime: a CTE column over a NOT NULL column of a LEFT JOIN reads the
 // typed by the field its driving SELECT reads, so `iif(1, column<cte_0>(&U::y), "q")` was a
 // `std::string` reading that row back as "", `coalesce(column<cte_0>(&U::x) > 1, …)` a `bool` reading
 // it back as 0, and a scalar subquery over the CTE was not widened either — the same forms over
-// `t LEFT JOIN u` itself all were. Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.
+// `t LEFT JOIN u` itself all were. Nor was a correlated `c.y` read inside a scalar subquery: the
+// subquery's scope resolved the qualifier over its own FROM, which names no `c`. Expected rows
+// checked against sqlite3 3.51 over `leftJoinSchema`.
 TEST_CASE("runtime: an expression over a CTE column over a NOT NULL column of a LEFT JOIN reads the NULL back") {
     const std::string schema(leftJoinSchema);
     const auto lastOf = [&schema](std::string_view sql) {
@@ -1661,6 +1663,10 @@ TEST_CASE("runtime: an expression over a CTE column over a NOT NULL column of a 
         lastOf(std::string(cte) + "SELECT iif(1, k.y, 'q') FROM c AS k;"),
         lastOf("WITH c(m) AS (SELECT u.x FROM t LEFT JOIN u ON u.id = t.a ORDER BY t.id) "
                "SELECT coalesce(m > 1, m) FROM c;"),
+        lastOf(std::string(cte) + "SELECT (SELECT c.y FROM u) FROM c;"),
+        lastOf(std::string(cte) + "SELECT (SELECT iif(1, c.y, 'q') FROM u) FROM c;"),
+        lastOf(std::string(cte) + "SELECT (SELECT coalesce(c.x > 1, c.x) FROM u) FROM c;"),
+        lastOf(std::string(cte) + "SELECT (SELECT k.y FROM u) FROM c AS k;"),
     };
     REQUIRE(statements ==
             std::vector<std::string>{
@@ -1674,9 +1680,21 @@ TEST_CASE("runtime: an expression over a CTE column over a NOT NULL column of a 
                 "auto rows = storage.with(cte<cte_0>(\"m\").as(select(&U::x >>= c__m, left_join<U>(on(c(&U::id) == "
                 "&T::a)), order_by(&T::id))), select(as_optional(coalesce(column<cte_0>(c__m) > 1, "
                 "column<cte_0>(c__m)))));",
+                prefix + "select(as_optional(select(column<cte_0>(&U::y), from<U>())), from<cte_0>()));",
+                prefix + "select(as_optional(select(iif(1, column<cte_0>(&U::y), \"q\"), from<U>())), from<cte_0>()));",
+                prefix + "select(as_optional(select(coalesce(column<cte_0>(&U::x) > 1, column<cte_0>(&U::x)), "
+                         "from<U>())), from<cte_0>()));",
+                prefix + "select(as_optional(select(column<cte_0>(&U::y), from<U>())), from<cte_0>()));",
             });
-    REQUIRE(leftJoinRowValues(statements) ==
-            std::vector<std::string>{"NULL,yy", "NULL,1", "NULL,NULL", "NULL,yy", "NULL,1"});
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,yy",
+                                                                      "NULL,1",
+                                                                      "NULL,NULL",
+                                                                      "NULL,yy",
+                                                                      "NULL,1",
+                                                                      "NULL,yy",
+                                                                      "NULL,yy",
+                                                                      "NULL,1",
+                                                                      "NULL,yy"});
 }
 
 // Arms reading a NOT NULL field over different FROM clauses, one of them the right side of a LEFT

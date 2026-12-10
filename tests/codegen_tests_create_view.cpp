@@ -484,7 +484,8 @@ TEST_CASE("codegen: targeting C++26 drops the reflection-not-supported view warn
 // as that very type, so the field the view struct declares for it has to be that type too: the
 // select and the struct stand in one `make_view<V>(select(…))`, and the two answers come out of
 // the same function. A call the generated code spells no type for keeps the field its first
-// argument gives it, which is where every other such call stays.
+// argument gives it, which is where every other such call stays. A constant among the arguments
+// keeps the NULL out, so `coalesce(b, 1)` holds none.
 TEST_CASE("codegen: a view column over a call with a spelled result type takes that type") {
     const auto result = generateLastOfBatch(
         "CREATE TABLE t(i INTEGER, r REAL, b TEXT, bl BLOB);\n"
@@ -493,7 +494,7 @@ TEST_CASE("codegen: a view column over a call with a spelled result type takes t
     REQUIRE(result.code ==
             "struct [[= \"v\"_orm_name]] V {\n"
             "    std::optional<std::string> c1;\n"
-            "    std::optional<std::string> c2;\n"
+            "    std::string c2;\n"
             "    std::optional<std::vector<char>> c3;\n"
             "    std::optional<int64_t> c4;\n"
             "};\n"
@@ -793,7 +794,8 @@ TEST_CASE("codegen: CREATE VIEW - a field over a double-quoted name SQLite resol
 
 // The right side of a LEFT JOIN is NULL in a row with no match whatever its table declares, so a
 // field over a NOT NULL column of it is optional (card 675); the left side keeps the type its table
-// says, and so does a call SQLite answers with no NULL.
+// says, and so does a COALESCE or an IFNULL with an argument that holds no NULL — the idiom that
+// keeps the NULL of such a row out. Over the right side alone it is NULL there all the same.
 TEST_CASE("codegen: CREATE VIEW - a field over a NOT NULL column of a LEFT JOIN is optional") {
     constexpr std::string_view tables =
         "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER NOT NULL);\n"
@@ -818,5 +820,19 @@ TEST_CASE("codegen: CREATE VIEW - a field over a NOT NULL column of a LEFT JOIN 
                            "\n"
                            "auto storage = make_storage(\"\",\n"
                            "    make_view<W>(select(&U::y, left_join<T>(on(c(&T::a) == &U::id)))));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("w", 3)});
+
+    result = generateLastOfBatch(std::string(tables) +
+                                 "CREATE VIEW w AS SELECT coalesce(u.y, 'z') AS k, ifnull(u.x, 0) AS m, "
+                                 "coalesce(u.y, u.y) AS n FROM t LEFT JOIN u ON u.id = t.a;");
+    REQUIRE(result.code == "struct [[= \"w\"_orm_name]] W {\n"
+                           "    std::string k;\n"
+                           "    int64_t m = 0;\n"
+                           "    std::optional<std::string> n;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_view<W>(select(columns(coalesce(&U::y, \"z\"), ifnull(&U::x, 0), "
+                           "coalesce(&U::y, &U::y)), left_join<U>(on(c(&U::id) == &T::a)))));");
     REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("w", 3)});
 }

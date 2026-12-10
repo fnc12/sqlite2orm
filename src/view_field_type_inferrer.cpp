@@ -77,6 +77,38 @@ namespace sqlite2orm {
             case FunctionResultType::secondArgument:
                 break;
         }
+        // COALESCE and IFNULL answer NULL only where every argument is one, so a single argument
+        // holding no NULL settles the field: `coalesce(u.y, 'z')` over the right side of a LEFT
+        // JOIN is the idiom that keeps the NULL of a row with no match out, and is a
+        // `std::string` as the same call in a plain select is. Only a constant and a column are
+        // known to hold none — a call or an operator over a column of `std::optional` is NULL
+        // with it however its own type is inferred.
+        auto answersNoNull = [&]() {
+            if (lower != "coalesce" && lower != "ifnull") {
+                return false;
+            }
+            for (const auto& argument: functionCall.arguments) {
+                if (!argument) {
+                    continue;
+                }
+                const AstNode& valueNode = generatedOperandNode(*argument);
+                if (const std::optional<GeneratedValueCppType> valueType = generatedValueCppType(valueNode)) {
+                    if (*valueType != GeneratedValueCppType::null) {
+                        return true;
+                    }
+                    continue;
+                }
+                if (!dynamic_cast<const ColumnRefNode*>(&valueNode) &&
+                    !dynamic_cast<const QualifiedColumnRefNode*>(&valueNode)) {
+                    continue;
+                }
+                const std::optional<InferredFieldType> argumentType = this->infer(valueNode);
+                if (argumentType && !argumentType->nullable) {
+                    return true;
+                }
+            }
+            return false;
+        };
         // A call generated with its result type spelled out — COALESCE, IFNULL, NULLIF or
         // IIF over arguments with no common C++ type — is read back as exactly that type,
         // so the field follows it rather than the argument the call is otherwise typed
@@ -99,7 +131,7 @@ namespace sqlite2orm {
             if (readType.empty()) {
                 return deduced;
             }
-            return InferredFieldType{std::move(readType), deduced && deduced->nullable};
+            return InferredFieldType{std::move(readType), deduced && deduced->nullable && !answersNoNull()};
         };
         if (form->resultType == FunctionResultType::firstArgument) {
             // A scalar MAX or MIN is generated with its first argument cast to the common number

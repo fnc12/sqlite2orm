@@ -542,53 +542,33 @@ namespace sqlite2orm {
     }
 
     /**
-     *  The result columns a SELECT that drives no CTE is generated from. A bare `*` over a FROM
-     *  that reads one table under more than one name — `FROM users x JOIN users z ON z.id = x.id
-     *  + 1` — answers the columns of every source, two rows of the table side by side, where
-     *  `get_all<T>()` and `asterisk<T>()` read one of them alone; written that way the leading
-     *  source also lost its alias, and SQLite's four columns came out as two with no word said
-     *  (card 658). Such a star stands for the columns of every source, each written `x.col`, the
-     *  form an explicit list of them has, so the self-join keeps both of its aliases. A star over
-     *  a source whose columns the batch does not declare stays, and `warnings` says it reads the
-     *  leading source alone. Every other select keeps the result columns written: a star over a
-     *  join of different tables is `get_all<T>(join<U>(…))`, the row of the leading table.
+     *  The result columns a SELECT that drives no CTE is generated from. A bare `*` over a join
+     *  answers the columns of every source, side by side, where `get_all<T>()` and `asterisk<T>()`
+     *  read the leading source alone: `FROM users JOIN orders ON orders.uid = users.id` gave
+     *  SQLite's five columns as the two of `users` with no word said (card 663), and a self-join
+     *  — `FROM users x JOIN users z ON z.id = x.id + 1` — also lost the alias of its leading
+     *  source (card 658). Such a star stands for the columns of every source, each written
+     *  `x.col` or `t.col`, the form an explicit list of them has, so a self-join keeps both of its
+     *  aliases. A star over a source whose columns the batch does not declare — a table it does
+     *  not create, a CTE, a subquery, a table-valued function — stays, and `warnings` says it
+     *  reads the leading source alone. Every other select keeps the result columns written.
      */
     std::vector<SelectColumn> selectResultColumns(const CodeGeneratorContext& context,
                                                   const SelectNode& selectNode,
                                                   std::vector<CodegenWarning>& warnings) {
         const bool isStar = selectNode.columns.size() == 1u && !selectNode.columns.front().expression;
-        if (!isStar || !fromClauseReadsTableTwice(context, selectNode.fromClause)) {
+        if (!isStar || selectNode.fromClause.size() < 2u) {
             return selectNode.columns;
         }
         if (auto columns = bareStarColumns(context, selectNode)) {
             return std::move(*columns);
         }
         warnings.push_back(
-            sourceSpanWarning("`*` over a self-join reads a source whose columns the batch does not declare: "
+            sourceSpanWarning("`*` over a join reads a source whose columns the batch does not declare: "
                               "get_all<T>() and asterisk<T>() stand for the leading source alone, so the rows leave "
                               "out the columns of the sources joined to it",
                               selectNode));
         return selectNode.columns;
-    }
-
-    /**
-     *  Whether `fromClause` reads one table — not a CTE, a subquery or a table-valued function —
-     *  under more than one name, aliased or not.
-     */
-    bool fromClauseReadsTableTwice(const CodeGeneratorContext& context, const std::vector<FromClauseItem>& fromClause) {
-        std::unordered_set<std::string> tableKeys;
-        for (const FromClauseItem& item: fromClause) {
-            const FromTableClause& source = item.table;
-            std::string tableKey = normalizeSqlIdentifier(source.tableName);
-            if (source.derivedSelect || !source.tableFunctionArgs.empty() ||
-                context.activeCteTypedefByTableKey.contains(tableKey)) {
-                continue;
-            }
-            if (!tableKeys.insert(std::move(tableKey)).second) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /**

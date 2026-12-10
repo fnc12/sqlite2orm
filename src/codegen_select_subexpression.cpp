@@ -250,7 +250,7 @@ namespace sqlite2orm {
         // arms of a recursive CTE among them: an arm left with `asterisk<T>()` reads the leading
         // source alone and gives the compound fewer columns than the driving SELECT spelled out.
         // Every other select — an arm of a compound outside a CTE, a subquery — spells out a bare
-        // `*` over a self-join the way the ordinary SELECT does (see `selectResultColumns`).
+        // `*` over a join the way the ordinary SELECT does (see `selectResultColumns`).
         const std::vector<SelectColumn> resultColumns =
             cteBodySelect ? cteBodyResultColumns(this->context, selectNode, subWarnings)
                           : selectResultColumns(this->context, selectNode, subWarnings);

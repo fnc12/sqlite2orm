@@ -445,6 +445,14 @@ namespace sqlite2orm {
     using NullExtendedReference = std::function<bool(const AstNode&)>;
 
     /**
+     *  Whether a reference node reads the row id of its source rather than a column of it: a
+     *  `rowid`, `oid` or `_rowid_` the source declares no column of, which `resolveColumn` answers
+     *  no schema column for. The emitter writes it `rowid<T>()`, read back as an `int64_t` that
+     *  holds no NULL, while the right side of a LEFT JOIN reads it NULL in a row with no match.
+     */
+    bool readsImplicitRowId(const AstNode& node, const ReferencedColumnResolver& resolveColumn);
+
+    /**
      *  The same answer without the angle brackets — `"std::string"`, and an empty string for a
      *  call that spells no result type. This is the type the row is read back into, so it is also
      *  the type a field holding that value has to be: a view column computed with such a call is

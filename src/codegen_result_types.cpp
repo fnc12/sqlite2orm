@@ -855,7 +855,7 @@ namespace sqlite2orm {
             if (dynamic_cast<const ColumnRefNode*>(&generatedNode) ||
                 dynamic_cast<const QualifiedColumnRefNode*>(&generatedNode)) {
                 const SourceTableColumn* column = resolveColumn(generatedNode);
-                return column != nullptr && !column->nullable;
+                return column != nullptr ? !column->nullable : readsImplicitRowId(generatedNode, resolveColumn);
             }
             if (generatedResultColumnCppType(generatedNode, resolveColumn) ||
                 dynamic_cast<const CaseNode*>(&generatedNode)) {
@@ -1000,6 +1000,19 @@ namespace sqlite2orm {
 
     }  // namespace
 
+    bool readsImplicitRowId(const AstNode& node, const ReferencedColumnResolver& resolveColumn) {
+        const AstNode& valueNode = generatedOperandNode(node);
+        std::string_view columnName;
+        if (auto* qualifiedRef = dynamic_cast<const QualifiedColumnRefNode*>(&valueNode)) {
+            columnName = qualifiedRef->columnName;
+        } else if (auto* columnRef = dynamic_cast<const ColumnRefNode*>(&valueNode)) {
+            columnName = columnRef->columnName;
+        } else {
+            return false;
+        }
+        return isImplicitRowIdName(columnName) && resolveColumn(valueNode) == nullptr;
+    }
+
     bool resultNeedsAsOptional(const AstNode& astNode,
                                const CodeGeneratorContext& context,
                                const ReferencedColumnResolver& resolveColumn,
@@ -1014,8 +1027,12 @@ namespace sqlite2orm {
             // is not declared NOT NULL. The right side of a LEFT JOIN is NULL in a row with no
             // match whatever its table declares: over `FROM t LEFT JOIN u ON u.id = t.a` a NOT
             // NULL `u.y` was generated as `&U::y`, a `std::string`, and such a row read back "".
+            // So is a row id: `u.rowid` is generated as `rowid<U>()`, an `int64_t`, and a row with
+            // no match read back 0.
             const SourceTableColumn* column = resolveColumn(generatedNode);
-            return column != nullptr && !column->nullable && readsNullExtendedRow(generatedNode);
+            const bool holdsNoNull =
+                column != nullptr ? !column->nullable : readsImplicitRowId(generatedNode, resolveColumn);
+            return holdsNoNull && readsNullExtendedRow(generatedNode);
         }
         if (auto* binaryOp = dynamic_cast<const BinaryOperatorNode*>(&generatedNode)) {
             switch (binaryOp->binaryOperator) {

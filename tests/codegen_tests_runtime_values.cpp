@@ -1609,6 +1609,38 @@ TEST_CASE("runtime: a NOT NULL LEFT JOIN column of a compound over other sources
     REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"3,NULL,3", "NULL,yy"});
 }
 
+// A row id of the right side of a LEFT JOIN is NULL in a row with no match (card 680): `rowid<U>()`
+// read it back as 0, in a plain select and in an arm of a compound, and so did a scalar subquery
+// over no row and `lag` on the first row. Expected rows checked against sqlite3 3.51 over
+// `leftJoinSchema`.
+TEST_CASE("runtime: a row id of the right side of a LEFT JOIN reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT u.rowid FROM t LEFT JOIN u ON u.id = t.a ORDER BY t.id;"),
+        lastOf("SELECT u._rowid_ FROM t LEFT OUTER JOIN u ON u.id = t.a ORDER BY t.id;"),
+        lastOf("SELECT u.oid FROM t LEFT JOIN u ON u.id = t.a UNION ALL SELECT t.rowid FROM t;"),
+        lastOf("SELECT (SELECT u.rowid FROM u WHERE u.id = t.a) FROM t ORDER BY t.id;"),
+        lastOf("SELECT lag(t.rowid) OVER (ORDER BY t.id) FROM t ORDER BY t.id;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(as_optional(rowid<U>()), left_join<U>(on(c(&U::id) == &T::a)), "
+                "order_by(&T::id));",
+                "auto rows = storage.select(as_optional(_rowid_<U>()), left_outer_join<U>(on(c(&U::id) == &T::a)), "
+                "order_by(&T::id));",
+                "auto rows = storage.select(union_all(select(as_optional(oid<U>()), left_join<U>(on(c(&U::id) == "
+                "&T::a))), select(as_optional(rowid<T>()))));",
+                "auto rows = storage.select(as_optional(select(rowid<U>(), from<U>(), where(c(&U::id) == &T::a))), "
+                "from<T>(), order_by(&T::id));",
+                "auto rows = storage.select(as_optional(lag(rowid<T>()).over(order_by(&T::id))), order_by(&T::id));",
+            });
+    REQUIRE(leftJoinRowValues(statements) ==
+            std::vector<std::string>{"NULL,7", "NULL,7", "NULL,7,1,2", "NULL,7", "NULL,1"});
+}
+
 // Arms of different arithmetic types are read back through the widest of them, the `int` of a
 // literal beside a `bool`, and on master were left as written: `a > 1 UNION ALL 1` read the NULL of
 // the comparison back as 0, in the first arm and in the second (card 684). The arms of the common

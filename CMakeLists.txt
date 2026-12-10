@@ -57,6 +57,7 @@ add_library(sqlite2orm_lib
     src/codegen_operand_forms.cpp
     src/codegen_value_types.cpp
     src/codegen_result_types.cpp
+    src/codegen_compound_widening.cpp
     src/codegen_pragma_values.cpp
     src/parenthesized_condition_scope.cpp
     src/code_span_builder.cpp

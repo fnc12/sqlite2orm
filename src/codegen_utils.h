@@ -1146,6 +1146,17 @@ namespace sqlite2orm {
                                      const SelectNode& selectNode,
                                      const CodeGeneratorContext& context);
     /**
+     *  `selectResultNeedsAsOptional` over one scope: `resolveColumn` answers what the emitter
+     *  writes a reference of the select the column belongs to as, which is the select this
+     *  stands in and not always the one the context holds — a scalar subquery carries a scope
+     *  of its own, and the descent into it swaps the resolver for that scope's. `readsNullExtendedRow`
+     *  answers over the same scope which references a LEFT JOIN may read as NULL.
+     */
+    bool resultNeedsAsOptional(const AstNode& astNode,
+                               const CodeGeneratorContext& context,
+                               const ReferencedColumnResolver& resolveColumn,
+                               const NullExtendedReference& readsNullExtendedRow);
+    /**
      *  The C++ type sqlite_orm reads a result column back through, spelled the way the generated
      *  code spells it, for the expressions whose type the operator, the CAST or the declaration of
      *  a built-in function alone settles — `upper(b)` is `std::string`, `length(b)` `int` — and for

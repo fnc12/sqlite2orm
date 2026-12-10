@@ -1589,6 +1589,29 @@ TEST_CASE("runtime: a NOT NULL column of the right side of a LEFT JOIN reads the
             std::vector<std::string>{"NULL,yy", "NULL,3", "NULL,yy", "0,NULL", "NULL,3,NULL,3"});
 }
 
+// A star over the right side of a LEFT JOIN, or over a CTE reading a NOT NULL column of it, read a
+// row with no match back as 0 and "" through the fields of the struct (card 715). Expected rows
+// checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a star over the right side of a LEFT JOIN reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT u.* FROM t LEFT JOIN u ON u.id = t.a ORDER BY t.id;"),
+        lastOf("SELECT z.*, t.id FROM t LEFT JOIN u AS z ON z.id = t.a ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT u.y FROM t LEFT JOIN u ON u.id = t.a ORDER BY t.id) SELECT * FROM c;"),
+        lastOf("WITH c AS (SELECT t.id, u.y FROM t LEFT JOIN u ON u.id = t.a ORDER BY t.id) SELECT c.* FROM c;"),
+        lastOf("WITH c AS (SELECT u.* FROM t LEFT JOIN u ON u.id = t.a ORDER BY t.id), d AS (SELECT * FROM c) "
+               "SELECT * FROM d;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL|NULL|NULL,7|3|yy",
+                                                                      "NULL|NULL|NULL|1,7|3|yy|2",
+                                                                      "NULL,yy",
+                                                                      "1|NULL,2|yy",
+                                                                      "NULL|NULL|NULL,7|3|yy"});
+}
+
 // A column of a CTE whose driving SELECT reads a NOT NULL column of the right side of a LEFT JOIN
 // is NULL in a row with no match (card 675): `column<cte_0>(&U::y)` is typed by the field and read
 // that row back as "", and `as_optional(&U::y)` in the CTE names no column it is read through

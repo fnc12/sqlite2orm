@@ -98,6 +98,13 @@ namespace sqlite2orm {
         // value is read back through is the one under them.
         const AstNode& valueNode = generatedOperandNode(node);
         if (auto* qualifiedRef = dynamic_cast<const QualifiedColumnRefNode*>(&valueNode)) {
+            // A qualifier this FROM names no source by is a correlated reference, read over the
+            // query around this one: in `SELECT (SELECT c.y FROM w) FROM c` the `c.y` is the column
+            // of the outer CTE, which only the enclosing scope knows to be null-extended.
+            if (this->enclosingResolver && this->qualifierNames.find(normalizeSqlIdentifier(qualifiedRef->tableName)) ==
+                                               this->qualifierNames.end()) {
+                return this->enclosingResolver(node);
+            }
             if (const SourceTableColumn* column =
                     this->findQualified(qualifiedRef->tableName, qualifiedRef->columnName)) {
                 return column;

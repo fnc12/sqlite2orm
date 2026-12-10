@@ -3105,6 +3105,31 @@ TEST_CASE("codegen: a NOT NULL LEFT JOIN column is widened in every arm of a com
             "select(&U::x, cross_join<U>(), where(c(&U::id) == &T::a))));");
 }
 
+// A string literal arm is read back as the `std::string` a TEXT field is, so beside a NOT NULL
+// column of the right side of a LEFT JOIN it is widened with it (card 714): the arm went untyped and
+// `u.y UNION ALL 'q'` read the NULL of `u.y` back as "". Beside an arm of another type, or beside a
+// column that holds no NULL, the arms stay as written.
+TEST_CASE("codegen: a string literal arm is widened beside a NOT NULL LEFT JOIN column of a compound") {
+    constexpr std::string_view schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, s TEXT NOT NULL); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [schema](std::string_view sql) {
+        return generateLastOfBatch(std::string(schema) + std::string(sql)).code;
+    };
+    REQUIRE(lastOf("SELECT u.y FROM t LEFT JOIN u ON u.id = t.a UNION ALL SELECT 'q';") ==
+            "auto rows = storage.select(union_all(select(as_optional(&U::y), left_join<U>(on(c(&U::id) == &T::a))), "
+            "select(as_optional(\"q\"))));");
+    REQUIRE(lastOf("SELECT 'q' UNION SELECT u.y FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(union_(select(as_optional(\"q\")), "
+            "select(as_optional(&U::y), left_join<U>(on(c(&U::id) == &T::a)))));");
+    REQUIRE(lastOf("SELECT u.y, u.x FROM t LEFT JOIN u ON u.id = t.a UNION ALL SELECT 'q', 3;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(&U::y), as_optional(&U::x)), "
+            "left_join<U>(on(c(&U::id) == &T::a))), select(columns(as_optional(\"q\"), 3))));");
+    REQUIRE(lastOf("SELECT t.s FROM t UNION ALL SELECT 'q';") ==
+            "auto rows = storage.select(union_all(select(&T::s), select(\"q\")));");
+    REQUIRE(lastOf("SELECT 'p' UNION ALL SELECT 'q';") ==
+            "auto rows = storage.select(union_all(select(\"p\"), select(\"q\")));");
+}
+
 // A row id is generated as `rowid<U>()`, an `int64_t` that holds no NULL, and the right side of a
 // LEFT JOIN reads it NULL in a row with no match (card 680): `u.rowid` read such a row back as 0. It
 // is widened as a NOT NULL column is — on its own, in the arms of a compound, under a scalar

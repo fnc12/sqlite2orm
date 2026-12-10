@@ -5236,6 +5236,36 @@ TEST_CASE("codegen: a compound SELECT of mixed arithmetic arms widens the arms o
             "auto rows = storage.select(union_all(select(is(&T::a, 1)), select(2.5, from<T>())));");
 }
 
+// `is_null` and `is_not_null` are typed `bool` and `count(*)` `int`, as `a IN (1, 7)` and `count(a)`
+// are, but the arms went untyped, so the compound was left as written (card 710): `a IS NULL UNION
+// ALL length(b)` read the NULL of `length(b)` back as 0, `count(*) UNION ALL a > 1` that of the
+// comparison. The arms of the common type are widened; beside a nullable field they stay as written.
+TEST_CASE("codegen: a compound SELECT widens the arms beside an IS NULL or a count(*) arm") {
+    const std::string schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); ";
+    const auto lastCode = [&](const std::string& sql) {
+        return generateLastOfBatch(schema + sql).code;
+    };
+    REQUIRE(lastCode("SELECT a IS NULL FROM t UNION ALL SELECT length(b) FROM t;") ==
+            "auto rows = storage.select(union_all(select(is_null(&T::a)), select(as_optional(length(&T::b)))));");
+    REQUIRE(lastCode("SELECT length(b) FROM t UNION ALL SELECT a IS NULL FROM t;") ==
+            "auto rows = storage.select(union_all(select(as_optional(length(&T::b))), select(is_null(&T::a))));");
+    REQUIRE(lastCode("SELECT a IS NOT NULL FROM t UNION ALL SELECT length(b) FROM t;") ==
+            "auto rows = storage.select(union_all(select(is_not_null(&T::a)), select(as_optional(length(&T::b)))));");
+    REQUIRE(lastCode("SELECT count(*) FROM t UNION ALL SELECT a > 1 FROM t;") ==
+            "auto rows = storage.select(union_all(select(as_optional(count<T>())), select(c(&T::a) > 1)));");
+    REQUIRE(lastCode("SELECT a > 1 FROM t UNION ALL SELECT count(*) FROM t;") ==
+            "auto rows = storage.select(union_all(select(c(&T::a) > 1), select(as_optional(count<T>()))));");
+    REQUIRE(lastCode("SELECT count(*) FROM t UNION ALL SELECT length(b) FROM t;") ==
+            "auto rows = storage.select(union_all(select(as_optional(count<T>())), "
+            "select(as_optional(length(&T::b)))));");
+    REQUIRE(lastCode("SELECT a IS NULL FROM t UNION ALL SELECT a IS NOT NULL FROM t;") ==
+            "auto rows = storage.select(union_all(select(is_null(&T::a)), select(is_not_null(&T::a))));");
+    REQUIRE(lastCode("SELECT a IS NULL FROM t UNION ALL SELECT a FROM t;") ==
+            "auto rows = storage.select(union_all(select(is_null(&T::a)), select(&T::a)));");
+    REQUIRE(lastCode("SELECT count(*) FROM t UNION ALL SELECT a FROM t;") ==
+            "auto rows = storage.select(union_all(select(count<T>()), select(&T::a)));");
+}
+
 // Arms of several columns are read back as `std::tuple` rows, whose `std::common_type` in C++20 is
 // the one row the others convert to: widening each column's own common-type arms may leave none.
 // `a > 1, a UNION ALL 1, 5` widening the `1` arm reads `std::tuple<std::optional<int>, int>` beside

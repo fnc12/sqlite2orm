@@ -186,7 +186,7 @@ TEST_CASE("codegen: comma-separated FROM is cross join") {
     REQUIRE(generateFull("SELECT * FROM users, posts") ==
             CodeGenResult{"auto rows = storage.get_all<Users>(cross_join<Posts>());",
                           {apiLevelStarSelectDp(1, "Users", "cross_join<Posts>()")},
-                          {}});
+                          {joinStarWarning(SourceLocation{1, 1}, 26)}});
 }
 
 TEST_CASE("codegen: INNER JOIN ON") {
@@ -209,7 +209,7 @@ TEST_CASE("codegen: JOIN ON merges expr_style decision point with is_equal alter
     REQUIRE(generateFull("SELECT * FROM users LEFT JOIN posts ON users.id = posts.user_id") ==
             CodeGenResult{"auto rows = storage.get_all<Users>(left_join<Posts>(on(c(&Users::id) == &Posts::user_id)));",
                           std::move(joinDps),
-                          {}});
+                          {joinStarWarning(SourceLocation{1, 1}, 63)}});
 }
 
 TEST_CASE("codegen: parenthesized join in FROM") {
@@ -249,6 +249,7 @@ TEST_CASE("codegen: CROSS JOIN ON generates the constraint") {
     REQUIRE(result.code == "auto rows = storage.get_all<Users>(join<Posts>(on(c(&Users::id) == &Posts::user_id)));");
     REQUIRE(result.warnings ==
             std::vector<CodegenWarning>{
+                joinStarWarning(SourceLocation{1, 1}, 64),
                 CodegenWarning{"CROSS JOIN carrying a constraint has no sqlite_orm form; generated join<Posts>(...) "
                                "answers the same rows, but leaves SQLite free to reorder the join",
                                SourceLocation{1, 41},
@@ -281,7 +282,7 @@ TEST_CASE("codegen: CROSS JOIN ON over aliased sources generates the constraint"
 TEST_CASE("codegen: comma join ON generates the constraint") {
     auto result = generateFull("SELECT * FROM users, posts ON users.id = posts.user_id");
     REQUIRE(result.code == "auto rows = storage.get_all<Users>(join<Posts>(on(c(&Users::id) == &Posts::user_id)));");
-    REQUIRE(result.warnings == std::vector<CodegenWarning>{});
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{joinStarWarning(SourceLocation{1, 1}, 54)});
 }
 
 // `cross_join<alias_b<T>>()` writes a plain `CROSS JOIN "t"`, so an aliased source after a comma
@@ -316,7 +317,7 @@ TEST_CASE("codegen: an aliased comma source in a subquery is joined with its ali
 TEST_CASE("codegen: comma join USING generates the constraint") {
     auto result = generateFull("SELECT * FROM t1, t2 USING (a)");
     REQUIRE(result.code == "auto rows = storage.get_all<T1>(join<T2>(using_(&T2::a)));");
-    REQUIRE(result.warnings == std::vector<CodegenWarning>{});
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{joinStarWarning(SourceLocation{1, 1}, 30)});
 }
 
 // A USING names its columns with no node of its own to anchor at, so this one warns unanchored.
@@ -325,6 +326,7 @@ TEST_CASE("codegen: CROSS JOIN USING generates the constraint") {
     REQUIRE(result.code == "auto rows = storage.get_all<Users>(join<Posts>(using_(&Posts::user_id)));");
     REQUIRE(result.warnings ==
             std::vector<CodegenWarning>{
+                joinStarWarning(SourceLocation{1, 1}, 52),
                 CodegenWarning{"CROSS JOIN carrying a constraint has no sqlite_orm form; generated join<Posts>(...) "
                                "answers the same rows, but leaves SQLite free to reorder the join"}});
 }
@@ -333,9 +335,11 @@ TEST_CASE("codegen: CROSS JOIN USING multiple columns generates the constraint")
     auto result = generateFull("SELECT * FROM t1 CROSS JOIN t2 USING (a, b)");
     REQUIRE(result.code ==
             "auto rows = storage.get_all<T1>(join<T2>(on(c(&T1::a) == &T2::a and c(&T1::b) == &T2::b)));");
-    REQUIRE(result.warnings == std::vector<CodegenWarning>{CodegenWarning{
-                                   "CROSS JOIN carrying a constraint has no sqlite_orm form; generated join<T2>(...) "
-                                   "answers the same rows, but leaves SQLite free to reorder the join"}});
+    REQUIRE(result.warnings ==
+            std::vector<CodegenWarning>{
+                joinStarWarning(SourceLocation{1, 1}, 43),
+                CodegenWarning{"CROSS JOIN carrying a constraint has no sqlite_orm form; generated join<T2>(...) "
+                               "answers the same rows, but leaves SQLite free to reorder the join"}});
 }
 
 // A subquery generates its joins through a loop of its own, which reads the constraint the same way.
@@ -360,15 +364,17 @@ TEST_CASE("codegen: CROSS JOIN ON inside a subquery generates the constraint") {
 TEST_CASE("codegen: NATURAL CROSS JOIN generates natural_join and warns") {
     auto result = generateFull("SELECT * FROM users NATURAL CROSS JOIN posts");
     REQUIRE(result.code == "auto rows = storage.get_all<Users>(natural_join<Posts>());");
-    REQUIRE(result.warnings == std::vector<CodegenWarning>{CodegenWarning{
-                                   "NATURAL CROSS JOIN has no sqlite_orm form; generated natural_join<Posts>() "
-                                   "answers the same rows, but leaves SQLite free to reorder the join"}});
+    REQUIRE(result.warnings ==
+            std::vector<CodegenWarning>{
+                joinStarWarning(SourceLocation{1, 1}, 44),
+                CodegenWarning{"NATURAL CROSS JOIN has no sqlite_orm form; generated natural_join<Posts>() "
+                               "answers the same rows, but leaves SQLite free to reorder the join"}});
 }
 
 TEST_CASE("codegen: NATURAL JOIN does not warn") {
     auto result = generateFull("SELECT * FROM users NATURAL JOIN posts");
     REQUIRE(result.code == "auto rows = storage.get_all<Users>(natural_join<Posts>());");
-    REQUIRE(result.warnings == std::vector<CodegenWarning>{});
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{joinStarWarning(SourceLocation{1, 1}, 38)});
 }
 
 // A subquery generates its joins through a loop of its own, which warns the same way.
@@ -388,7 +394,7 @@ TEST_CASE("codegen: CROSS JOIN without a constraint keeps cross_join") {
     REQUIRE(generateFull("SELECT * FROM users CROSS JOIN posts") ==
             CodeGenResult{"auto rows = storage.get_all<Users>(cross_join<Posts>());",
                           {apiLevelStarSelectDp(1, "Users", "cross_join<Posts>()")},
-                          {}});
+                          {joinStarWarning(SourceLocation{1, 1}, 36)}});
 }
 
 TEST_CASE("codegen: INNER JOIN USING one column") {
@@ -4081,8 +4087,7 @@ TEST_CASE("codegen: a self-join of two aliased sources names the leading one") {
 // `get_all<T>(join<alias_b<T>>(...))`: the leading alias written as the plain table, and two columns
 // of one source where SQLite answers four (card 658). The star is spelled out by column, each read
 // through its source's alias, and USING or NATURAL leave out the columns they merge, as SQLite does.
-// A join of different tables keeps `get_all<T>()`. Rows checked in "runtime: a bare star over a
-// self-join returns the columns of every source".
+// Rows checked in "runtime: a bare star over a self-join returns the columns of every source".
 TEST_CASE("codegen: a bare star over a self-join spells out the columns of every source") {
     const std::string schema = "CREATE TABLE t (\"Id\" INTEGER, [Name] TEXT, PRIMARY KEY(ID)); "
                                "CREATE TABLE u (uid INTEGER PRIMARY KEY, TId INTEGER); ";
@@ -4128,8 +4133,6 @@ TEST_CASE("codegen: a bare star over a self-join spells out the columns of every
                          "alias_column<alias_b<T>>(&T::Name), &U::uid, &U::TId), from<alias_a<T>>(), "
                          "join<alias_b<T>>(on(alias_column<alias_b<T>>(&T::Id) == alias_column<alias_a<T>>(&T::Id) + "
                          "1)), join<U>(on(c(&U::TId) == alias_column<alias_a<T>>(&T::Id))));");
-    REQUIRE(generateLastOfBatch(schema + "SELECT * FROM t AS x JOIN u AS y ON y.TId = x.Id;").code ==
-            "auto rows = storage.get_all<T>(join<alias_b<U>>(on(alias_column<alias_b<U>>(&U::TId) == &T::Id)));");
 }
 
 // An arm of a compound, or a subquery, spells out a bare `*` over a self-join the way the ordinary
@@ -4175,12 +4178,7 @@ TEST_CASE("codegen: a bare star over a self-join in a compound arm or a subquery
     REQUIRE(undeclared.code == "auto rows = storage.select(union_all(select(asterisk<V>(), from<V>(), "
                                "join<alias_b<V>>(on(alias_column<alias_b<V>>(&V::k) == c(&V::k) + 1))), "
                                "select(columns(1, 2))));");
-    REQUIRE(undeclared.warnings ==
-            std::vector<CodegenWarning>{{"`*` over a self-join reads a source whose columns the batch does not "
-                                         "declare: get_all<T>() and asterisk<T>() stand for the leading source alone, "
-                                         "so the rows leave out the columns of the sources joined to it",
-                                         SourceLocation{1, 1},
-                                         49}});
+    REQUIRE(undeclared.warnings == std::vector<CodegenWarning>{joinStarWarning(SourceLocation{1, 1}, 49)});
 }
 
 // A USING of several columns has no sqlite_orm form and is generated as the ON it stands for, each
@@ -4297,8 +4295,11 @@ TEST_CASE("codegen: a star names the columns of its aliased leading source plain
     REQUIRE(generateLastOfBatch("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT); "
                                 "CREATE TABLE posts (user_id INTEGER, title TEXT); "
                                 "SELECT * FROM users a JOIN posts b ON id = user_id;")
-                .code == "auto rows = storage.get_all<Users>(join<alias_b<Posts>>(on(c(&Users::id) == "
-                         "alias_column<alias_b<Posts>>(&Posts::user_id))));");
+                .code ==
+            "auto rows = storage.select(columns(alias_column<alias_a<Users>>(&Users::id), "
+            "alias_column<alias_a<Users>>(&Users::name), alias_column<alias_b<Posts>>(&Posts::user_id), "
+            "alias_column<alias_b<Posts>>(&Posts::title)), join<alias_b<Posts>>(on("
+            "c(alias_column<alias_a<Users>>(&Users::id)) == alias_column<alias_b<Posts>>(&Posts::user_id))));");
 }
 
 // A self-join under two aliases: the leading one is written plainly and the other keeps its alias,
@@ -4618,12 +4619,13 @@ TEST_CASE("codegen: an enclosing NATURAL joined alias a subquery reads plainly a
     REQUIRE(result.code == "auto rows = storage.get_all<Posts>(natural_join<alias_a<Users>>(), "
                            "where(exists(select(1, where(c(&Users::id) == &Users::id)))));");
     REQUIRE(result.warnings ==
-            std::vector<CodegenWarning>{CodegenWarning{
-                "a.id is a column of an enclosing query's source that sqlite_orm writes as plain table users, and a "
-                "nearer FROM reads that table with no alias as well; SQLite resolves the generated column to the "
-                "nearer row",
-                SourceLocation{1, 93},
-                4}});
+            std::vector<CodegenWarning>{
+                joinStarWarning(SourceLocation{1, 1}, 97),
+                CodegenWarning{"a.id is a column of an enclosing query's source that sqlite_orm writes as plain table "
+                               "users, and a nearer FROM reads that table with no alias as well; SQLite resolves the "
+                               "generated column to the nearer row",
+                               SourceLocation{1, 93},
+                               4}});
 }
 
 // The same table aliased in the subquery is no shadowing, but the outer `a.id` still comes out as
@@ -4654,12 +4656,7 @@ TEST_CASE("codegen: a star reads its leading alias where the table is also read 
         return point.category == "api_level";
     }));
     // The batch declares no `users`, so the star is not spelled out by column (card 658).
-    REQUIRE(result.warnings ==
-            std::vector<CodegenWarning>{{"`*` over a self-join reads a source whose columns the batch does not "
-                                         "declare: get_all<T>() and asterisk<T>() stand for the leading source alone, "
-                                         "so the rows leave out the columns of the sources joined to it",
-                                         SourceLocation{1, 1},
-                                         51}});
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{joinStarWarning(SourceLocation{1, 1}, 51)});
     REQUIRE(generate("SELECT * FROM users a, users WHERE a.id = users.id;") ==
             "auto rows = storage.select(asterisk<alias_a<Users>>(), from<alias_a<Users>, Users>(), "
             "where(alias_column<alias_a<Users>>(&Users::id) == &Users::id));");

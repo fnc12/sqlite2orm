@@ -1297,14 +1297,16 @@ TEST_CASE("codegen: WITH reads each source of a FROM reading one CTE under sever
         REQUIRE(result.warnings == std::vector<CodegenWarning>{withWarning});
     }
     // A bare `*` reads its leading source as the plain CTE, `asterisk<cte_0>()`, and so are its
-    // columns. A join of an aliased source writes the FROM out (`joinsAliasedCteSource`).
+    // columns. A join of an aliased source writes the FROM out (`joinsAliasedCteSource`). The star
+    // reads the leading source alone, the columns of a CTE not spelled out, and says so (card 663).
     {
         const auto result = generateFull("WITH c AS (SELECT id FROM users) SELECT * FROM c x JOIN c y ON x.id < y.id;");
         REQUIRE(result.code ==
                 prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
                            "select(asterisk<cte_0>(), from<cte_0>(), join<alias_b<cte_0>>(on(column<cte_0>(&Users::id) "
                            "< alias_column<alias_b<cte_0>>(&Users::id)))));");
-        REQUIRE(result.warnings == std::vector<CodegenWarning>{withWarning});
+        REQUIRE(result.warnings ==
+                std::vector<CodegenWarning>{joinStarWarning(SourceLocation{1, 34}, 41), withWarning});
     }
     // A subquery reading the CTE once reads the plain CTE, which an aliased source of the enclosing
     // query is not: the correlated column needs no warning.

@@ -836,3 +836,51 @@ TEST_CASE("codegen: CREATE VIEW - a field over a NOT NULL column of a LEFT JOIN 
                            "coalesce(&U::y, &U::y)), left_join<U>(on(c(&U::id) == &T::a)))));");
     REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("w", 3)});
 }
+
+// A star over the right side of a LEFT JOIN, `u.*` or a bare `*`, gave the fields of `u` the types
+// its table declares, and the view read a row with no match back as 0 and "" (card 715): every one
+// of them is optional. The left side and an inner join keep the types.
+TEST_CASE("codegen: CREATE VIEW - the fields of a star over the right side of a LEFT JOIN are optional") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER NOT NULL);\n"
+                                        "CREATE TABLE u(k INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL);\n";
+    auto result = generateLastOfBatch(std::string(tables) +
+                                      "CREATE VIEW w AS SELECT t.*, z.* FROM t LEFT JOIN u AS z ON z.k = t.a;");
+    REQUIRE(result.code == "struct [[= \"w\"_orm_name]] W {\n"
+                           "    std::optional<int64_t> id;\n"
+                           "    int64_t a = 0;\n"
+                           "    std::optional<int64_t> k;\n"
+                           "    std::optional<int64_t> x;\n"
+                           "    std::optional<std::string> y;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_view<W>(select(columns(asterisk<T>(), alias_column<alias_a<U>>(&U::k), "
+                           "alias_column<alias_a<U>>(&U::x), alias_column<alias_a<U>>(&U::y)), "
+                           "left_join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::k) == &T::a)))));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("w", 3)});
+
+    result = generateLastOfBatch(std::string(tables) + "CREATE VIEW w AS SELECT * FROM t LEFT JOIN u ON u.k = t.a;");
+    REQUIRE(result.code == "struct [[= \"w\"_orm_name]] W {\n"
+                           "    std::optional<int64_t> id;\n"
+                           "    int64_t a = 0;\n"
+                           "    std::optional<int64_t> k;\n"
+                           "    std::optional<int64_t> x;\n"
+                           "    std::optional<std::string> y;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_view<W>(select(columns(&T::id, &T::a, &U::k, &U::x, &U::y), "
+                           "left_join<U>(on(c(&U::k) == &T::a)))));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("w", 3)});
+
+    result = generateLastOfBatch(std::string(tables) + "CREATE VIEW w AS SELECT u.* FROM t JOIN u ON u.k = t.a;");
+    REQUIRE(result.code == "struct [[= \"w\"_orm_name]] W {\n"
+                           "    std::optional<int64_t> k;\n"
+                           "    int64_t x = 0;\n"
+                           "    std::string y;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_view<W>(select(asterisk<U>(), join<U>(on(c(&U::k) == &T::a)))));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("w", 3)});
+}

@@ -600,11 +600,12 @@ namespace sqlite2orm {
      *  — `FROM users x JOIN users z ON z.id = x.id + 1` — also lost the alias of its leading
      *  source (card 658). Such a star stands for the columns of every source, each written
      *  `x.col` or `t.col`, the form an explicit list of them has, so a self-join keeps both of its
-     *  aliases. A star over a source whose columns the batch does not declare — a table it does
-     *  not create, a CTE, a subquery, a table-valued function — stays, and `warnings` says it
-     *  reads the leading source alone. So does a star — `u.*`, or a bare `*` over one source —
-     *  over a source whose NOT NULL columns may read NULL (see `nullExtendedStarColumns`). Every
-     *  other select keeps the result columns written.
+     *  aliases. A star — `u.*`, or a bare `*` over one source — over a source whose NOT NULL
+     *  columns may read NULL is spelled out the same way and widened column by column (see
+     *  `nullExtendedStarColumns`). A star over a source whose columns the batch does not declare
+     *  — a table it does not create, a CTE, a subquery, a table-valued function — stays, and
+     *  `warnings` says it reads the leading source alone. Every other select keeps the result
+     *  columns written.
      */
     std::vector<SelectColumn> selectResultColumns(const CodeGeneratorContext& context,
                                                   const SelectNode& selectNode,

@@ -3115,6 +3115,57 @@ TEST_CASE("codegen: a row id of the right side of a LEFT JOIN is widened") {
             "auto rows = storage.select(as_optional(lag(rowid<T>()).over(order_by(&T::id))));");
 }
 
+// The row id of an alias is no `rowid<A>()`: where its table has a rowid alias, it is written as
+// that column, `alias_column<alias_a<U>>(&U::id)`, and read back as the field `U::id` is — a
+// `std::optional<int64_t>` already, which wants no `as_optional` over a LEFT JOIN (card 680). It
+// was typed as the `int64_t` of `rowid<U>()`: the result read back a `std::optional` of a
+// `std::optional`, and beside a plain row id in a compound did not compile. A rowid alias declared
+// NOT NULL is widened as any NOT NULL column is.
+TEST_CASE("codegen: a row id of an alias of the right side of a LEFT JOIN is read as its rowid alias") {
+    constexpr std::string_view schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, t_id INTEGER, x INTEGER NOT NULL); ";
+    const auto lastOf = [schema](std::string_view sql) {
+        return generateLastOfBatch(std::string(schema) + std::string(sql)).code;
+    };
+    REQUIRE(lastOf("SELECT z.rowid FROM t LEFT JOIN u z ON z.t_id = t.id;") ==
+            "auto rows = storage.select(alias_column<alias_a<U>>(&U::id), "
+            "left_join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::t_id) == &T::id)));");
+    REQUIRE(lastOf("SELECT z.oid FROM t LEFT JOIN u z ON z.t_id = t.id;") ==
+            "auto rows = storage.select(alias_column<alias_a<U>>(&U::id), "
+            "left_join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::t_id) == &T::id)));");
+    REQUIRE(lastOf("SELECT z.rowid FROM u y LEFT JOIN u z ON z.t_id = y.id;") ==
+            "auto rows = storage.select(alias_column<alias_b<U>>(&U::id), from<alias_a<U>>(), "
+            "left_join<alias_b<U>>(on(alias_column<alias_b<U>>(&U::t_id) == alias_column<alias_a<U>>(&U::id))));");
+    REQUIRE(lastOf("SELECT z.rowid FROM t LEFT JOIN u z ON z.t_id = t.id UNION ALL SELECT 1;") ==
+            "auto rows = storage.select(union_all(select(alias_column<alias_a<U>>(&U::id), "
+            "left_join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::t_id) == &T::id))), select(1)));");
+    REQUIRE(lastOf("SELECT z.rowid, t.a > 1 FROM t LEFT JOIN u z ON z.t_id = t.id "
+                   "UNION ALL SELECT t.rowid, 1 FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(alias_column<alias_a<U>>(&U::id), "
+            "as_optional(c(&T::a) > 1)), left_join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::t_id) == &T::id))), "
+            "select(columns(rowid<T>(), 1))));");
+    REQUIRE(lastOf("SELECT rowid FROM u z UNION ALL SELECT 1;") ==
+            "auto rows = storage.select(union_all(select(alias_column<alias_a<U>>(&U::id)), select(1)));");
+
+    constexpr std::string_view notNullSchema =
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
+        "CREATE TABLE u(id INTEGER PRIMARY KEY NOT NULL, t_id INTEGER, x INTEGER NOT NULL); ";
+    const auto notNullLastOf = [notNullSchema](std::string_view sql) {
+        return generateLastOfBatch(std::string(notNullSchema) + std::string(sql)).code;
+    };
+    REQUIRE(notNullLastOf("SELECT z.rowid FROM t LEFT JOIN u z ON z.t_id = t.id;") ==
+            "auto rows = storage.select(as_optional(alias_column<alias_a<U>>(&U::id)), "
+            "left_join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::t_id) == &T::id)));");
+    REQUIRE(notNullLastOf("SELECT z._rowid_ FROM u y LEFT JOIN u z ON z.t_id = y.id;") ==
+            "auto rows = storage.select(as_optional(alias_column<alias_b<U>>(&U::id)), from<alias_a<U>>(), "
+            "left_join<alias_b<U>>(on(alias_column<alias_b<U>>(&U::t_id) == alias_column<alias_a<U>>(&U::id))));");
+    REQUIRE(notNullLastOf("SELECT z.rowid, t.a > 1 FROM t LEFT JOIN u z ON z.t_id = t.id "
+                          "UNION ALL SELECT t.rowid, 1 FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(alias_column<alias_a<U>>(&U::id)), "
+            "c(&T::a) > 1), left_join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::t_id) == &T::id))), "
+            "select(columns(as_optional(rowid<T>()), as_optional(1)))));");
+}
+
 TEST_CASE("codegen: an EXISTS argument a function is typed by carries its comment") {
     const std::string comment =
         "An EXISTS argument of a function sqlite_orm types by its arguments is generated as "

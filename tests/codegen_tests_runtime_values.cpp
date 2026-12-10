@@ -711,7 +711,8 @@ namespace {
 
     /**
      *  The schema `leftJoinRowValues` runs statements over: the columns of `u` are NOT NULL, and a
-     *  LEFT JOIN reads them back as NULL in a row of `t` with no match all the same.
+     *  LEFT JOIN reads them back as NULL in a row of `t` with no match all the same. The `id` of
+     *  either table is its rowid alias, a `std::optional<int64_t>` as the generated struct has it.
      */
     constexpr std::string_view leftJoinSchema =
         "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
@@ -733,13 +734,13 @@ namespace {
                    "#include <tuple>\n"
                    "\n"
                    "struct T {\n"
-                   "    int64_t id = 0;\n"
+                   "    std::optional<int64_t> id;\n"
                    "    std::optional<int64_t> a;\n"
                    "    std::optional<std::string> b;\n"
                    "};\n"
                    "\n"
                    "struct U {\n"
-                   "    int64_t id = 0;\n"
+                   "    std::optional<int64_t> id;\n"
                    "    int64_t x = 0;\n"
                    "    std::string y;\n"
                    "};\n"
@@ -1639,6 +1640,33 @@ TEST_CASE("runtime: a row id of the right side of a LEFT JOIN reads the NULL bac
             });
     REQUIRE(leftJoinRowValues(statements) ==
             std::vector<std::string>{"NULL,7", "NULL,7", "NULL,7,1,2", "NULL,7", "NULL,1"});
+}
+
+// The row id of an alias is written as the rowid alias of its table, `alias_column<alias_a<U>>(&U::id)`,
+// which reads a NULL back as it is (card 680): typed as the `int64_t` of `rowid<U>()`, it got an
+// `as_optional` over it, and beside a plain row id in a compound it did not compile. Expected rows
+// checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a row id of an alias of the right side of a LEFT JOIN reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT z.rowid FROM t LEFT JOIN u z ON z.id = t.a ORDER BY t.id;"),
+        lastOf("SELECT z.rowid FROM u y LEFT JOIN u z ON z.x = y.id;"),
+        lastOf("SELECT z.rowid, t.a > 1 FROM t LEFT JOIN u z ON z.id = t.a UNION ALL SELECT t.rowid, 1 FROM t;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(alias_column<alias_a<U>>(&U::id), "
+                "left_join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::id) == &T::a)), order_by(&T::id));",
+                "auto rows = storage.select(alias_column<alias_b<U>>(&U::id), from<alias_a<U>>(), "
+                "left_join<alias_b<U>>(on(alias_column<alias_b<U>>(&U::x) == alias_column<alias_a<U>>(&U::id))));",
+                "auto rows = storage.select(union_all(select(columns(alias_column<alias_a<U>>(&U::id), "
+                "as_optional(c(&T::a) > 1)), left_join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::id) == &T::a))), "
+                "select(columns(rowid<T>(), 1))));",
+            });
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,7", "NULL", "NULL|NULL,7|1,1|1,2|1"});
 }
 
 // Arms of different arithmetic types are read back through the widest of them, the `int` of a

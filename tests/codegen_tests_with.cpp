@@ -2069,15 +2069,17 @@ TEST_CASE("codegen: a star over the alias of a CTE whose columns are unnamed in 
 TEST_CASE("codegen: a CTE column over a NOT NULL column of a LEFT JOIN is widened where it is read") {
     constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT NOT NULL); "
                                         "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
-    const auto lastOf = [&tables](std::string_view sql) {
-        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
-    };
-    REQUIRE(lastOf("WITH c AS (SELECT t.a, t.b, u.y FROM t LEFT JOIN u ON u.id = t.a) "
-                   "SELECT a, b, y, coalesce(y, '-') FROM c WHERE y IS NULL;") ==
+    const auto result =
+        generateLastOfBatch(std::string(tables) + "WITH c AS (SELECT t.a, t.b, u.y FROM t LEFT JOIN u ON u.id = t.a) "
+                                                  "SELECT a, b, y, coalesce(y, '-') FROM c WHERE y IS NULL;");
+    REQUIRE(result.code ==
             "using namespace sqlite_orm::literals;\n"
             "using cte_0 = decltype(1_ctealias);\n"
             "auto rows = storage.with(cte<cte_0>().as(select(columns(&T::a, &T::b, &U::y), "
             "left_join<U>(on(c(&U::id) == &T::a)))), select(columns(column<cte_0>(&T::a), column<cte_0>(&T::b), "
             "as_optional(column<cte_0>(&U::y)), coalesce(column<cte_0>(&U::y), \"-\")), "
             "where(is_null(column<cte_0>(&U::y)))));");
+    REQUIRE(result.warnings ==
+            std::vector<CodegenWarning>{{"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, "
+                                         "and `using namespace sqlite_orm::literals` scope for `_ctealias`"}});
 }

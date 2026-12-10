@@ -1670,8 +1670,8 @@ TEST_CASE("runtime: a row id of an alias of the right side of a LEFT JOIN reads 
 }
 
 // A row id beside an INTEGER field in a compound is cast to the field's `int64_t`: `rowid<U>()` is a
-// `long long` and the field a `long` on Linux, and widened together they had no common type, so the
-// first two did not compile (card 680). Expected rows checked against sqlite3 3.51 over
+// `long long` and the field a `long` on Linux, and widened together, or side by side in a row, they
+// had no common type, and none of these compiled (card 680). Expected rows checked against sqlite3 3.51 over
 // `leftJoinSchema`.
 TEST_CASE("runtime: a row id beside an INTEGER column of a compound reads the NULL back") {
     const std::string schema(leftJoinSchema);

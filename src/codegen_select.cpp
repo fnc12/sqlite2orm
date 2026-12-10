@@ -253,7 +253,7 @@ namespace sqlite2orm {
             return SpannedCode::takenFrom(result);
         };
 
-        // A bare `*` over a self-join is generated as the columns it reads (see `selectResultColumns`).
+        // A bare `*` over a join is generated as the columns it reads (see `selectResultColumns`).
         const std::vector<SelectColumn> resultColumns = selectResultColumns(this->context, selectNode, selectWarnings);
         bool isStar = resultColumns.size() == 1 && !resultColumns.at(0).expression;
         const std::optional<std::string> starAlias =

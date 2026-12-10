@@ -43,6 +43,18 @@ namespace codegen_test_helpers {
                "column types";
     }
 
+    /**
+     *  What a bare `*` over a join of a source whose columns the batch does not declare warns,
+     *  anchored on the select it reads: the star stays and reads the leading source alone.
+     */
+    inline CodegenWarning joinStarWarning(SourceLocation location, size_t length) {
+        return CodegenWarning{"`*` over a join reads a source whose columns the batch does not declare: get_all<T>() "
+                              "and asterisk<T>() stand for the leading source alone, so the rows leave out the "
+                              "columns of the sources joined to it",
+                              location,
+                              length};
+    }
+
     std::string generate(std::string_view sql);
     CodeGenResult generateFull(std::string_view sql);
     /**

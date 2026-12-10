@@ -125,7 +125,10 @@ namespace sqlite2orm {
     std::optional<InferredFieldType> ViewFieldTypeInferrer::infer(const AstNode& node) const {
         if (auto* columnRef = dynamic_cast<const ColumnRefNode*>(&node)) {
             if (const SourceTableColumn* column = this->resolveUnqualified(columnRef->columnName)) {
-                return InferredFieldType{column->cppType, column->nullable};
+                // The right side of a LEFT JOIN is NULL in a row with no match whatever its table
+                // declares: over `FROM t LEFT JOIN u ON u.id = t.a` a NOT NULL `u.y` is NULL there,
+                // and a `std::string` field read that row back as "".
+                return InferredFieldType{column->cppType, column->nullable || this->scope.readsNullExtendedRow(node)};
             }
             // The body writes such a name as the C++ string SQLite reads it as, and the field
             // holding it is a string too: a field left to the `int` default reads that text as 0.
@@ -137,7 +140,7 @@ namespace sqlite2orm {
         if (auto* qualifiedRef = dynamic_cast<const QualifiedColumnRefNode*>(&node)) {
             if (const SourceTableColumn* column =
                     this->resolveQualified(qualifiedRef->tableName, qualifiedRef->columnName)) {
-                return InferredFieldType{column->cppType, column->nullable};
+                return InferredFieldType{column->cppType, column->nullable || this->scope.readsNullExtendedRow(node)};
             }
             return std::nullopt;
         }

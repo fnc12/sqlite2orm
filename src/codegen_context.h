@@ -452,6 +452,14 @@ namespace sqlite2orm {
          *  and `&Users::cid` names a member `Users` does not have.
          */
         std::map<std::string, std::string> cteColumnMemberByPipeKey;
+        /**
+         *  `cte|column` (normalized) of the columns of a CTE its driving SELECT reads off a NOT NULL
+         *  column of the right side of a LEFT JOIN. sqlite_orm types `column<cte_0>(&U::y)` by the
+         *  field `&U::y` is, so a row with no match comes back "" where SQLite answers NULL, and the
+         *  driving SELECT cannot widen it: `as_optional(&U::y)` there names no column the CTE is
+         *  then read through ("Column not found"). A select reading such a column widens it itself.
+         */
+        std::set<std::string> cteColumnsReadingNullExtendedRow;
         std::vector<Cpp20TableAliasDeclaration> cpp20TableAliasDeclarations;
 
         bool suppressWithCteStyleDecisionPoint = false;
@@ -817,6 +825,11 @@ namespace sqlite2orm {
          *  member of that name of the CTE's base struct. Empty when the CTE has neither.
          */
         std::string cteColumnMemberPointer(std::string_view cteKeyNorm, std::string_view columnName) const;
+        /**
+         *  Whether a reference node names a column of a CTE `cteColumnsReadingNullExtendedRow`
+         *  holds, resolved the way the emitter writes it `column<cte_0>(…)`.
+         */
+        bool readsNullExtendedCteColumn(const AstNode& node) const;
 
         void registerSourceTable(std::string_view tableName, std::vector<SourceTableColumn> columns, bool hasRowid);
 

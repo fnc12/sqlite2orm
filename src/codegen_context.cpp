@@ -103,6 +103,31 @@ namespace sqlite2orm {
         return "&" + baseIterator->second + "::" + this->structColumnMember(baseIterator->second, columnName);
     }
 
+    bool CodeGeneratorContext::readsNullExtendedCteColumn(const AstNode& node) const {
+        if (this->cteColumnsReadingNullExtendedRow.empty()) {
+            return false;
+        }
+        const AstNode& valueNode = generatedOperandNode(node);
+        std::optional<std::string> cteKey;
+        std::string_view columnName;
+        if (auto* qualifiedRef = dynamic_cast<const QualifiedColumnRefNode*>(&valueNode)) {
+            cteKey = this->qualifierCteTableKey(*qualifiedRef);
+            columnName = qualifiedRef->columnName;
+        } else if (auto* columnRef = dynamic_cast<const ColumnRefNode*>(&valueNode)) {
+            // The same order `findReferencedColumn` asks in: an alias of the result list and a
+            // correlated name are read through something other than this select's CTE.
+            columnName = columnRef->columnName;
+            if (this->activeSelectColumnAliases.contains(toLowerAscii(stripIdentifierQuotes(columnName))) ||
+                this->resultColumnAliasExpression(columnName) || this->correlatedColumnNameScope(columnName)) {
+                return false;
+            }
+            cteKey = this->implicitSingleSourceCteTypedef ? this->implicitCteFromTableKeyNorm
+                                                          : this->implicitColumnSource(columnName).cteTableKey;
+        }
+        return cteKey &&
+               this->cteColumnsReadingNullExtendedRow.contains(*cteKey + "|" + normalizeSqlIdentifier(columnName));
+    }
+
     void CodeGeneratorContext::registerSourceTable(std::string_view tableName,
                                                    std::vector<SourceTableColumn> columns,
                                                    bool hasRowid) {

@@ -1177,6 +1177,11 @@ namespace sqlite2orm {
     bool selectResultNeedsAsOptional(const AstNode& astNode,
                                      const SelectNode& selectNode,
                                      const CodeGeneratorContext& context) {
+        // A column of a CTE is typed by the field its driving SELECT reads it through, which a
+        // LEFT JOIN there may have left holding no NULL; the CTE noted which columns those are.
+        if (context.readsNullExtendedCteColumn(astNode)) {
+            return true;
+        }
         // The emitter answers which field a reference is written as; which of the sources a LEFT
         // JOIN reaches is said by the FROM clause of the select the column belongs to.
         const SelectScopeColumns scope(selectNode, context);

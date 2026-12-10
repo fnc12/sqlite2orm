@@ -367,8 +367,38 @@ namespace sqlite2orm {
             this->context.anchorCteAliasColumnMembers.assign(resultColumns.size(), std::string{});
             this->context.anchorCteColumnMembers.assign(resultColumns.size(), std::string{});
         }
+        // The driving SELECT of a CTE notes which of the CTE's columns read a NOT NULL column a
+        // LEFT JOIN leaves NULL, for the select reading the CTE to widen (see
+        // `cteColumnsReadingNullExtendedRow`). The column is named by the CTE's column list, or else
+        // by the alias or the column the result reads, as SQLite names it.
+        const auto cteColumnListIterator = this->context.cteColumnNamesByTableKey.find(this->context.anchorCteKey);
+        auto noteNullExtendedCteColumn = [&](size_t colIndex) {
+            const SelectColumn& column = resultColumns.at(colIndex);
+            const AstNode& valueNode = generatedOperandNode(*column.expression);
+            const auto* columnRef = dynamic_cast<const ColumnRefNode*>(&valueNode);
+            const auto* qualifiedRef = dynamic_cast<const QualifiedColumnRefNode*>(&valueNode);
+            if ((!columnRef && !qualifiedRef) ||
+                !selectResultNeedsAsOptional(*column.expression, selectNode, this->context)) {
+                return;
+            }
+            std::string columnName;
+            if (cteColumnListIterator != this->context.cteColumnNamesByTableKey.end()) {
+                if (colIndex >= cteColumnListIterator->second.size()) {
+                    return;
+                }
+                columnName = normalizeSqlIdentifier(cteColumnListIterator->second[colIndex]);
+            } else if (!column.alias.empty()) {
+                columnName = toLowerAscii(stripColumnAliasQuotes(column.alias));
+            } else {
+                columnName = normalizeSqlIdentifier(columnRef ? columnRef->columnName : qualifiedRef->columnName);
+            }
+            this->context.cteColumnsReadingNullExtendedRow.insert(this->context.anchorCteKey + "|" + columnName);
+        };
         auto resultColumnCode = [&](size_t colIndex) -> std::string {
             const AstNode& columnExpression = *resultColumns.at(colIndex).expression;
+            if (drivesCte) {
+                noteNullExtendedCteColumn(colIndex);
+            }
             const std::string code = cteColumnOrPlaceholder(columnExpression, expressionCode(columnExpression));
             const std::string resultColumn = colExprAsResultColumn(colIndex, code);
             if (collectsAliasColumnMembers && resultColumn == code &&

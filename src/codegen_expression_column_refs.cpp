@@ -154,7 +154,7 @@ namespace sqlite2orm {
             return CodeGenResult{function + "<" + structName + ">()", {}};
         }
         this->context.recordEmittedTableType(alias->ormAliasType);
-        if (const SourceTableColumn* rowidAlias = this->context.sourceTableRowidAlias(tableName)) {
+        if (const SourceTableColumn* rowidAlias = this->context.aliasRowIdColumn(*alias, columnName)) {
             const std::string memberPointer =
                 "&" + alias->baseStructName +
                 "::" + this->context.structColumnMember(alias->baseStructName, rowidAlias->sqlName);

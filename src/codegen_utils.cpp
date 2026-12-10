@@ -580,6 +580,13 @@ namespace sqlite2orm {
         "INTEGER or a NULL whatever its operands hold, and a CAST to INTEGER keeps both, typeof "
         "included, so the CAST widens the C++ type and leaves the value alone.";
 
+    const std::string kCommentRowIdResultCast =
+        "A row id in an arm of a compound is generated as `cast<int64_t>(rowid<T>())` where another arm "
+        "reads an INTEGER column in its place: sqlite_orm types a row id as SQLite's `sqlite_int64`, a "
+        "`long long`, and the column as `int64_t`, a `long` on Linux, and an `std::optional` or an "
+        "`std::tuple` row of either converts to the other, so the compound has no common type. A CAST "
+        "to INTEGER keeps a row id and its NULL alike, so the CAST names the C++ type alone.";
+
     const std::string kCommentExistsResultCast =
         "An EXISTS result column is generated as `cast<bool>(exists(…))`: sqlite_orm declares no "
         "result type for `exists_t`, so `select(exists(…))` does not compile. SQLite answers EXISTS "

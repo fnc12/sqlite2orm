@@ -107,6 +107,13 @@ namespace sqlite2orm {
         std::string_view sourceForAlias(std::string_view alias) const;
 
       private:
+        /**
+         *  The rowid alias the row id `columnName` of the source aliased `alias` is written as —
+         *  `CodeGeneratorContext::aliasRowIdColumn` — and `nullptr` where `alias` names no aliased
+         *  source of this FROM or the table has no rowid alias.
+         */
+        const SourceTableColumn* aliasRowIdColumn(std::string_view alias, std::string_view columnName) const;
+
         const CodeGeneratorContext& context;
         ReferencedColumnResolver enclosingResolver;
         NullExtendedReference enclosingNullExtension;
@@ -126,6 +133,8 @@ namespace sqlite2orm {
         std::set<std::string> opaqueNames;
         /** The source a reference naming no table comes out a member of, where there is one. */
         std::optional<std::string> implicitSource;
+        /** The alias the FROM gives `implicitSource`, where it gives one. */
+        std::optional<std::string> implicitSourceAlias;
     };
 
 }  // namespace sqlite2orm

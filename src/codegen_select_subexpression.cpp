@@ -322,6 +322,10 @@ namespace sqlite2orm {
             if (widening.integerCast) {
                 widened = "cast<int64_t>(" + widened + ")";
                 this->context.recordComment(sourceSpanComment(kCommentBitwiseResultCast, columnExpression));
+            } else if (std::find(widening.integerCastArms.begin(), widening.integerCastArms.end(), &selectNode) !=
+                       widening.integerCastArms.end()) {
+                widened = "cast<int64_t>(" + widened + ")";
+                this->context.recordComment(sourceSpanComment(kCommentRowIdResultCast, columnExpression));
             }
             const bool asOptionalArm =
                 std::find(widening.asOptionalArms.begin(), widening.asOptionalArms.end(), &selectNode) !=

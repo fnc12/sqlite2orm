@@ -145,6 +145,7 @@ namespace sqlite2orm {
     extern const std::string kCommentNegatedConditionCast;
     extern const std::string kCommentConcatenationCast;
     extern const std::string kCommentBitwiseResultCast;
+    extern const std::string kCommentRowIdResultCast;
     extern const std::string kCommentExistsResultCast;
     extern const std::string kCommentExistsOperandCast;
     extern const std::string kCommentExistsArgumentCast;
@@ -443,6 +444,16 @@ namespace sqlite2orm {
      *  whatever NOT NULL its table declares, so the schema alone does not say a value holds none.
      */
     using NullExtendedReference = std::function<bool(const AstNode&)>;
+
+    /**
+     *  Whether a reference node reads the row id of its source rather than a column of it: a
+     *  `rowid`, `oid` or `_rowid_` the source declares no column of, which `resolveColumn` answers
+     *  no schema column for. The emitter writes it `rowid<T>()`, read back as an `int64_t` that
+     *  holds no NULL, while the right side of a LEFT JOIN reads it NULL in a row with no match.
+     *  The row id of an alias whose table has a rowid alias is no such node: it is written as
+     *  that column, `alias_column<alias_a<U>>(&U::id)`, and `resolveColumn` answers the column.
+     */
+    bool readsImplicitRowId(const AstNode& node, const ReferencedColumnResolver& resolveColumn);
 
     /**
      *  The same answer without the angle brackets — `"std::string"`, and an empty string for a

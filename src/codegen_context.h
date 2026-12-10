@@ -877,6 +877,15 @@ namespace sqlite2orm {
         const SourceTableColumn* sourceTableRowidAlias(std::string_view tableName) const;
 
         /**
+         *  The column the row id `columnName` of the aliased source `alias` is written as, where
+         *  `columnIsImplicitRowId` and the table has a rowid alias: sqlite_orm writes no row id of
+         *  an alias, so `z.rowid` over `FROM u z` is `alias_column<alias_a<U>>(&U::id)` and reads
+         *  back what `U::id` reads. Null where the table has no rowid alias, and the reference is
+         *  `rowid<U>()` of the plain table.
+         */
+        const SourceTableColumn* aliasRowIdColumn(const TableAliasInfo& alias, std::string_view columnName) const;
+
+        /**
          *  The terms of the PRIMARY KEY of a known source table, a column once per term naming it —
          *  the parent key a foreign key stands for when it names no column of its parent. Empty for
          *  a table with no key; nullopt when the table's columns are not known at all.

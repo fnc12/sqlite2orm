@@ -57,10 +57,12 @@ namespace sqlite2orm {
          *  The C++ type an arm reads a result column back through, where it can be named. A column
          *  reference is read back as the field it names, which the arm answers over its own FROM:
          *  `u.x` over `FROM u` and over `FROM t LEFT JOIN u` is `U::x`, an `int64_t`, in both arms,
-         *  and only the second may answer NULL. A literal is read back as the C++ constant it is
-         *  generated as: `SELECT 1` beside `a > 1` is an `int` beside a `bool`. A call sqlite_orm
-         *  types as an argument carries the type of that argument: `likely(a > 1)` is a `bool`, and
-         *  so is `coalesce(a > 1, a < 0)`, whose arguments all come out as one type.
+         *  and only the second may answer NULL. A row id written `rowid<T>()` is read back as its
+         *  `int64_t`; one of an alias with a rowid alias is that column, which the resolver answers.
+         *  A literal is read back as the C++ constant it is generated as: `SELECT 1` beside `a > 1`
+         *  is an `int` beside a `bool`. A call sqlite_orm types as an argument carries the type of
+         *  that argument: `likely(a > 1)` is a `bool`, and so is `coalesce(a > 1, a < 0)`, whose
+         *  arguments all come out as one type.
          */
         std::optional<std::string> armResultCppType(const AstNode& expression,
                                                     const ReferencedColumnResolver& resolveColumn) {
@@ -72,6 +74,9 @@ namespace sqlite2orm {
                 dynamic_cast<const QualifiedColumnRefNode*>(&generatedNode)) {
                 if (const SourceTableColumn* column = resolveColumn(generatedNode)) {
                     return sourceColumnFieldCppType(*column);
+                }
+                if (readsImplicitRowId(generatedNode, resolveColumn)) {
+                    return "int64_t";
                 }
                 return std::nullopt;
             }
@@ -101,6 +106,32 @@ namespace sqlite2orm {
                 return std::nullopt;
             }
             return literalResultCppType(expression);
+        }
+
+        /**
+         *  Whether the `int64_t` `armResultCppType` names an arm by is a row id's: `rowid<T>()`, and a
+         *  call sqlite_orm types as such an argument, `likely(u.rowid)` or `coalesce(u.rowid, 0)`.
+         *  sqlite_orm reads those back as SQLite's `sqlite_int64`, a `long long`, where an INTEGER
+         *  field is an `int64_t`, a `long` on Linux.
+         */
+        bool armReadsRowIdType(const AstNode& expression, const ReferencedColumnResolver& resolveColumn) {
+            if (readsImplicitRowId(expression, resolveColumn)) {
+                return true;
+            }
+            auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedOperandNode(expression));
+            if (!functionCall) {
+                return false;
+            }
+            const std::string functionLower = toLowerAscii(functionCall->name);
+            if (functionLower != "likelihood" && functionLower != "likely" && functionLower != "unlikely" &&
+                functionLower != "coalesce" && functionLower != "ifnull") {
+                return false;
+            }
+            return std::any_of(functionCall->arguments.begin(),
+                               functionCall->arguments.end(),
+                               [&](const AstNodePointer& argument) {
+                                   return argument && armReadsRowIdType(*argument, resolveColumn);
+                               });
         }
 
         /**
@@ -299,6 +330,29 @@ namespace sqlite2orm {
                 armCppTypes.push_back(armResultCppType(columnExpression, armResolvers[armIndex]));
                 columnArmCppTypes[columnIndex].push_back(armRowCppType(columnExpression, armResolvers[armIndex]));
                 everyArmNeedsIntegerCast = everyArmNeedsIntegerCast && selectResultNeedsIntegerCast(columnExpression);
+            }
+            // A row id is named `int64_t` here like an INTEGER field, but sqlite_orm reads
+            // `rowid<T>()` back as SQLite's `sqlite_int64`, a `long long`, and the field as an
+            // `int64_t`, a `long` on Linux. The `std::optional` of either converts to the other, and
+            // so does an `std::tuple` row holding either, so `u.rowid UNION ALL u.x` widened in both
+            // arms, or `t.rowid, 1 UNION ALL t.n, 1` as it is, has no common type. Beside such a
+            // field a row id is read through `cast<int64_t>(...)`, the type it is named here, which
+            // keeps a row id and its NULL alike, and so does a call over a row id, cast whole.
+            std::vector<bool> armsReadRowIdType;
+            for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
+                armsReadRowIdType.push_back(
+                    armCppTypes[armIndex] == "int64_t" &&
+                    armReadsRowIdType(*arms[armIndex]->columns.at(columnIndex).expression, armResolvers[armIndex]));
+            }
+            bool someArmReadsIntegerField = false;
+            for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
+                someArmReadsIntegerField =
+                    someArmReadsIntegerField || (armCppTypes[armIndex] == "int64_t" && !armsReadRowIdType[armIndex]);
+            }
+            for (size_t armIndex = 0; someArmReadsIntegerField && armIndex < arms.size(); ++armIndex) {
+                if (armsReadRowIdType[armIndex]) {
+                    widenedColumns[columnIndex].integerCastArms.push_back(arms[armIndex]);
+                }
             }
             const bool everyArmTyped = std::all_of(armCppTypes.begin(), armCppTypes.end(), [](const auto& cppType) {
                 return cppType.has_value();

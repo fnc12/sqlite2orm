@@ -58,6 +58,7 @@ namespace sqlite2orm {
                 this->sourcesNullExtended.push_back(nullExtended);
                 if (firstItem) {
                     this->implicitSource = sourceName;
+                    this->implicitSourceAlias = fromItem.table.alias;
                 }
             }
             firstItem = false;
@@ -90,7 +91,11 @@ namespace sqlite2orm {
         // value is read back through is the one under them.
         const AstNode& valueNode = generatedOperandNode(node);
         if (auto* qualifiedRef = dynamic_cast<const QualifiedColumnRefNode*>(&valueNode)) {
-            return this->findQualified(qualifiedRef->tableName, qualifiedRef->columnName);
+            if (const SourceTableColumn* column =
+                    this->findQualified(qualifiedRef->tableName, qualifiedRef->columnName)) {
+                return column;
+            }
+            return this->aliasRowIdColumn(qualifiedRef->tableName, qualifiedRef->columnName);
         }
         if (auto* columnRef = dynamic_cast<const ColumnRefNode*>(&valueNode)) {
             if (this->enclosingResolver &&
@@ -114,9 +119,24 @@ namespace sqlite2orm {
             if (!this->implicitSource) {
                 return nullptr;
             }
-            return this->context.findSourceTableColumn(*this->implicitSource, columnRef->columnName);
+            if (const SourceTableColumn* column =
+                    this->context.findSourceTableColumn(*this->implicitSource, columnRef->columnName)) {
+                return column;
+            }
+            return this->implicitSourceAlias ? this->aliasRowIdColumn(*this->implicitSourceAlias, columnRef->columnName)
+                                             : nullptr;
         }
         return nullptr;
+    }
+
+    const SourceTableColumn* SelectScopeColumns::aliasRowIdColumn(std::string_view alias,
+                                                                  std::string_view columnName) const {
+        const auto aliasIterator = this->sourceByAlias.find(normalizeSqlIdentifier(alias));
+        if (aliasIterator == this->sourceByAlias.end() ||
+            !this->context.columnIsImplicitRowId(aliasIterator->second, columnName)) {
+            return nullptr;
+        }
+        return this->context.sourceTableRowidAlias(aliasIterator->second);
     }
 
     bool SelectScopeColumns::readsNullExtendedRow(const AstNode& node) const {

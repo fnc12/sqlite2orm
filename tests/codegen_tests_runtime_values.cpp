@@ -1920,6 +1920,32 @@ TEST_CASE("runtime: a compound of mixed arithmetic arms reads the NULL of any ar
                                                                       "NULL,1,2.5,2.5,NULL,3"});
 }
 
+// An IS NULL or a count(*) arm left the compound unwidened (card 710): `a IS NULL UNION ALL
+// length(b)` read the NULL of `length(b)` back as 0, `count(*) UNION ALL a > 1` that of the
+// comparison. Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a compound beside an IS NULL or a count(*) arm reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT a IS NULL FROM t UNION ALL SELECT length(b) FROM t;"),
+        lastOf("SELECT a IS NOT NULL FROM t UNION ALL SELECT length(b) FROM t;"),
+        lastOf("SELECT count(*) FROM t UNION ALL SELECT a > 1 FROM t;"),
+        lastOf("SELECT a > 1 FROM t UNION ALL SELECT count(*) FROM t;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(union_all(select(is_null(&T::a)), select(as_optional(length(&T::b)))));",
+                "auto rows = storage.select(union_all(select(is_not_null(&T::a)), "
+                "select(as_optional(length(&T::b)))));",
+                "auto rows = storage.select(union_all(select(as_optional(count<T>())), select(c(&T::a) > 1)));",
+                "auto rows = storage.select(union_all(select(c(&T::a) > 1), select(as_optional(count<T>()))));",
+            });
+    REQUIRE(leftJoinRowValues(statements) ==
+            std::vector<std::string>{"1,0,NULL,3", "0,1,NULL,3", "2,NULL,1", "NULL,1,2"});
+}
+
 // Arms of several columns are read back as one `std::tuple` row the others convert to, and the
 // column widened per arm on the first round of card 684 left none, so `a > 1, a UNION ALL 1, 5`
 // stopped compiling. The arm all the rows convert to is widened, and the NULL of the comparison

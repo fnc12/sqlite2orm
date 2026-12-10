@@ -1589,6 +1589,56 @@ TEST_CASE("runtime: a NOT NULL column of the right side of a LEFT JOIN reads the
             std::vector<std::string>{"NULL,yy", "NULL,3", "NULL,yy", "0,NULL", "NULL,3,NULL,3"});
 }
 
+// A column of a CTE whose driving SELECT reads a NOT NULL column of the right side of a LEFT JOIN
+// is NULL in a row with no match (card 675): `column<cte_0>(&U::y)` is typed by the field and read
+// that row back as "", and `as_optional(&U::y)` in the CTE names no column it is read through
+// ("Column not found"), so the select reading the CTE widens the column — through a column list,
+// an alias and a CTE reading the CTE alike. Expected rows checked against sqlite3 3.51 over
+// `leftJoinSchema`.
+TEST_CASE("runtime: a CTE column over a NOT NULL column of a LEFT JOIN reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT u.y FROM t LEFT JOIN u ON u.id = t.a ORDER BY t.id) SELECT y FROM c;"),
+        lastOf("WITH c(z) AS (SELECT x FROM t LEFT JOIN u ON u.id = t.a ORDER BY t.id) SELECT c.z FROM c;"),
+        lastOf(
+            "WITH c AS (SELECT v.y AS w FROM t LEFT JOIN u AS v ON v.id = t.a ORDER BY t.id) SELECT k.w FROM c AS k;"),
+        lastOf("WITH a AS (SELECT u.y FROM t LEFT JOIN u ON u.id = t.a ORDER BY t.id), b AS (SELECT y FROM a) "
+               "SELECT y FROM b;"),
+        lastOf("WITH c AS (SELECT u.y FROM u LEFT JOIN t ON t.a = u.id) SELECT y FROM c;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>().as(select(&U::y, left_join<U>(on(c(&U::id) == &T::a)), "
+                "order_by(&T::id))), select(as_optional(column<cte_0>(&U::y))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "constexpr auto c__z = colalias_a{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"z\").as(select(&U::x >>= c__z, left_join<U>(on(c(&U::id) == "
+                "&T::a)), order_by(&T::id))), select(as_optional(column<cte_0>(c__z))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>(&U::y).as(select(alias_column<alias_a<U>>(&U::y), "
+                "left_join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::id) == &T::a)), order_by(&T::id))), "
+                "select(as_optional(column<cte_0>(&U::y))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "using cte_1 = decltype(2_ctealias);\n"
+                "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(&U::y, left_join<U>(on(c(&U::id) "
+                "== &T::a)), order_by(&T::id))), cte<cte_1>().as(select(column<cte_0>(&U::y)))), "
+                "select(as_optional(column<cte_1>(&U::y))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>().as(select(&U::y, left_join<T>(on(c(&T::a) == &U::id)))), "
+                "select(column<cte_0>(&U::y)));",
+            });
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,yy", "NULL,3", "NULL,yy", "NULL,yy", "yy"});
+}
+
 // Arms reading a NOT NULL field over different FROM clauses, one of them the right side of a LEFT
 // JOIN, are widened together (card 669): the second arm read its NULL back as 0 and as "". Expected
 // rows checked against sqlite3 3.51 over `leftJoinSchema`.

@@ -2061,3 +2061,23 @@ TEST_CASE("codegen: a star over the alias of a CTE whose columns are unnamed in 
     REQUIRE(alone.code == prefix + "cte<cte_1>().as(select(asterisk<cte_0>()))), select(asterisk<cte_1>()));");
     REQUIRE(alone.warnings == std::vector<CodegenWarning>{{withWarning}});
 }
+
+// A CTE column its driving SELECT reads off a NOT NULL column of the right side of a LEFT JOIN is
+// widened where a select reads it as a result column (card 675), and nowhere else: a WHERE reads no
+// row back, a COALESCE answers the NULL itself, and a column whose field holds a NULL already, or one
+// of the left side, keeps its type.
+TEST_CASE("codegen: a CTE column over a NOT NULL column of a LEFT JOIN is widened where it is read") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT NOT NULL); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [&tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    REQUIRE(lastOf("WITH c AS (SELECT t.a, t.b, u.y FROM t LEFT JOIN u ON u.id = t.a) "
+                   "SELECT a, b, y, coalesce(y, '-') FROM c WHERE y IS NULL;") ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "auto rows = storage.with(cte<cte_0>().as(select(columns(&T::a, &T::b, &U::y), "
+            "left_join<U>(on(c(&U::id) == &T::a)))), select(columns(column<cte_0>(&T::a), column<cte_0>(&T::b), "
+            "as_optional(column<cte_0>(&U::y)), coalesce(column<cte_0>(&U::y), \"-\")), "
+            "where(is_null(column<cte_0>(&U::y)))));");
+}

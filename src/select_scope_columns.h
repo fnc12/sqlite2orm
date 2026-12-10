@@ -104,6 +104,12 @@ namespace sqlite2orm {
         /** The schema tables this scope reads, in FROM order — what a `SELECT *` expands over. */
         const std::vector<std::string>& sourceNames() const;
 
+        /** Whether the `sourceIndex`-th of `sourceNames` is brought in by a LEFT JOIN. */
+        bool sourceReadsNullExtendedRow(size_t sourceIndex) const;
+
+        /** Whether the source `qualifier` names — its alias, or else its name — is brought in by a LEFT JOIN. */
+        bool qualifierReadsNullExtendedRow(std::string_view qualifier) const;
+
         /** The source an alias of this scope stands for, and `alias` itself where it names none. */
         std::string_view sourceForAlias(std::string_view alias) const;
 

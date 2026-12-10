@@ -215,6 +215,14 @@ namespace sqlite2orm {
         return this->sources;
     }
 
+    bool SelectScopeColumns::sourceReadsNullExtendedRow(size_t sourceIndex) const {
+        return this->sourcesNullExtended.at(sourceIndex);
+    }
+
+    bool SelectScopeColumns::qualifierReadsNullExtendedRow(std::string_view qualifier) const {
+        return this->nullExtendedQualifierNames.contains(normalizeSqlIdentifier(qualifier));
+    }
+
     std::string_view SelectScopeColumns::sourceForAlias(std::string_view alias) const {
         const auto aliasIterator = this->sourceByAlias.find(normalizeSqlIdentifier(alias));
         return aliasIterator != this->sourceByAlias.end() ? std::string_view(aliasIterator->second) : alias;

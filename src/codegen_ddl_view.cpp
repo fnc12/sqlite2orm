@@ -171,14 +171,19 @@ namespace sqlite2orm {
             fields.push_back(std::move(field));
         };
 
-        auto expandAllColumnsOf = [&](std::string_view tableName) -> bool {
+        // A table a LEFT JOIN brings in reads NULL in every column where no row of it matches,
+        // NOT NULL ones among them, so each of its fields is optional (card 715).
+        auto expandAllColumnsOf = [&](std::string_view tableName, bool nullExtended) -> bool {
             const auto tableIterator =
                 this->context.sourceTableColumnsByNormalizedName.find(normalizeSqlIdentifier(tableName));
             if (tableIterator == this->context.sourceTableColumnsByNormalizedName.end()) {
                 return false;
             }
             for (const SourceTableColumn& column: tableIterator->second) {
-                appendField(column.sqlName, InferredFieldType{column.cppType, column.nullable}, std::nullopt, 0);
+                appendField(column.sqlName,
+                            InferredFieldType{column.cppType, column.nullable || nullExtended},
+                            std::nullopt,
+                            0);
             }
             return true;
         };
@@ -197,8 +202,10 @@ namespace sqlite2orm {
                                                  ": cannot derive view columns from SELECT *");
                         return parts;
                     }
-                    for (const std::string& tableName: inferrer.scope.sourceNames()) {
-                        if (!expandAllColumnsOf(tableName)) {
+                    const std::vector<std::string>& sourceNames = inferrer.scope.sourceNames();
+                    for (size_t sourceIndex = 0; sourceIndex < sourceNames.size(); ++sourceIndex) {
+                        const std::string& tableName = sourceNames.at(sourceIndex);
+                        if (!expandAllColumnsOf(tableName, inferrer.scope.sourceReadsNullExtendedRow(sourceIndex))) {
                             parts.warnings.push_back("CREATE VIEW " + displayName + ": columns of table `" + tableName +
                                                      "` are unknown; cannot derive view columns from SELECT *");
                             return parts;
@@ -209,7 +216,9 @@ namespace sqlite2orm {
                 if (auto* qualifiedAsterisk =
                         dynamic_cast<const QualifiedAsteriskNode*>(selectColumn.expression.get())) {
                     const std::string_view sourceTable = inferrer.scope.sourceForAlias(qualifiedAsterisk->tableName);
-                    if (!expandAllColumnsOf(sourceTable)) {
+                    if (!expandAllColumnsOf(
+                            sourceTable,
+                            inferrer.scope.qualifierReadsNullExtendedRow(qualifiedAsterisk->tableName))) {
                         parts.warnings.push_back("CREATE VIEW " + displayName + ": columns of table `" +
                                                  std::string(sourceTable) +
                                                  "` are unknown; cannot derive view columns from `.*`");

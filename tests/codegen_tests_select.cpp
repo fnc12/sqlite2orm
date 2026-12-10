@@ -3042,6 +3042,33 @@ TEST_CASE("codegen: a NOT NULL column of the right side of a LEFT JOIN is widene
             "auto rows = storage.select(&U::y, left_join<T>(on(c(&T::a) == &U::id)));");
 }
 
+// A star over the right side of a LEFT JOIN reads its NOT NULL columns as NULL in a row with no
+// match, which `asterisk<U>()` read back as 0 and "" through the fields of `U` (card 715): the star
+// stands for the columns of `u`, widened one by one. The left side and an inner join keep the star.
+TEST_CASE("codegen: a star over the right side of a LEFT JOIN is spelled out and widened") {
+    constexpr std::string_view schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [schema](std::string_view sql) {
+        return generateLastOfBatch(std::string(schema) + std::string(sql)).code;
+    };
+    REQUIRE(lastOf("SELECT u.* FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(columns(&U::id, as_optional(&U::x), as_optional(&U::y)), "
+            "left_join<U>(on(c(&U::id) == &T::a)));");
+    REQUIRE(lastOf("SELECT u.*, t.id FROM t LEFT OUTER JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(columns(&U::id, as_optional(&U::x), as_optional(&U::y), &T::id), "
+            "left_outer_join<U>(on(c(&U::id) == &T::a)));");
+    REQUIRE(lastOf("SELECT z.* FROM t LEFT JOIN u AS z ON z.id = t.a;") ==
+            "auto rows = storage.select(columns(alias_column<alias_a<U>>(&U::id), "
+            "as_optional(alias_column<alias_a<U>>(&U::x)), as_optional(alias_column<alias_a<U>>(&U::y))), "
+            "left_join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::id) == &T::a)));");
+    REQUIRE(lastOf("SELECT t.* FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(asterisk<T>(), left_join<U>(on(c(&U::id) == &T::a)));");
+    REQUIRE(lastOf("SELECT u.* FROM u LEFT JOIN t ON t.a = u.id;") ==
+            "auto rows = storage.select(asterisk<U>(), left_join<T>(on(c(&T::a) == &U::id)));");
+    REQUIRE(lastOf("SELECT u.* FROM t JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(asterisk<U>(), join<U>(on(c(&U::id) == &T::a)));");
+}
+
 // A column is typed by the field it names over the FROM of its own arm, so arms reading the same
 // field over different FROM clauses are widened together where one of them is the right side of a
 // LEFT JOIN (card 669): `u.x FROM u UNION ALL u.x FROM t LEFT JOIN u` read the NULL of the second

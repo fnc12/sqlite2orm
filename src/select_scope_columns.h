@@ -38,8 +38,8 @@ namespace sqlite2orm {
          *  `enclosingResolver`, where given, answers for the query this select is a subquery of: a
          *  name this FROM declares no column of, and a qualifier naming no source of it, is a
          *  correlated reference SQLite resolves there, and the emitter writes it a member of that
-         *  query's source. `enclosingNullExtension`
-         *  answers `readsNullExtendedRow` for such a reference the same way.
+         *  query's source. `enclosingNullExtension` answers `readsNullExtendedRow` for such a
+         *  reference the same way.
          */
         SelectScopeColumns(const SelectNode& selectNode,
                            const CodeGeneratorContext& context,

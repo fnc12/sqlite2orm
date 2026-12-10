@@ -283,8 +283,9 @@ namespace sqlite2orm {
             }
             for (const auto& column: arm->columns) {
                 // A `*` names the columns of a row rather than an expression of its own, and a row
-                // is read back through the struct it is mapped to, which holds a NULL already.
-                if (!column.expression) {
+                // is read back through the struct it is mapped to, which holds a NULL already. A
+                // `u.*` is no one column either: the arm may spell it out (`selectResultColumns`).
+                if (!column.expression || dynamic_cast<const QualifiedAsteriskNode*>(column.expression.get())) {
                     return {};
                 }
             }

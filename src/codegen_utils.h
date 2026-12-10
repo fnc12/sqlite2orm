@@ -1206,7 +1206,10 @@ namespace sqlite2orm {
      *  of that type are widened: `a > 1 UNION ALL 1` is read back as the `int` of the arm `1`, which
      *  moves to `std::optional<int>`, while the `bool` arm beside it still converts to that. Any
      *  other arm leaves the column as written, since widening one arm beside it is exactly what may
-     *  have no common type.
+     *  have no common type. Arms of several columns are read back as `std::tuple` rows, which meet
+     *  only where all of them convert to one row, so there the arms of that row are widened, the
+     *  other arms converting to it without losing a value (`a > 1, a UNION ALL 1, 5` widens the
+     *  `bool`, which takes the `1`), and the columns stay as written where no arm is that row.
      *  The `cast<int64_t>` a bitwise result column needs (`selectResultNeedsIntegerCast`) follows the
      *  same rule: it changes the C++ type of the arm, so it is placed only when every arm of the
      *  column is a bitwise operator, and then in all of them, which move from `int` to `int64_t`

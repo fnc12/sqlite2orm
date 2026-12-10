@@ -4967,6 +4967,49 @@ TEST_CASE("codegen: a compound SELECT of mixed arithmetic arms widens the arms o
             "auto rows = storage.select(union_all(select(is(&T::a, 1)), select(2.5, from<T>())));");
 }
 
+// Arms of several columns are read back as `std::tuple` rows, whose `std::common_type` in C++20 is
+// the one row the others convert to: widening each column's own common-type arms may leave none.
+// `a > 1, a UNION ALL 1, 5` widening the `1` arm reads `std::tuple<std::optional<int>, int>` beside
+// `std::tuple<bool, std::optional<int64_t>>`, neither converting to the other, which compiled on
+// master. One arm is widened instead, the row the others convert to without losing a value; with
+// none, the columns stay as written, as on master (card 684).
+TEST_CASE("codegen: a compound SELECT of several columns widens the arm all its rows convert to") {
+    const std::string schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); ";
+    const auto lastCode = [&](const std::string& sql) {
+        return generateLastOfBatch(schema + sql).code;
+    };
+    REQUIRE(lastCode("SELECT a > 1, a FROM t UNION ALL SELECT 1, 5 FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(c(&T::a) > 1), &T::a)), "
+            "select(columns(1, 5), from<T>())));");
+    REQUIRE(lastCode("SELECT a > 1, b FROM t UNION ALL SELECT 1, 'z' FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(c(&T::a) > 1), &T::b)), "
+            "select(columns(1, \"z\"), from<T>())));");
+    REQUIRE(lastCode("SELECT id, a > 1 FROM t UNION ALL SELECT 3, 1 FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(&T::id, as_optional(c(&T::a) > 1))), "
+            "select(columns(3, 1), from<T>())));");
+    // Each column's own common type leaves a row the others convert to: the `int` arm is widened.
+    REQUIRE(lastCode("SELECT a > 1, a > 2 FROM t UNION ALL SELECT 1, 2 FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(c(&T::a) > 1, c(&T::a) > 2)), "
+            "select(columns(as_optional(1), as_optional(2)), from<T>())));");
+    REQUIRE(lastCode("SELECT 1, a FROM t UNION ALL SELECT a > 1, 5 FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(1), &T::a)), "
+            "select(columns(c(&T::a) > 1, 5))));");
+    // Three arms: `0` and TRUE are whole as a `bool`, and so is a `bool` arm of its own.
+    REQUIRE(lastCode("SELECT a > 1, a FROM t UNION ALL SELECT 0, 5 FROM t UNION ALL SELECT TRUE, a FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(c(&T::a) > 1), &T::a)), "
+            "select(columns(0, 5), from<T>()), select(columns(as_optional(true), &T::a))));");
+    REQUIRE(lastCode("SELECT a > 1, a FROM t UNION ALL SELECT 1, 5 FROM t UNION ALL SELECT a > 2, a FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(c(&T::a) > 1), &T::a)), "
+            "select(columns(1, 5), from<T>()), select(columns(as_optional(c(&T::a) > 2), &T::a))));");
+    // `5` and `2` read back as a `bool` come back as 1, so no arm is the row to widen.
+    REQUIRE(lastCode("SELECT a > 1, a FROM t UNION ALL SELECT 5, 5 FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(c(&T::a) > 1, &T::a)), "
+            "select(columns(5, 5), from<T>())));");
+    REQUIRE(lastCode("SELECT a > 1, a FROM t UNION ALL SELECT 1, 5 FROM t UNION ALL SELECT 2, a FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(c(&T::a) > 1, &T::a)), "
+            "select(columns(1, 5), from<T>()), select(columns(2, &T::a))));");
+}
+
 // A call is typed by the function and its arguments, which this layer does not name, so on master a
 // compound of calls was left as written and `SELECT length(a) FROM users UNION SELECT length(a) FROM
 // users` read a NULL row back as 0 where sqlite3 3.51 answers NULL. Arms spelling the same

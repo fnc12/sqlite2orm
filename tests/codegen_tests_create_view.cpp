@@ -790,3 +790,33 @@ TEST_CASE("codegen: CREATE VIEW - a field over a double-quoted name SQLite resol
                 {"view w: type of column `k` could not be inferred; defaulting to int", SourceLocation{1, 25}, 5},
                 cpp26ViewWarning("w", 1)});
 }
+
+// The right side of a LEFT JOIN is NULL in a row with no match whatever its table declares, so a
+// field over a NOT NULL column of it is optional (card 675); the left side keeps the type its table
+// says, and so does a call SQLite answers with no NULL.
+TEST_CASE("codegen: CREATE VIEW - a field over a NOT NULL column of a LEFT JOIN is optional") {
+    constexpr std::string_view tables =
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER NOT NULL);\n"
+        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL);\n";
+    auto result = generateLastOfBatch(std::string(tables) +
+                                      "CREATE VIEW w AS SELECT t.a, u.x, y FROM t LEFT JOIN u ON u.id = t.a;");
+    REQUIRE(result.code == "struct [[= \"w\"_orm_name]] W {\n"
+                           "    int64_t a = 0;\n"
+                           "    std::optional<int64_t> x;\n"
+                           "    std::optional<std::string> y;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_view<W>(select(columns(&T::a, &U::x, &U::y), "
+                           "left_join<U>(on(c(&U::id) == &T::a)))));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("w", 3)});
+
+    result = generateLastOfBatch(std::string(tables) + "CREATE VIEW w AS SELECT u.y FROM u LEFT JOIN t ON t.a = u.id;");
+    REQUIRE(result.code == "struct [[= \"w\"_orm_name]] W {\n"
+                           "    std::string y;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_view<W>(select(&U::y, left_join<T>(on(c(&T::a) == &U::id)))));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("w", 3)});
+}

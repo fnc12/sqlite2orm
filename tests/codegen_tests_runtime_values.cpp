@@ -6185,6 +6185,62 @@ TEST_CASE("runtime: a view field over a COALESCE of an integer and a REAL reads 
                             "};") == std::vector<std::string>{"2", "3"});
 }
 
+// A view field over a NOT NULL column of the right side of a LEFT JOIN is NULL in a row with no
+// match (card 675): `std::string k` read that row back as "" and `int64_t k` as 0. Over t = (1, NULL,
+// NULL), (2, 7, 'xyz') and u = (7, 3, 'yy') sqlite3 3.51.0 answers NULL,yy for `u.y` and for `v.y` of
+// an alias, and NULL,3 for the unqualified `x`.
+TEST_CASE("runtime: a view field over a NOT NULL column of a LEFT JOIN reads the NULL back") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    constexpr std::string_view rows = " INSERT INTO t VALUES (1, NULL, NULL), (2, 7, 'xyz'); "
+                                      "INSERT INTO u VALUES (7, 3, 'yy');";
+    struct Case {
+        std::string_view view;
+        std::string viewStruct;
+        std::string mapping;
+        std::vector<std::string> values;
+    };
+    const std::vector<Case> cases{
+        {"CREATE VIEW w AS SELECT u.y AS k FROM t LEFT JOIN u ON u.id = t.a;",
+         "struct [[= \"w\"_orm_name]] W {\n"
+         "    std::optional<std::string> k;\n"
+         "};",
+         "make_view<W>(select(&U::y, left_join<U>(on(c(&U::id) == &T::a))))",
+         {"NULL", "yy"}},
+        {"CREATE VIEW w AS SELECT x AS k FROM t LEFT JOIN u ON u.id = t.a;",
+         "struct [[= \"w\"_orm_name]] W {\n"
+         "    std::optional<int64_t> k;\n"
+         "};",
+         "make_view<W>(select(&U::x, left_join<U>(on(c(&U::id) == &T::a))))",
+         {"NULL", "3"}},
+        {"CREATE VIEW w AS SELECT v.y AS k FROM t LEFT OUTER JOIN u AS v ON v.id = t.a;",
+         "struct [[= \"w\"_orm_name]] W {\n"
+         "    std::optional<std::string> k;\n"
+         "};",
+         "make_view<W>(select(alias_column<alias_a<U>>(&U::y), "
+         "left_outer_join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::id) == &T::a))))",
+         {"NULL", "yy"}},
+    };
+    for (const Case& viewCase: cases) {
+        const std::string schema = std::string(tables) + std::string(viewCase.view);
+        const auto result = generateLastOfBatch(schema);
+        REQUIRE(result.code == viewCase.viewStruct +
+                                   "\n"
+                                   "\n"
+                                   "auto storage = make_storage(\"\",\n"
+                                   "    " +
+                                   viewCase.mapping + ");");
+        REQUIRE(viewFieldValues(schema + std::string(rows), viewCase.viewStruct) == viewCase.values);
+    }
+
+    // What the field the schema types reads back: the row with no match is "".
+    REQUIRE(viewFieldValues(std::string(tables) + "CREATE VIEW w AS SELECT u.y AS k FROM t LEFT JOIN u ON u.id = t.a;" +
+                                std::string(rows),
+                            "struct [[= \"w\"_orm_name]] W {\n"
+                            "    std::string k;\n"
+                            "};") == std::vector<std::string>{"", "yy"});
+}
+
 // A double-quoted name no column of a CTE answers is the string SQLite reads it as (card 608):
 // over a = 1, 2, 3 sqlite3 3.51.0 answers abc,abc,abc / rowid,rowid,rowid / 1,2,3 / a,a,a below.
 // The name used to be written a member `Users` does not declare, and nothing compiled.

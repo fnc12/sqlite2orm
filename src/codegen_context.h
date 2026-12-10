@@ -452,6 +452,16 @@ namespace sqlite2orm {
          *  and `&Users::cid` names a member `Users` does not have.
          */
         std::map<std::string, std::string> cteColumnMemberByPipeKey;
+        /**
+         *  `cte|column` (normalized) → the field a column of a CTE is read through, for the columns
+         *  its driving SELECT reads off a NOT NULL column of the right side of a LEFT JOIN.
+         *  sqlite_orm types `column<cte_0>(&U::y)` by the field `&U::y` is, so a row with no match
+         *  comes back "" where SQLite answers NULL, and the driving SELECT cannot widen it:
+         *  `as_optional(&U::y)` there names no column the CTE is then read through ("Column not
+         *  found"). A select reading such a column resolves it to that field and takes it for one
+         *  a LEFT JOIN null-extends, so it widens the column and every expression over it itself.
+         */
+        std::map<std::string, SourceTableColumn> nullExtendedCteColumns;
         std::vector<Cpp20TableAliasDeclaration> cpp20TableAliasDeclarations;
 
         bool suppressWithCteStyleDecisionPoint = false;
@@ -817,6 +827,16 @@ namespace sqlite2orm {
          *  member of that name of the CTE's base struct. Empty when the CTE has neither.
          */
         std::string cteColumnMemberPointer(std::string_view cteKeyNorm, std::string_view columnName) const;
+        /**
+         *  The field a column `nullExtendedCteColumns` holds is read through, and `nullptr` for any
+         *  other column — of the CTE keyed `cteKeyNorm`.
+         */
+        const SourceTableColumn* nullExtendedCteColumn(std::string_view cteKeyNorm, std::string_view columnName) const;
+        /**
+         *  `nullExtendedCteColumn` for a reference node, resolved the way the emitter writes it
+         *  `column<cte_0>(…)` in the select being generated.
+         */
+        const SourceTableColumn* nullExtendedCteColumn(const AstNode& node) const;
 
         void registerSourceTable(std::string_view tableName, std::vector<SourceTableColumn> columns, bool hasRowid);
 

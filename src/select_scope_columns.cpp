@@ -49,6 +49,10 @@ namespace sqlite2orm {
             // `scopeDeclaresColumn` reads the columns of a CTE by its key.
             this->columnNameScope.columnSources->push_back(
                 ColumnSource{{}, std::nullopt, cte ? std::optional<std::string>(sourceKey) : std::nullopt});
+            if (cte) {
+                this->cteSources.push_back(sourceKey);
+                this->cteByQualifier[qualifierName] = sourceKey;
+            }
             if (opaque) {
                 if (!sourceKey.empty()) {
                     this->opaqueNames.insert(sourceKey);
@@ -68,6 +72,9 @@ namespace sqlite2orm {
     const SourceTableColumn* SelectScopeColumns::findQualified(std::string_view tableOrAlias,
                                                                std::string_view columnName) const {
         const std::string key = normalizeSqlIdentifier(tableOrAlias);
+        if (const auto cteIterator = this->cteByQualifier.find(key); cteIterator != this->cteByQualifier.end()) {
+            return this->context.nullExtendedCteColumn(cteIterator->second, columnName);
+        }
         if (this->opaqueNames.find(key) != this->opaqueNames.end()) {
             return nullptr;
         }
@@ -91,6 +98,13 @@ namespace sqlite2orm {
         // value is read back through is the one under them.
         const AstNode& valueNode = generatedOperandNode(node);
         if (auto* qualifiedRef = dynamic_cast<const QualifiedColumnRefNode*>(&valueNode)) {
+            // A qualifier this FROM names no source by is a correlated reference, read over the
+            // query around this one: in `SELECT (SELECT c.y FROM w) FROM c` the `c.y` is the column
+            // of the outer CTE, which only the enclosing scope knows to be null-extended.
+            if (this->enclosingResolver && this->qualifierNames.find(normalizeSqlIdentifier(qualifiedRef->tableName)) ==
+                                               this->qualifierNames.end()) {
+                return this->enclosingResolver(node);
+            }
             if (const SourceTableColumn* column =
                     this->findQualified(qualifiedRef->tableName, qualifiedRef->columnName)) {
                 return column;
@@ -115,6 +129,9 @@ namespace sqlite2orm {
             }
             if (declared) {
                 return declared;
+            }
+            if (const SourceTableColumn* cteColumn = this->nullExtendedCteColumn(columnRef->columnName)) {
+                return cteColumn;
             }
             if (!this->implicitSource) {
                 return nullptr;
@@ -146,6 +163,11 @@ namespace sqlite2orm {
             if (this->qualifierNames.find(key) == this->qualifierNames.end()) {
                 return this->enclosingNullExtension && this->enclosingNullExtension(node);
             }
+            if (const auto cteIterator = this->cteByQualifier.find(key);
+                cteIterator != this->cteByQualifier.end() &&
+                this->context.nullExtendedCteColumn(cteIterator->second, qualifiedRef->columnName)) {
+                return true;
+            }
             return this->nullExtendedQualifierNames.find(key) != this->nullExtendedQualifierNames.end();
         }
         if (auto* columnRef = dynamic_cast<const ColumnRefNode*>(&valueNode)) {
@@ -162,9 +184,21 @@ namespace sqlite2orm {
                     declaredNullExtended = this->sourcesNullExtended[sourceIndex];
                 }
             }
+            if (!declaredNullExtended && this->nullExtendedCteColumn(columnRef->columnName)) {
+                return true;
+            }
             return declaredNullExtended.value_or(false);
         }
         return false;
+    }
+
+    const SourceTableColumn* SelectScopeColumns::nullExtendedCteColumn(std::string_view columnName) const {
+        for (const std::string& cteKey: this->cteSources) {
+            if (const SourceTableColumn* column = this->context.nullExtendedCteColumn(cteKey, columnName)) {
+                return column;
+            }
+        }
+        return nullptr;
     }
 
     bool SelectScopeColumns::readsAsStringLiteral(std::string_view columnName) const {

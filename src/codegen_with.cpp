@@ -133,6 +133,7 @@ namespace sqlite2orm {
                 context->cteResultColumnNamesByTableKey.clear();
                 context->cteKeysNamingEveryColumn.clear();
                 context->cteColumnMemberByPipeKey.clear();
+                context->nullExtendedCteColumns.clear();
                 context->activeWithCteStyle.reset();
                 context->withCteLegacyColVarByPipeKey.clear();
                 context->withCteCpp20MonikerVarByCteKey.clear();
@@ -275,6 +276,7 @@ namespace sqlite2orm {
         this->context.cteResultColumnNamesByTableKey.clear();
         this->context.cteKeysNamingEveryColumn.clear();
         this->context.cteColumnMemberByPipeKey.clear();
+        this->context.nullExtendedCteColumns.clear();
         for (size_t cteIndex = 0; cteIndex < ctes.size(); ++cteIndex) {
             const std::string cteKey = normalizeSqlIdentifier(ctes[cteIndex].cteName);
             if (!cteColumnLists[cteIndex].names.empty()) {

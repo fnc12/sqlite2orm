@@ -329,6 +329,71 @@ namespace sqlite2orm {
         }
 
         /**
+         *  The columns of CTE `source` the batch names every one of, each a reference qualified by
+         *  `qualifier` and spanning `spanNode`; nothing where it does not name them all.
+         */
+        std::optional<std::vector<SelectColumn>> cteSourceColumns(const CodeGeneratorContext& context,
+                                                                  const FromTableClause& source,
+                                                                  std::string_view qualifier,
+                                                                  const AstNode& spanNode) {
+            const std::string sourceKey = normalizeSqlIdentifier(source.tableName);
+            if (!context.cteKeysNamingEveryColumn.contains(sourceKey)) {
+                return std::nullopt;
+            }
+            const auto listIterator = context.cteColumnNamesByTableKey.find(sourceKey);
+            const std::vector<std::string>& names = listIterator != context.cteColumnNamesByTableKey.end()
+                                                        ? listIterator->second
+                                                        : context.cteResultColumnNamesByTableKey.at(sourceKey);
+            std::vector<SelectColumn> columns;
+            for (const std::string& name: names) {
+                auto reference = std::make_shared<QualifiedColumnRefNode>(qualifier, name, spanNode.location);
+                reference->sourceSpan = spanNode.sourceSpan;
+                columns.push_back(SelectColumn{std::move(reference), ""});
+            }
+            return columns;
+        }
+
+        /**
+         *  Whether CTE `source` reads a column off the right side of a LEFT JOIN that the schema
+         *  declares NOT NULL (`CodeGeneratorContext::nullExtendedCteColumns`).
+         */
+        bool cteReadsNullExtendedRow(const CodeGeneratorContext& context, const FromTableClause& source) {
+            const std::string prefix = normalizeSqlIdentifier(source.tableName) + "|";
+            const auto iterator = context.nullExtendedCteColumns.lower_bound(prefix);
+            return iterator != context.nullExtendedCteColumns.end() && iterator->first.starts_with(prefix);
+        }
+
+        /**
+         *  The columns a star over FROM item `item` reads, where a row may come back NULL in a
+         *  column the schema declares NOT NULL: a table a LEFT JOIN brings in, or a CTE that reads
+         *  such a column. `asterisk<U>()` and `asterisk<cte_0>()` read the row into the fields of
+         *  the struct, so `SELECT u.* FROM t LEFT JOIN u ON u.id = t.a` read a row with no match
+         *  as `NULL, 0, ""` where SQLite answers `NULL, NULL, NULL` (card 715). Each column,
+         *  written `u.col`, is widened the way an explicit list of them is. `star` is the `u.*`
+         *  the columns span, or the whole `selectNode` for a bare `*`. Nothing for any other
+         *  source, or where the batch does not declare the columns.
+         */
+        std::optional<std::vector<SelectColumn>> nullExtendedStarColumns(const CodeGeneratorContext& context,
+                                                                         const SelectNode& selectNode,
+                                                                         const FromClauseItem& item,
+                                                                         const QualifiedAsteriskNode* star) {
+            const FromTableClause& source = item.table;
+            if (source.derivedSelect || !source.tableFunctionArgs.empty()) {
+                return std::nullopt;
+            }
+            const std::string qualifier = star ? star->tableName : source.alias ? *source.alias : source.tableName;
+            const AstNode& spanNode = star ? static_cast<const AstNode&>(*star) : selectNode;
+            if (context.activeCteTypedefByTableKey.contains(normalizeSqlIdentifier(source.tableName))) {
+                return cteReadsNullExtendedRow(context, source) ? cteSourceColumns(context, source, qualifier, spanNode)
+                                                                : std::nullopt;
+            }
+            const bool nullExtended = item.leadingJoin == JoinKind::leftJoin ||
+                                      item.leadingJoin == JoinKind::leftOuterJoin ||
+                                      item.leadingJoin == JoinKind::naturalLeftJoin;
+            return nullExtended ? qualifiedSourceColumns(context, selectNode, source, qualifier, star) : std::nullopt;
+        }
+
+        /**
          *  The columns a bare `*` of `selectNode` reads: every source of the FROM by its alias or
          *  else by its name, the way SQLite expands it. A source joined `USING (…)` leaves out the
          *  columns it names, and a NATURAL one the columns it shares with the sources before it.
@@ -416,6 +481,12 @@ namespace sqlite2orm {
         const bool isStar = selectNode.columns.size() == 1u && !selectNode.columns.front().expression;
         if (isStar) {
             const bool readsAlias = starReadsLeadingSourceAlias(selectNode);
+            if (!readsAlias && selectNode.fromClause.size() == 1u) {
+                if (auto columns =
+                        nullExtendedStarColumns(context, selectNode, selectNode.fromClause.front(), nullptr)) {
+                    return std::move(*columns);
+                }
+            }
             if (!readsAlias && selectNode.fromClause.size() < 2u) {
                 return selectNode.columns;
             }
@@ -425,27 +496,6 @@ namespace sqlite2orm {
             warnings.push_back(readsAlias ? starWarning("*", selectNode) : joinStarWarning(selectNode));
             return selectNode.columns;
         }
-        // The columns of CTE `source` the batch names every one of, each qualified by `star`'s
-        // qualifier; nothing where it does not.
-        auto cteColumns = [&](const FromTableClause& source,
-                              const QualifiedAsteriskNode& star) -> std::optional<std::vector<SelectColumn>> {
-            const std::string sourceKey = normalizeSqlIdentifier(source.tableName);
-            if (!context.cteKeysNamingEveryColumn.contains(sourceKey)) {
-                return std::nullopt;
-            }
-            const auto listIterator = context.cteColumnNamesByTableKey.find(sourceKey);
-            const std::vector<std::string>& names = listIterator != context.cteColumnNamesByTableKey.end()
-                                                        ? listIterator->second
-                                                        : context.cteResultColumnNamesByTableKey.at(sourceKey);
-            std::vector<SelectColumn> columns;
-            for (const std::string& name: names) {
-                auto reference = std::make_shared<QualifiedColumnRefNode>(star.tableName, name, star.location);
-                reference->sourceSpan = star.sourceSpan;
-                columns.push_back(SelectColumn{std::move(reference), ""});
-            }
-            return columns;
-        };
-
         std::vector<SelectColumn> columns;
         for (const SelectColumn& column: selectNode.columns) {
             const auto* star = dynamic_cast<const QualifiedAsteriskNode*>(column.expression.get());
@@ -477,11 +527,12 @@ namespace sqlite2orm {
             if (cteSource) {
                 const TableAliasInfo* alias = context.fromSourceAlias(*cteSource);
                 const bool readThroughAlias = alias && !context.isWrittenWithoutAlias(*alias);
-                if (selectNode.columns.size() == 1u && !readThroughAlias) {
+                if (selectNode.columns.size() == 1u && !readThroughAlias &&
+                    !cteReadsNullExtendedRow(context, *cteSource)) {
                     columns.push_back(column);
                     continue;
                 }
-                auto sourceColumns = cteColumns(*cteSource, *star);
+                auto sourceColumns = cteSourceColumns(context, *cteSource, star->tableName, *star);
                 if (!sourceColumns) {
                     warnings.push_back(sourceSpanWarning(
                         "`" + star->tableName +
@@ -551,13 +602,48 @@ namespace sqlite2orm {
      *  `x.col` or `t.col`, the form an explicit list of them has, so a self-join keeps both of its
      *  aliases. A star over a source whose columns the batch does not declare — a table it does
      *  not create, a CTE, a subquery, a table-valued function — stays, and `warnings` says it
-     *  reads the leading source alone. Every other select keeps the result columns written.
+     *  reads the leading source alone. So does a star — `u.*`, or a bare `*` over one source —
+     *  over a source whose NOT NULL columns may read NULL (see `nullExtendedStarColumns`). Every
+     *  other select keeps the result columns written.
      */
     std::vector<SelectColumn> selectResultColumns(const CodeGeneratorContext& context,
                                                   const SelectNode& selectNode,
                                                   std::vector<CodegenWarning>& warnings) {
         const bool isStar = selectNode.columns.size() == 1u && !selectNode.columns.front().expression;
-        if (!isStar || selectNode.fromClause.size() < 2u) {
+        if (isStar && selectNode.fromClause.size() == 1u) {
+            if (auto columns = nullExtendedStarColumns(context, selectNode, selectNode.fromClause.front(), nullptr)) {
+                return std::move(*columns);
+            }
+            return selectNode.columns;
+        }
+        if (!isStar) {
+            std::vector<SelectColumn> columns;
+            for (const SelectColumn& column: selectNode.columns) {
+                const auto* star = dynamic_cast<const QualifiedAsteriskNode*>(column.expression.get());
+                const FromClauseItem* source = nullptr;
+                if (star && !star->schemaName) {
+                    const std::string starKey = normalizeSqlIdentifier(star->tableName);
+                    for (const FromClauseItem& item: selectNode.fromClause) {
+                        if (normalizeSqlIdentifier(item.table.alias ? *item.table.alias : item.table.tableName) ==
+                            starKey) {
+                            source = &item;
+                            break;
+                        }
+                    }
+                }
+                auto sourceColumns =
+                    source ? nullExtendedStarColumns(context, selectNode, *source, star) : std::nullopt;
+                if (!sourceColumns) {
+                    columns.push_back(column);
+                    continue;
+                }
+                columns.insert(columns.end(),
+                               std::make_move_iterator(sourceColumns->begin()),
+                               std::make_move_iterator(sourceColumns->end()));
+            }
+            return columns;
+        }
+        if (selectNode.fromClause.size() < 2u) {
             return selectNode.columns;
         }
         if (auto columns = bareStarColumns(context, selectNode)) {

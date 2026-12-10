@@ -5037,8 +5037,8 @@ TEST_CASE("runtime: a compound of three arms of one operator builds and reads ba
                               "select(as_optional(c(&User::a) * 2)), select(as_optional(c(&User::a) - 3))));",
                               "auto rows = storage.select(union_all(select(&User::a), select(c(&User::a) + 1), "
                               "select(c(&User::a) + 2)));",
-                              "auto rows = storage.select(intersect(select(c(&User::a) + 1), select(8), "
-                              "select(c(&User::a) + 1)));",
+                              "auto rows = storage.select(intersect(select(as_optional(c(&User::a) + 1)), select(8), "
+                              "select(as_optional(c(&User::a) + 1))));",
                               "auto rows = storage.select(except(select(&User::a), select(c(&User::a) + 1), "
                               "select(c(&User::a) + 2)));",
                           });

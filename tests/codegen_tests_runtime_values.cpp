@@ -1741,6 +1741,43 @@ TEST_CASE("runtime: a NOT NULL LEFT JOIN column of a compound over other sources
     REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"3,NULL,3", "NULL,yy"});
 }
 
+// A string literal arm beside a NOT NULL column of the right side of a LEFT JOIN, or beside a CTE
+// column over one, left the compound unwidened (card 714): both arms read back as `std::string`, the
+// NULL as "". Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a NOT NULL LEFT JOIN column beside a string literal arm of a compound reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT u.y FROM t LEFT JOIN u ON u.id = t.a UNION ALL SELECT 'q';"),
+        lastOf("WITH c AS (SELECT u.y FROM t LEFT JOIN u ON u.id = t.a) SELECT y FROM c UNION ALL SELECT 'q';"),
+        lastOf("WITH c AS (SELECT u.y FROM t LEFT JOIN u ON u.id = t.a) SELECT 'q' UNION ALL SELECT y FROM c;"),
+        lastOf("WITH c AS (SELECT u.y, u.x FROM t LEFT JOIN u ON u.id = t.a) SELECT y, x FROM c "
+               "UNION ALL SELECT 'q', 3;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(union_all(select(as_optional(&U::y), left_join<U>(on(c(&U::id) == "
+                "&T::a))), select(as_optional(\"q\"))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>().as(select(&U::y, left_join<U>(on(c(&U::id) == &T::a)))), "
+                "select(union_all(select(as_optional(column<cte_0>(&U::y))), select(as_optional(\"q\")))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>().as(select(&U::y, left_join<U>(on(c(&U::id) == &T::a)))), "
+                "select(union_all(select(as_optional(\"q\")), select(as_optional(column<cte_0>(&U::y))))));",
+                "using namespace sqlite_orm::literals;\n"
+                "using cte_0 = decltype(1_ctealias);\n"
+                "auto rows = storage.with(cte<cte_0>().as(select(columns(&U::y, &U::x), left_join<U>(on(c(&U::id) "
+                "== &T::a)))), select(union_all(select(columns(as_optional(column<cte_0>(&U::y)), "
+                "as_optional(column<cte_0>(&U::x)))), select(columns(as_optional(\"q\"), 3)))));",
+            });
+    REQUIRE(leftJoinRowValues(statements) ==
+            std::vector<std::string>{"NULL,yy,q", "NULL,yy,q", "q,NULL,yy", "NULL|NULL,yy|3,q|3"});
+}
+
 // A row id of the right side of a LEFT JOIN is NULL in a row with no match (card 680): `rowid<U>()`
 // read it back as 0, in a plain select and in an arm of a compound, and so did a scalar subquery
 // over no row and `lag` on the first row. Expected rows checked against sqlite3 3.51 over

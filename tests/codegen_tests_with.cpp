@@ -2086,6 +2086,24 @@ TEST_CASE("codegen: a CTE column over a NOT NULL column of a LEFT JOIN is widene
                                          "and `using namespace sqlite_orm::literals` scope for `_ctealias`"}});
 }
 
+// Such a CTE column is widened in an arm of a compound beside a string literal arm too (card 714):
+// the literal went untyped, so neither arm was, and `y FROM c UNION ALL 'q'` read the NULL back as "".
+TEST_CASE("codegen: a CTE column over a NOT NULL column of a LEFT JOIN is widened beside a string literal arm") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    REQUIRE(lastOf("WITH c AS (SELECT u.y FROM t LEFT JOIN u ON u.id = t.a) SELECT y FROM c UNION ALL SELECT 'q';") ==
+            prefix + "auto rows = storage.with(cte<cte_0>().as(select(&U::y, left_join<U>(on(c(&U::id) == &T::a)))), "
+                     "select(union_all(select(as_optional(column<cte_0>(&U::y))), select(as_optional(\"q\")))));");
+    REQUIRE(lastOf("WITH c AS (SELECT u.y FROM t JOIN u ON u.id = t.a) SELECT y FROM c UNION ALL SELECT 'q';") ==
+            prefix + "auto rows = storage.with(cte<cte_0>().as(select(&U::y, join<U>(on(c(&U::id) == &T::a)))), "
+                     "select(union_all(select(column<cte_0>(&U::y)), select(\"q\"))));");
+}
+
 // A star over a CTE with a column read off a NOT NULL column of the right side of a LEFT JOIN
 // read that row back as "" through `asterisk<cte_0>()` (card 715): it stands for the columns of the
 // CTE, widened one by one as the columns themselves are, and so does a star over a CTE reading one.

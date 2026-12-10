@@ -155,8 +155,10 @@ namespace sqlite2orm {
 
         /**
          *  The type an arm reads a result column back through, as `armResultCppType` names it, and a
-         *  string literal besides, which sqlite_orm reads back as an `std::string`. The arms of a
-         *  compound of several columns are read back as rows, and so are compared as rows only.
+         *  string literal besides, which sqlite_orm reads back as an `std::string`: `u.y UNION ALL
+         *  'q'` over a TEXT `u.y` is an `std::string` in both arms, and the arm `u.y` of the right
+         *  side of a LEFT JOIN, or of a CTE column over it, still answers NULL. Only the arm as a
+         *  whole is named so: a call over a string literal is typed by `armResultCppType` alone.
          */
         std::optional<std::string> armRowCppType(const AstNode& expression,
                                                  const ReferencedColumnResolver& resolveColumn) {
@@ -328,8 +330,8 @@ namespace sqlite2orm {
             bool everyArmNeedsIntegerCast = true;
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
                 const AstNode& columnExpression = *arms[armIndex]->columns.at(columnIndex).expression;
-                armCppTypes.push_back(armResultCppType(columnExpression, armResolvers[armIndex]));
-                columnArmCppTypes[columnIndex].push_back(armRowCppType(columnExpression, armResolvers[armIndex]));
+                armCppTypes.push_back(armRowCppType(columnExpression, armResolvers[armIndex]));
+                columnArmCppTypes[columnIndex].push_back(armCppTypes.back());
                 everyArmNeedsIntegerCast = everyArmNeedsIntegerCast && selectResultNeedsIntegerCast(columnExpression);
             }
             // A row id is named `int64_t` here like an INTEGER field, but sqlite_orm reads

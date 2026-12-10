@@ -3163,7 +3163,94 @@ TEST_CASE("codegen: a row id of an alias of the right side of a LEFT JOIN is rea
                           "UNION ALL SELECT t.rowid, 1 FROM t;") ==
             "auto rows = storage.select(union_all(select(columns(as_optional(alias_column<alias_a<U>>(&U::id)), "
             "c(&T::a) > 1), left_join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::t_id) == &T::id))), "
-            "select(columns(as_optional(rowid<T>()), as_optional(1)))));");
+            "select(columns(as_optional(cast<int64_t>(rowid<T>())), as_optional(1)))));");
+}
+
+// sqlite_orm reads `rowid<T>()` back as SQLite's `sqlite_int64`, a `long long`, and an INTEGER field
+// as `int64_t`, a `long` on Linux. The `std::optional` of either converts to the other, and so does
+// an `std::tuple` row of either, so a row id widened beside a widened field, or beside one in a row,
+// left the compound with no common type (card 680). A row id, and a call typed as one, beside an
+// arm reading an `int64_t` field is cast to `int64_t`; beside a literal or another row id it is not.
+TEST_CASE("codegen: a row id beside an INTEGER column of a compound is cast to int64_t") {
+    constexpr std::string_view schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, n INTEGER NOT NULL); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, t_id INTEGER, x INTEGER NOT NULL); ";
+    const auto lastOf = [schema](std::string_view sql) {
+        return generateLastOfBatch(std::string(schema) + std::string(sql)).code;
+    };
+    REQUIRE(lastOf("SELECT u.rowid FROM t LEFT JOIN u ON u.t_id = t.id UNION ALL "
+                   "SELECT u.x FROM t LEFT JOIN u ON u.t_id = t.id;") ==
+            "auto rows = storage.select(union_all(select(as_optional(cast<int64_t>(rowid<U>())), "
+            "left_join<U>(on(c(&U::t_id) == &T::id))), select(as_optional(&U::x), "
+            "left_join<U>(on(c(&U::t_id) == &T::id)))));");
+    REQUIRE(lastOf("SELECT t.rowid FROM t UNION ALL SELECT u.x FROM t LEFT JOIN u ON u.t_id = t.id;") ==
+            "auto rows = storage.select(union_all(select(as_optional(cast<int64_t>(rowid<T>()))), "
+            "select(as_optional(&U::x), left_join<U>(on(c(&U::t_id) == &T::id)))));");
+    REQUIRE(lastOf("SELECT u.rowid FROM t LEFT JOIN u ON u.t_id = t.id UNION ALL SELECT t.n FROM t;") ==
+            "auto rows = storage.select(union_all(select(as_optional(cast<int64_t>(rowid<U>())), "
+            "left_join<U>(on(c(&U::t_id) == &T::id))), select(as_optional(&T::n))));");
+    REQUIRE(lastOf("SELECT u.x FROM t LEFT JOIN u ON u.t_id = t.id UNION ALL "
+                   "SELECT u.oid FROM t LEFT JOIN u ON u.t_id = t.id;") ==
+            "auto rows = storage.select(union_all(select(as_optional(&U::x), left_join<U>(on(c(&U::t_id) == "
+            "&T::id))), select(as_optional(cast<int64_t>(oid<U>())), left_join<U>(on(c(&U::t_id) == &T::id)))));");
+    REQUIRE(lastOf("SELECT likely(u.rowid) FROM t LEFT JOIN u ON u.t_id = t.id UNION ALL "
+                   "SELECT u.x FROM t LEFT JOIN u ON u.t_id = t.id;") ==
+            "auto rows = storage.select(union_all(select(as_optional(cast<int64_t>(likely(rowid<U>()))), "
+            "left_join<U>(on(c(&U::t_id) == &T::id))), select(as_optional(&U::x), "
+            "left_join<U>(on(c(&U::t_id) == &T::id)))));");
+    REQUIRE(lastOf("SELECT t.rowid FROM t UNION ALL SELECT t.n FROM t;") ==
+            "auto rows = storage.select(union_all(select(cast<int64_t>(rowid<T>())), select(&T::n)));");
+    REQUIRE(lastOf("SELECT t.n, u.rowid FROM t LEFT JOIN u ON u.t_id = t.id UNION ALL "
+                   "SELECT t.rowid, u.x FROM t LEFT JOIN u ON u.t_id = t.id;") ==
+            "auto rows = storage.select(union_all(select(columns(&T::n, as_optional(cast<int64_t>(rowid<U>()))), "
+            "left_join<U>(on(c(&U::t_id) == &T::id))), select(columns(cast<int64_t>(rowid<T>()), "
+            "as_optional(&U::x)), left_join<U>(on(c(&U::t_id) == &T::id)))));");
+    REQUIRE(lastOf("SELECT u.rowid, t.a > 1 FROM t LEFT JOIN u ON u.t_id = t.id UNION ALL SELECT t.n, 1 FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(cast<int64_t>(rowid<U>())), "
+            "c(&T::a) > 1), left_join<U>(on(c(&U::t_id) == &T::id))), "
+            "select(columns(as_optional(&T::n), as_optional(1)))));");
+    // Beside a literal, a comparison or another row id the row id stays `rowid<T>()`.
+    REQUIRE(lastOf("SELECT u.rowid FROM t LEFT JOIN u ON u.t_id = t.id UNION ALL SELECT 1;") ==
+            "auto rows = storage.select(union_all(select(as_optional(rowid<U>()), "
+            "left_join<U>(on(c(&U::t_id) == &T::id))), select(1)));");
+    REQUIRE(lastOf("SELECT u.rowid FROM t LEFT JOIN u ON u.t_id = t.id UNION ALL SELECT t.a > 1 FROM t;") ==
+            "auto rows = storage.select(union_all(select(as_optional(rowid<U>()), "
+            "left_join<U>(on(c(&U::t_id) == &T::id))), select(c(&T::a) > 1)));");
+    REQUIRE(lastOf("SELECT u.rowid FROM t LEFT JOIN u ON u.t_id = t.id UNION ALL SELECT t.rowid FROM t;") ==
+            "auto rows = storage.select(union_all(select(as_optional(rowid<U>()), "
+            "left_join<U>(on(c(&U::t_id) == &T::id))), select(as_optional(rowid<T>()))));");
+
+    // A rowid alias declared NOT NULL is an `int64_t` field like any other, the row id of an alias
+    // of its table read as it.
+    constexpr std::string_view notNullSchema =
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, n INTEGER NOT NULL); "
+        "CREATE TABLE u(id INTEGER PRIMARY KEY NOT NULL, t_id INTEGER, x INTEGER NOT NULL); ";
+    const auto notNullLastOf = [notNullSchema](std::string_view sql) {
+        return generateLastOfBatch(std::string(notNullSchema) + std::string(sql)).code;
+    };
+    REQUIRE(notNullLastOf("SELECT u.rowid FROM t LEFT JOIN u ON u.t_id = t.id UNION ALL "
+                          "SELECT z.rowid FROM t LEFT JOIN u z ON z.t_id = t.id;") ==
+            "auto rows = storage.select(union_all(select(as_optional(cast<int64_t>(rowid<U>())), "
+            "left_join<U>(on(c(&U::t_id) == &T::id))), select(as_optional(alias_column<alias_a<U>>(&U::id)), "
+            "left_join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::t_id) == &T::id)))));");
+    REQUIRE(notNullLastOf("SELECT u.rowid FROM t LEFT JOIN u ON u.t_id = t.id UNION ALL "
+                          "SELECT u.id FROM t LEFT JOIN u ON u.t_id = t.id;") ==
+            "auto rows = storage.select(union_all(select(as_optional(cast<int64_t>(rowid<U>())), "
+            "left_join<U>(on(c(&U::t_id) == &T::id))), select(as_optional(&U::id), "
+            "left_join<U>(on(c(&U::t_id) == &T::id)))));");
+    REQUIRE(notNullLastOf("SELECT z.rowid FROM t LEFT JOIN u z ON z.t_id = t.id UNION ALL SELECT t.rowid FROM t;") ==
+            "auto rows = storage.select(union_all(select(as_optional(alias_column<alias_a<U>>(&U::id)), "
+            "left_join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::t_id) == &T::id))), "
+            "select(as_optional(cast<int64_t>(rowid<T>())))));");
+
+    const std::string comment =
+        "A row id in an arm of a compound is generated as `cast<int64_t>(rowid<T>())` where another arm "
+        "reads an INTEGER column in its place: sqlite_orm types a row id as SQLite's `sqlite_int64`, a "
+        "`long long`, and the column as `int64_t`, a `long` on Linux, and an `std::optional` or an "
+        "`std::tuple` row of either converts to the other, so the compound has no common type. A CAST "
+        "to INTEGER keeps a row id and its NULL alike, so the CAST names the C++ type alone.";
+    REQUIRE(
+        generateLastOfBatch(std::string(schema) + "\nSELECT t.rowid FROM t UNION ALL SELECT t.n FROM t;").comments ==
+        std::vector<CodegenComment>{CodegenComment{comment, SourceLocation{2, 8}, 7}});
 }
 
 TEST_CASE("codegen: an EXISTS argument a function is typed by carries its comment") {

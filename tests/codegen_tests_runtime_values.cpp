@@ -1669,6 +1669,38 @@ TEST_CASE("runtime: a row id of an alias of the right side of a LEFT JOIN reads 
     REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,7", "NULL", "NULL|NULL,7|1,1|1,2|1"});
 }
 
+// A row id beside an INTEGER field in a compound is cast to the field's `int64_t`: `rowid<U>()` is a
+// `long long` and the field a `long` on Linux, and widened together they had no common type, so the
+// first two did not compile (card 680). Expected rows checked against sqlite3 3.51 over
+// `leftJoinSchema`.
+TEST_CASE("runtime: a row id beside an INTEGER column of a compound reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf(
+            "SELECT u.rowid FROM t LEFT JOIN u ON u.id = t.a UNION ALL SELECT u.x FROM t LEFT JOIN u ON u.id = t.a;"),
+        lastOf("SELECT u.rowid FROM t LEFT JOIN u ON u.id = t.a UNION ALL SELECT u.x FROM u;"),
+        lastOf("SELECT t.rowid FROM t UNION ALL SELECT u.x FROM t LEFT JOIN u ON u.id = t.a;"),
+        lastOf("SELECT t.rowid, u.x FROM t LEFT JOIN u ON u.id = t.a UNION ALL SELECT u.x, u.x FROM u;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(union_all(select(as_optional(cast<int64_t>(rowid<U>())), "
+                "left_join<U>(on(c(&U::id) == &T::a))), select(as_optional(&U::x), "
+                "left_join<U>(on(c(&U::id) == &T::a)))));",
+                "auto rows = storage.select(union_all(select(as_optional(cast<int64_t>(rowid<U>())), "
+                "left_join<U>(on(c(&U::id) == &T::a))), select(as_optional(&U::x))));",
+                "auto rows = storage.select(union_all(select(as_optional(cast<int64_t>(rowid<T>()))), "
+                "select(as_optional(&U::x), left_join<U>(on(c(&U::id) == &T::a)))));",
+                "auto rows = storage.select(union_all(select(columns(cast<int64_t>(rowid<T>()), as_optional(&U::x)), "
+                "left_join<U>(on(c(&U::id) == &T::a))), select(columns(&U::x, as_optional(&U::x)))));",
+            });
+    REQUIRE(leftJoinRowValues(statements) ==
+            std::vector<std::string>{"NULL,7,NULL,3", "NULL,7,3", "1,2,NULL,3", "1|NULL,2|3,3|3"});
+}
+
 // Arms of different arithmetic types are read back through the widest of them, the `int` of a
 // literal beside a `bool`, and on master were left as written: `a > 1 UNION ALL 1` read the NULL of
 // the comparison back as 0, in the first arm and in the second (card 684). The arms of the common

@@ -17,10 +17,14 @@ namespace sqlite2orm {
      *  `as_optional(...)` to each arm, which places it where a plain SELECT of that column would:
      *  the compound asks for that where every arm spells the column alike over the same sources,
      *  so every arm answers alike, and only an arm resolves the columns of its own FROM.
+     *  `integerCastArms` names the arms that read the column through `cast<int64_t>(...)` on their
+     *  own: a `rowid<T>()` beside an `int64_t` field, whose `long long` and `long` meet in no
+     *  common `std::optional` or `std::tuple` row on Linux.
      */
     struct ResultColumnWidening {
         bool integerCast = false;
         std::vector<const SelectNode*> asOptionalArms;
+        std::vector<const SelectNode*> integerCastArms;
         bool asOptionalAsPlainSelect = false;
 
         bool operator==(const ResultColumnWidening&) const = default;

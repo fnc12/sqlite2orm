@@ -845,7 +845,8 @@ namespace sqlite2orm {
             }
             return CodegenWarning{std::move(message), nameSpan.location, underlineLengthOf(nameSpan.text)};
         };
-        const bool columnAlias = declaration == MemberDeclaration::cteColumnAlias;
+        const bool columnAlias =
+            declaration == MemberDeclaration::cteColumnAlias || declaration == MemberDeclaration::renamedCteColumnAlias;
         const auto [iterator, inserted] = membersByName.emplace(std::string(memberName), std::string(sqlName));
         if (!inserted) {
             return anchored(std::string(owner) + ": columns `" + iterator->second + "` and `" + std::string(sqlName) +
@@ -854,7 +855,7 @@ namespace sqlite2orm {
                                          : "the generated struct declares that member twice") +
                             " and does not compile");
         }
-        if (sqlName != memberName) {
+        if (sqlName != memberName && declaration != MemberDeclaration::renamedCteColumnAlias) {
             const std::string_view reason =
                 isCppKeyword(stripIdentifierQuotes(sqlName)) ? "is a C++ keyword" : "is not a C++ identifier";
             std::string message = std::string(owner) + ": column `" + std::string(sqlName) + "` " +

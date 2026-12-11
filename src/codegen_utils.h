@@ -797,6 +797,11 @@ namespace sqlite2orm {
         reflectedViewMember,
         /** The part of a CTE column alias variable (`cte__a_b`) that names the column. */
         cteColumnAlias,
+        /**
+         *  The same part for a column SQLite renamed (`id:1`, `c__id_1`): the SQL writes no such name,
+         *  so only two columns sharing the C++ name are reported.
+         */
+        renamedCteColumnAlias,
     };
     /**
      *  Records in `membersByName` that the member `memberName` generated for `owner` (`"table t"`,

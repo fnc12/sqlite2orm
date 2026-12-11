@@ -2283,3 +2283,76 @@ TEST_CASE("codegen: a NOT NULL column of a CTE over a CTE on the right side of a
             prefix + ctes +
                 "select(column<cte_1>(&U::x), join<cte_1>(on(column<cte_1>(&U::id) == &T::a)), order_by(&T::id)));");
 }
+
+// sqlite_orm types a column of a compound CTE by the field of its first arm, so `x` of
+// `c AS (SELECT id, x FROM u UNION ALL SELECT id, a FROM t)` read the NULL of the nullable `t.a` back
+// as 0 through `column<cte_0>(&U::x)` (card 743). Such a column is widened where it is read — a later
+// arm reading a nullable column, a NOT NULL one a LEFT JOIN of that arm null-extends, or a nullable
+// column of an earlier CTE —, and a later arm reading the rowid alias or a NOT NULL column leaves it
+// as it is.
+TEST_CASE("codegen: a NOT NULL column of a compound CTE a later arm reads a NULL into is widened") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const std::string cte = "auto rows = storage.with(cte<cte_0>().as(union_all(select(columns(&U::id, &U::x)), "
+                            "select(columns(&T::id, &T::a)))), ";
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u UNION ALL SELECT id, a FROM t) SELECT c.id, c.x, t.id, t.a, t.b "
+                   "FROM c JOIN t ON t.id = c.id ORDER BY c.id;") ==
+            prefix + cte +
+                "select(columns(column<cte_0>(&U::id), as_optional(column<cte_0>(&U::x)), &T::id, &T::a, &T::b), "
+                "join<T>(on(c(&T::id) == column<cte_0>(&U::id))), order_by(column<cte_0>(&U::id))));");
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u UNION ALL SELECT id, a FROM t) SELECT x FROM c ORDER BY id;") ==
+            prefix + cte + "select(as_optional(column<cte_0>(&U::x)), order_by(column<cte_0>(&U::id))));");
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u UNION ALL SELECT id, a FROM t) SELECT * FROM c ORDER BY id;") ==
+            prefix + cte +
+                "select(columns(column<cte_0>(&U::id), as_optional(column<cte_0>(&U::x))), "
+                "order_by(column<cte_0>(&U::id))));");
+    REQUIRE(lastOf("WITH c(i, v) AS (SELECT id, x FROM u UNION ALL SELECT id, a FROM t) SELECT v FROM c ORDER BY i;") ==
+            prefix +
+                "constexpr auto c__i = colalias_a{};\n"
+                "constexpr auto c__v = colalias_b{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"i\", \"v\").as(union_all(select(columns(&U::id >>= c__i, &U::x "
+                ">>= c__v)), select(columns(&T::id, &T::a)))), select(as_optional(column<cte_0>(c__v)), "
+                "order_by(column<cte_0>(c__i))));");
+    REQUIRE(lastOf("WITH c AS (SELECT y FROM u UNION ALL SELECT b FROM t) SELECT y FROM c;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(&U::y), select(&T::b))), "
+                     "select(as_optional(column<cte_0>(&U::y))));");
+    REQUIRE(lastOf("WITH d AS (SELECT id, a FROM t), c AS (SELECT id, x FROM u UNION ALL SELECT id, a FROM d) "
+                   "SELECT x FROM c ORDER BY id;") ==
+            prefix + "using cte_1 = decltype(2_ctealias);\n"
+                     "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(columns(&T::id, &T::a))), "
+                     "cte<cte_1>().as(union_all(select(columns(&U::id, &U::x)), select(columns(column<cte_0>(&T::id), "
+                     "column<cte_0>(&T::a)))))), select(as_optional(column<cte_1>(&U::x)), "
+                     "order_by(column<cte_1>(&U::id))));");
+    REQUIRE(lastOf("WITH c AS (SELECT x FROM u UNION ALL SELECT u.x FROM t LEFT JOIN u ON u.id = t.a) SELECT x FROM "
+                   "c;") == prefix +
+                                "auto rows = storage.with(cte<cte_0>().as(union_all(select(&U::x), select(&U::x, "
+                                "left_join<U>(on(c(&U::id) == &T::a))))), select(as_optional(column<cte_0>(&U::x))));");
+    REQUIRE(lastOf("WITH c AS (SELECT x FROM u UNION ALL SELECT id FROM t) SELECT x FROM c;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(&U::x), select(&T::id))), "
+                     "select(column<cte_0>(&U::x)));");
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u UNION ALL SELECT id, x FROM u) SELECT x FROM c;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(columns(&U::id, &U::x)), "
+                     "select(columns(&U::id, &U::x)))), select(column<cte_0>(&U::x)));");
+}
+
+// A bare column a later arm of a compound CTE reads off an earlier CTE joined to a table is the
+// column of that CTE when the table names no such column, so the nullable `a` of `d` widens `x`
+// the way `d.a` does (card 743).
+TEST_CASE("codegen: a compound CTE column a later arm reads bare off a joined earlier CTE is widened") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    REQUIRE(generateLastOfBatch(std::string(tables) +
+                                "WITH d AS (SELECT id, a FROM t), c AS (SELECT x FROM u UNION ALL SELECT a FROM d "
+                                "JOIN u ON u.id = 7) SELECT x FROM c;")
+                .code == "using namespace sqlite_orm::literals;\n"
+                         "using cte_0 = decltype(1_ctealias);\n"
+                         "using cte_1 = decltype(2_ctealias);\n"
+                         "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(columns(&T::id, &T::a))), "
+                         "cte<cte_1>().as(union_all(select(&U::x), select(column<cte_0>(&T::a), "
+                         "join<U>(on(c(&U::id) == 7)))))), select(as_optional(column<cte_1>(&U::x))));");
+}

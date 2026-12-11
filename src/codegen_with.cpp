@@ -1,6 +1,8 @@
 #include "codegen_with.h"
 #include "codegen_context.h"
+#include "codegen_select_from.h"
 #include "codegen_utils.h"
+#include "select_scope_columns.h"
 #include <sqlite2orm/codegen.h>
 #include <sqlite2orm/utils.h>
 
@@ -113,6 +115,144 @@ namespace sqlite2orm {
                 return std::nullopt;
             }
             return names;
+        }
+
+        /**
+         *  The CTE source of a compound arm's FROM a bare column name reads: the one naming that
+         *  column, where no table of the FROM names it too.
+         */
+        std::optional<std::pair<std::string, std::string_view>>
+        armBareCteColumnReference(const CodeGeneratorContext& context,
+                                  const SelectNode& arm,
+                                  const ColumnRefNode& columnRef) {
+            const std::string columnKey = normalizeSqlIdentifier(columnRef.columnName);
+            std::optional<std::string> cteKey;
+            for (const FromClauseItem& item: arm.fromClause) {
+                const FromTableClause& source = item.table;
+                if (source.derivedSelect) {
+                    return std::nullopt;
+                }
+                const std::string sourceKey = normalizeSqlIdentifier(source.tableName);
+                if (context.activeCteTypedefByTableKey.contains(sourceKey)) {
+                    const std::optional<bool> namesColumn = context.cteNamesColumn(sourceKey, columnRef.columnName);
+                    if (!namesColumn) {
+                        return std::nullopt;
+                    }
+                    if (*namesColumn) {
+                        if (cteKey && *cteKey != sourceKey) {
+                            return std::nullopt;
+                        }
+                        cteKey = sourceKey;
+                    }
+                    continue;
+                }
+                const auto tableIterator = context.sourceTableColumnsByNormalizedName.find(sourceKey);
+                if (tableIterator == context.sourceTableColumnsByNormalizedName.end()) {
+                    return std::nullopt;
+                }
+                for (const SourceTableColumn& column: tableIterator->second) {
+                    if (normalizeSqlIdentifier(column.sqlName) == columnKey) {
+                        return std::nullopt;
+                    }
+                }
+            }
+            if (!cteKey) {
+                return std::nullopt;
+            }
+            return std::pair<std::string, std::string_view>{*cteKey, columnRef.columnName};
+        }
+
+        /**
+         *  The CTE and the column a reference of a compound arm reads where the arm takes it off an
+         *  earlier CTE of its FROM: the one its qualifier names, the one source of the FROM, or for a
+         *  bare name over several sources the CTE naming that column where no table of the FROM
+         *  does. The context answers that only for the select being generated, which an arm no
+         *  longer is once the body is.
+         */
+        std::optional<std::pair<std::string, std::string_view>>
+        armCteColumnReference(const CodeGeneratorContext& context, const SelectNode& arm, const AstNode& valueNode) {
+            const auto* qualifiedRef = dynamic_cast<const QualifiedColumnRefNode*>(&valueNode);
+            const auto* columnRef = dynamic_cast<const ColumnRefNode*>(&valueNode);
+            if (qualifiedRef && qualifiedRef->schemaName) {
+                return std::nullopt;
+            }
+            if (columnRef && arm.fromClause.size() > 1u) {
+                return armBareCteColumnReference(context, arm, *columnRef);
+            }
+            for (const FromClauseItem& item: arm.fromClause) {
+                const FromTableClause& source = item.table;
+                const std::string sourceKey = normalizeSqlIdentifier(source.tableName);
+                if (source.derivedSelect || !context.activeCteTypedefByTableKey.contains(sourceKey)) {
+                    continue;
+                }
+                if (qualifiedRef && normalizeSqlIdentifier(source.alias ? *source.alias : source.tableName) ==
+                                        normalizeSqlIdentifier(qualifiedRef->tableName)) {
+                    return std::pair<std::string, std::string_view>{sourceKey, qualifiedRef->columnName};
+                }
+                if (columnRef) {
+                    return std::pair<std::string, std::string_view>{sourceKey, columnRef->columnName};
+                }
+            }
+            return std::nullopt;
+        }
+
+        /**
+         *  Notes the columns of a compound CTE whose driving SELECT reads a field that holds no NULL
+         *  but a later arm reads a column that does (`CodeGeneratorContext::nullExtendedCteColumns`).
+         *  sqlite_orm types `column<cte_0>(&U::x)` by the field of the first arm alone, so
+         *  `WITH c AS (SELECT id, x FROM u UNION ALL SELECT id, a FROM t)` read the NULL of a
+         *  nullable `t.a` back as 0 (card 743); a select reading such a column widens it the way it
+         *  widens one a LEFT JOIN null-extends. A later arm answers over its own FROM: a column the
+         *  schema leaves nullable — the rowid alias holds no NULL — or one a LEFT JOIN of that arm
+         *  null-extends, or a column of an earlier CTE read through a nullable field.
+         */
+        void noteCompoundArmNullableCteColumns(CodeGeneratorContext& context,
+                                               const std::string& cteKey,
+                                               const CompoundSelectNode& compound) {
+            const auto namesIterator = context.cteResultColumnNamesByTableKey.find(cteKey);
+            if (namesIterator == context.cteResultColumnNamesByTableKey.end()) {
+                return;
+            }
+            const std::vector<std::string>& columnNames = namesIterator->second;
+            for (size_t armIndex = 1; armIndex < compound.selects.size(); ++armIndex) {
+                const auto* arm = dynamic_cast<const SelectNode*>(compound.selects[armIndex].get());
+                if (!arm || arm->fromClause.empty()) {
+                    continue;
+                }
+                const auto armColumns = starSpelledOutResultColumns(context, *arm);
+                if (!armColumns || armColumns->size() != columnNames.size()) {
+                    continue;
+                }
+                const SelectScopeColumns scope(*arm, context);
+                for (size_t columnIndex = 0; columnIndex < columnNames.size(); ++columnIndex) {
+                    const std::string columnKey = cteKey + "|" + columnNames[columnIndex];
+                    const auto fieldIterator = context.cteColumnFields.find(columnKey);
+                    if (fieldIterator == context.cteColumnFields.end() || fieldIterator->second.nullable ||
+                        context.nullExtendedCteColumns.contains(columnKey)) {
+                        continue;
+                    }
+                    const AstNode& armValue = generatedOperandNode(*armColumns->at(columnIndex).expression);
+                    if (!dynamic_cast<const ColumnRefNode*>(&armValue) &&
+                        !dynamic_cast<const QualifiedColumnRefNode*>(&armValue)) {
+                        continue;
+                    }
+                    const SourceTableColumn* armField = scope.resolve(armValue);
+                    bool armReadsNullExtendedCteColumn = false;
+                    if (!armField) {
+                        if (const auto cteColumn = armCteColumnReference(context, *arm, armValue)) {
+                            armField = context.cteColumnField(cteColumn->first, cteColumn->second);
+                            armReadsNullExtendedCteColumn =
+                                context.nullExtendedCteColumn(cteColumn->first, cteColumn->second) != nullptr;
+                        }
+                    }
+                    const bool armHoldsNull = scope.readsNullExtendedRow(armValue) || armReadsNullExtendedCteColumn ||
+                                              scope.nullExtendedCteSourceColumn(armValue) ||
+                                              (armField && armField->nullable && !armField->rowidAlias);
+                    if (armHoldsNull) {
+                        context.nullExtendedCteColumns[columnKey] = fieldIterator->second;
+                    }
+                }
+            }
         }
 
     }
@@ -412,6 +552,9 @@ namespace sqlite2orm {
                     declareColumnVariables(cteIndex);
                     part = generateBody();
                 }
+            }
+            if (const auto* compound = dynamic_cast<const CompoundSelectNode*>(cte.query.get())) {
+                noteCompoundArmNullableCteColumns(this->context, normalizeSqlIdentifier(cte.cteName), *compound);
             }
             const auto& members = this->context.anchorCteAliasColumnMembers;
             if (std::any_of(members.begin(), members.end(), [](const std::string& m) {

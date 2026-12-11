@@ -394,8 +394,7 @@ namespace sqlite2orm {
         // alias or the column the result reads, as SQLite names it. A row id is no field of the
         // schema and is read back as the `int64_t` `rowid<U>()` is.
         const auto cteColumnListIterator = this->context.cteColumnNamesByTableKey.find(this->context.anchorCteKey);
-        auto noteCteColumnField = [&](size_t colIndex) {
-            const SelectColumn& column = resultColumns.at(colIndex);
+        auto noteCteColumnField = [&](const SelectColumn& column, size_t colIndex) {
             const AstNode& valueNode = generatedOperandNode(*column.expression);
             const auto* columnRef = dynamic_cast<const ColumnRefNode*>(&valueNode);
             const auto* qualifiedRef = dynamic_cast<const QualifiedColumnRefNode*>(&valueNode);
@@ -426,10 +425,24 @@ namespace sqlite2orm {
                     field ? *field : SourceTableColumn{columnName, "int64_t"};
             }
         };
+        // A star the driving SELECT keeps, `SELECT * FROM u` read as `asterisk<U>()`, reads the
+        // fields of the columns it stands for all the same: a LEFT JOIN bringing the CTE in leaves
+        // them NULL, so `c.x` and `c.*` widen as they do over `SELECT id, x FROM u` (card 740).
+        const bool resultKeepsStar =
+            std::any_of(resultColumns.begin(), resultColumns.end(), [](const SelectColumn& column) {
+                return !column.expression || dynamic_cast<const QualifiedAsteriskNode*>(column.expression.get());
+            });
+        if (drivesCte && resultKeepsStar) {
+            if (const auto starColumns = starSpelledOutResultColumns(this->context, selectNode)) {
+                for (size_t colIndex = 0; colIndex < starColumns->size(); ++colIndex) {
+                    noteCteColumnField(starColumns->at(colIndex), colIndex);
+                }
+            }
+        }
         auto resultColumnCode = [&](size_t colIndex) -> std::string {
             const AstNode& columnExpression = *resultColumns.at(colIndex).expression;
-            if (drivesCte) {
-                noteCteColumnField(colIndex);
+            if (drivesCte && !resultKeepsStar) {
+                noteCteColumnField(resultColumns.at(colIndex), colIndex);
             }
             const std::string code = cteColumnOrPlaceholder(columnExpression, expressionCode(columnExpression));
             const std::string resultColumn = colExprAsResultColumn(colIndex, code);

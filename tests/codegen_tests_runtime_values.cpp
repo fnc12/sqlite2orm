@@ -1701,6 +1701,32 @@ TEST_CASE("runtime: an expression column of a CTE on the right side of a LEFT JO
             std::vector<std::string>{"NULL,4", "NULL,YY", "NULL,1", "NULL,4", "NULL,x'0000'", "NULL,x'33'"});
 }
 
+// A NOT NULL column of a CTE repeating a column name — `t.id` and `c.id`, which SQLite names `id` and
+// `id:1` — read a row with no match of the LEFT JOIN in its body back as 0 and "" through a star over
+// it (card 742). Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a NOT NULL column of a CTE repeating a column name beside a LEFT JOIN reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT id, x, y FROM u), d AS (SELECT t.id, t.a, t.b, c.id, c.x, c.y FROM t LEFT JOIN c ON "
+               "c.id = t.a) SELECT * FROM d ORDER BY id;"),
+        lastOf("WITH c AS (SELECT id, x, y FROM u), d AS (SELECT t.*, c.* FROM t LEFT JOIN c ON c.id = t.a) SELECT * "
+               "FROM d ORDER BY id;"),
+        lastOf("WITH c AS (SELECT id, x, y FROM u), d AS (SELECT * FROM t LEFT JOIN c ON c.id = t.a) SELECT * FROM d "
+               "ORDER BY id;"),
+        lastOf("WITH c AS (SELECT id, x FROM u), d AS (SELECT t.id, c.id, c.x FROM t LEFT JOIN c ON c.id = t.a) SELECT "
+               "\"id:1\" FROM d ORDER BY id;"),
+        lastOf("WITH d AS (SELECT t.id, u.id, u.y FROM t LEFT JOIN u ON u.id = t.a) SELECT * FROM d ORDER BY id;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"1|NULL|NULL|NULL|NULL|NULL,2|7|xyz|7|3|yy",
+                                                                      "1|NULL|NULL|NULL|NULL|NULL,2|7|xyz|7|3|yy",
+                                                                      "1|NULL|NULL|NULL|NULL|NULL,2|7|xyz|7|3|yy",
+                                                                      "NULL,7",
+                                                                      "1|NULL|NULL,2|7|yy"});
+}
+
 // A NOT NULL column of a compound CTE read the NULL a later arm reads into it back as 0 or "" through
 // the field of the first arm (card 743). Expected rows checked against sqlite3 3.51 over
 // `leftJoinSchema`.

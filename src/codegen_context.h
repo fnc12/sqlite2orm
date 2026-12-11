@@ -462,6 +462,14 @@ namespace sqlite2orm {
          *  a LEFT JOIN null-extends, so it widens the column and every expression over it itself.
          */
         std::map<std::string, SourceTableColumn> nullExtendedCteColumns;
+        /**
+         *  `cte|column` (normalized) → the field a column of a CTE is read through, for every
+         *  column its driving SELECT reads straight off a column of a source table. A select that
+         *  brings the CTE in by a LEFT JOIN reads a NULL in a row with no match whatever the field
+         *  declares: `column<cte_0>(&U::x)` over a NOT NULL `x` read such a row back as 0 (card
+         *  731), so that select resolves the column to this field and widens it.
+         */
+        std::map<std::string, SourceTableColumn> cteColumnFields;
         std::vector<Cpp20TableAliasDeclaration> cpp20TableAliasDeclarations;
 
         bool suppressWithCteStyleDecisionPoint = false;
@@ -832,6 +840,8 @@ namespace sqlite2orm {
          *  other column — of the CTE keyed `cteKeyNorm`.
          */
         const SourceTableColumn* nullExtendedCteColumn(std::string_view cteKeyNorm, std::string_view columnName) const;
+        /** The field `cteColumnFields` holds for the column `columnName` of the CTE keyed `cteKeyNorm`, or `nullptr`. */
+        const SourceTableColumn* cteColumnField(std::string_view cteKeyNorm, std::string_view columnName) const;
         /**
          *  `nullExtendedCteColumn` for a reference node, resolved the way the emitter writes it
          *  `column<cte_0>(…)` in the select being generated.

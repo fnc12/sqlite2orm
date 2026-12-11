@@ -113,6 +113,13 @@ namespace sqlite2orm {
         return iterator != this->nullExtendedCteColumns.end() ? &iterator->second : nullptr;
     }
 
+    const SourceTableColumn* CodeGeneratorContext::cteColumnField(std::string_view cteKeyNorm,
+                                                                  std::string_view columnName) const {
+        const auto iterator =
+            this->cteColumnFields.find(std::string(cteKeyNorm) + "|" + normalizeSqlIdentifier(columnName));
+        return iterator != this->cteColumnFields.end() ? &iterator->second : nullptr;
+    }
+
     const SourceTableColumn* CodeGeneratorContext::nullExtendedCteColumn(const AstNode& node) const {
         if (this->nullExtendedCteColumns.empty()) {
             return nullptr;

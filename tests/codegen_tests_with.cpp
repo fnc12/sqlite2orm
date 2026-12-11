@@ -2138,3 +2138,52 @@ TEST_CASE("codegen: a star over a CTE column over a NOT NULL column of a LEFT JO
             prefix + "auto rows = storage.with(cte<cte_0>().as(select(&U::y, join<U>(on(c(&U::id) == &T::a)))), "
                      "select(asterisk<cte_0>()));");
 }
+
+// A CTE a LEFT JOIN brings in is NULL in a row with no match in every column, NOT NULL or not
+// (card 731): `column<cte_0>(&U::x)` is typed by the NOT NULL field it reads and read that row back
+// as 0, so the column — qualified, unqualified, under an alias or a column list, in a compound arm,
+// and each column a star over the CTE stands for — is widened. A CTE over an inner join keeps its
+// type.
+TEST_CASE("codegen: a NOT NULL column of a CTE on the right side of a LEFT JOIN is widened") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const std::string cte = "auto rows = storage.with(cte<cte_0>().as(select(columns(&U::id, &U::x))), ";
+    const std::string join = "left_join<cte_0>(on(column<cte_0>(&U::id) == &T::a)), order_by(&T::id)));";
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u) SELECT c.x FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;") ==
+            prefix + cte + "select(as_optional(column<cte_0>(&U::x)), " + join);
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u) SELECT x FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;") ==
+            prefix + cte + "select(as_optional(column<cte_0>(&U::x)), " + join);
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u) SELECT z.x FROM t LEFT JOIN c AS z ON z.id = t.a ORDER BY t.id;") ==
+            prefix + cte + "select(as_optional(column<cte_0>(&U::x)), " + join);
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u) SELECT c.* FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;") ==
+            prefix + cte + "select(columns(column<cte_0>(&U::id), as_optional(column<cte_0>(&U::x))), " + join);
+    REQUIRE(
+        lastOf("WITH c AS (SELECT id, x FROM u) SELECT t.id, c.* FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;") ==
+        prefix + cte + "select(columns(&T::id, column<cte_0>(&U::id), as_optional(column<cte_0>(&U::x))), " + join);
+    REQUIRE(
+        lastOf("WITH c(i, v) AS (SELECT id, y FROM u) SELECT c.v FROM t LEFT JOIN c ON c.i = t.a ORDER BY t.id;") ==
+        prefix +
+            "constexpr auto c__i = colalias_a{};\n"
+            "constexpr auto c__v = colalias_b{};\n"
+            "auto rows = storage.with(cte<cte_0>(\"i\", \"v\").as(select(columns(&U::id >>= c__i, &U::y >>= c__v))), "
+            "select(as_optional(column<cte_0>(c__v)), left_join<cte_0>(on(column<cte_0>(c__i) == &T::a)), "
+            "order_by(&T::id)));");
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u) SELECT c.x FROM t LEFT JOIN c ON c.id = t.a UNION ALL SELECT x "
+                   "FROM u;") ==
+            prefix + cte +
+                "select(union_all(select(as_optional(column<cte_0>(&U::x)), left_join<cte_0>(on(column<cte_0>(&U::id) "
+                "== &T::a))), select(as_optional(&U::x)))));");
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u) SELECT c.x FROM t JOIN c ON c.id = t.a ORDER BY t.id;") ==
+            prefix + cte +
+                "select(column<cte_0>(&U::x), join<cte_0>(on(column<cte_0>(&U::id) == &T::a)), "
+                "order_by(&T::id)));");
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u) SELECT c.* FROM t JOIN c ON c.id = t.a ORDER BY t.id;") ==
+            prefix + cte +
+                "select(asterisk<cte_0>(), join<cte_0>(on(column<cte_0>(&U::id) == &T::a)), "
+                "order_by(&T::id)));");
+}

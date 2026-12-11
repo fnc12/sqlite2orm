@@ -1643,6 +1643,32 @@ TEST_CASE("runtime: a NOT NULL column of a CTE on the right side of a LEFT JOIN 
                                                                       "NULL|NULL,7|3"});
 }
 
+// A bare `*` over a CTE joined to a table read the columns of the table alone, `asterisk<Orders>()`, on
+// either side of the join (card 726). Expected rows checked against sqlite3 3.51 over the same rows.
+TEST_CASE("runtime: a bare star over a CTE joined to a table returns the columns of every source") {
+    const std::string schema(usersOrdersSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT id, name FROM users) SELECT * FROM c JOIN orders ON orders.uid = c.id ORDER BY "
+               "orders.oid;"),
+        lastOf("WITH c AS (SELECT id, name FROM users) SELECT * FROM orders JOIN c ON orders.uid = c.id ORDER BY "
+               "orders.oid;"),
+        lastOf("WITH c AS (SELECT id, tag FROM users), d AS (SELECT * FROM c JOIN orders ON orders.uid = c.id) "
+               "SELECT * FROM d ORDER BY oid;"),
+        lastOf("WITH c AS (SELECT id FROM users) SELECT * FROM c x JOIN c y ON y.id = x.id + 1;"),
+        lastOf("WITH c AS (SELECT id, name FROM users WHERE id > 1) SELECT * FROM orders LEFT JOIN c ON c.id = "
+               "orders.uid ORDER BY orders.oid;"),
+    };
+    REQUIRE(usersOrdersRowValues(statements) ==
+            std::vector<std::string>{"1|a|10|1|a|5,2|b|11|2|b|7,1|a|12|1|a|9",
+                                     "10|1|a|5|1|a,11|2|b|7|2|b,12|1|a|9|1|a",
+                                     "1|t1|10|1|a|5,2|t2|11|2|b|7,1|t1|12|1|a|9",
+                                     "1|2,2|3",
+                                     "10|1|a|5|NULL|NULL,11|2|b|7|2|b,12|1|a|9|NULL|NULL"});
+}
+
 // A star in an arm of a compound beside the right side of a LEFT JOIN read a row with no match back as
 // 0 and "" through the fields of the struct (card 729). Expected rows checked against sqlite3 3.51
 // over `leftJoinSchema`.

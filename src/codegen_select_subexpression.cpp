@@ -397,6 +397,20 @@ namespace sqlite2orm {
         // AS x1` is a `double`, which a LEFT JOIN bringing the CTE in read back as 0 in a row with
         // no match (card 738).
         const auto cteColumnListIterator = this->context.cteColumnNamesByTableKey.find(this->context.anchorCteKey);
+        // A CTE naming every column names a repeated one as SQLite does, `id` and then `id:1`: the
+        // field and the member of the second are the ones of `id:1`, not a second `id` (card 742).
+        // The name is taken by position only where the columns are the ones the names count.
+        auto renamedCteColumnName = [&](size_t colIndex, size_t columnCount) -> std::optional<std::string> {
+            if (!this->context.cteKeysNamingEveryColumn.contains(this->context.anchorCteKey)) {
+                return std::nullopt;
+            }
+            const auto namesIterator = this->context.cteResultColumnNamesByTableKey.find(this->context.anchorCteKey);
+            if (namesIterator == this->context.cteResultColumnNamesByTableKey.end() ||
+                namesIterator->second.size() != columnCount) {
+                return std::nullopt;
+            }
+            return namesIterator->second.at(colIndex);
+        };
         auto noteCteExpressionColumnField =
             [&](const SelectColumn& column, const std::string& columnKey, const std::string& columnName) {
                 const std::optional<std::string> cppType =
@@ -411,7 +425,7 @@ namespace sqlite2orm {
                 }
                 this->context.cteColumnFields[columnKey] = SourceTableColumn{columnName, *cppType};
             };
-        auto noteCteColumnField = [&](const SelectColumn& column, size_t colIndex) {
+        auto noteCteColumnField = [&](const SelectColumn& column, size_t colIndex, size_t columnCount) {
             const AstNode& valueNode = generatedOperandNode(*column.expression);
             const auto* columnRef = dynamic_cast<const ColumnRefNode*>(&valueNode);
             const auto* qualifiedRef = dynamic_cast<const QualifiedColumnRefNode*>(&valueNode);
@@ -422,6 +436,8 @@ namespace sqlite2orm {
                     return;
                 }
                 columnName = normalizeSqlIdentifier(cteColumnListIterator->second[colIndex]);
+            } else if (auto renamed = renamedCteColumnName(colIndex, columnCount)) {
+                columnName = std::move(*renamed);
             } else if (!column.alias.empty()) {
                 columnName = toLowerAscii(stripColumnAliasQuotes(column.alias));
             } else if (readsColumn) {
@@ -456,14 +472,14 @@ namespace sqlite2orm {
         if (drivesCte && resultKeepsStar) {
             if (const auto starColumns = starSpelledOutResultColumns(this->context, selectNode)) {
                 for (size_t colIndex = 0; colIndex < starColumns->size(); ++colIndex) {
-                    noteCteColumnField(starColumns->at(colIndex), colIndex);
+                    noteCteColumnField(starColumns->at(colIndex), colIndex, starColumns->size());
                 }
             }
         }
         auto resultColumnCode = [&](size_t colIndex) -> std::string {
             const AstNode& columnExpression = *resultColumns.at(colIndex).expression;
             if (drivesCte && !resultKeepsStar) {
-                noteCteColumnField(resultColumns.at(colIndex), colIndex);
+                noteCteColumnField(resultColumns.at(colIndex), colIndex, resultColumns.size());
             }
             const std::string code = cteColumnOrPlaceholder(columnExpression, expressionCode(columnExpression));
             const std::string resultColumn = colExprAsResultColumn(colIndex, code);
@@ -581,7 +597,9 @@ namespace sqlite2orm {
                 }
                 const SelectColumn& column = resultColumns.at(colIndex);
                 std::string columnName;
-                if (!column.alias.empty()) {
+                if (auto renamed = renamedCteColumnName(colIndex, resultColumns.size())) {
+                    columnName = std::move(*renamed);
+                } else if (!column.alias.empty()) {
                     columnName = toLowerAscii(stripColumnAliasQuotes(column.alias));
                 } else if (auto* columnRef = dynamic_cast<const ColumnRefNode*>(column.expression.get())) {
                     columnName = normalizeSqlIdentifier(columnRef->columnName);

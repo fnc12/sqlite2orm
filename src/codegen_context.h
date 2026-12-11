@@ -348,15 +348,15 @@ namespace sqlite2orm {
          *  CTE key (normalized) → the normalized names of the columns the CTE's rows carry, as far
          *  as they are known: its column list, or else the names the result columns of its driving SELECT
          *  give, an alias before the column a result reads, and a `*` the columns of the tables and
-         *  the CTEs it reads where the batch says them. Any other `*` (over a view, a subquery) or an
-         *  unnamed expression adds nothing.
+         *  the CTEs it reads where the batch says them, a repeated name renamed as SQLite renames it
+         *  (`id`, `id:1`). Any other `*` (over a view, a subquery) or an unnamed expression adds nothing.
          */
         std::map<std::string, std::vector<std::string>> cteResultColumnNamesByTableKey;
         /**
          *  The normalized keys of the CTEs `cteResultColumnNamesByTableKey` names every column of:
          *  the ones with a column list, and the ones whose driving SELECT has neither an unnamed
          *  expression nor a `*` over a source the batch does not say the columns of among its
-         *  result columns — unless a name repeats, as SQLite renames the second one (`v:1`).
+         *  result columns — unless its column list repeats a name.
          */
         std::set<std::string> cteKeysNamingEveryColumn;
         std::optional<std::string> implicitSingleSourceCteTypedef;

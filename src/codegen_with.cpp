@@ -16,6 +16,35 @@ namespace sqlite2orm {
     namespace {
 
         /**
+         *  Renames each repeated name of `names` the way SQLite names the columns of a result: the
+         *  second `id` is `id:1`, the third `id:2`, a name already ending in `:N` counted from the
+         *  name before it, until the name is one no column before it has (sqlite3ColumnsFromExprList).
+         *  Whether it renames any.
+         */
+        bool renameRepeatedColumnNames(std::vector<std::string>& names) {
+            bool renamed = false;
+            std::set<std::string> takenNames;
+            for (std::string& name: names) {
+                unsigned count = 0;
+                while (takenNames.contains(name)) {
+                    size_t baseLength = name.size();
+                    while (baseLength > 0 && name[baseLength - 1] >= '0' && name[baseLength - 1] <= '9') {
+                        --baseLength;
+                    }
+                    if (baseLength == 0 || name[baseLength - 1] != ':') {
+                        baseLength = name.size();
+                    } else {
+                        --baseLength;
+                    }
+                    name = name.substr(0, baseLength) + ":" + std::to_string(++count);
+                    renamed = true;
+                }
+                takenNames.insert(name);
+            }
+            return renamed;
+        }
+
+        /**
          *  The column list a CTE is generated with: the list it is written with, or else the names
          *  of the result columns of its driving SELECT when one of them is an expression named by
          *  `AS`. Such a column is read through no member, so sqlite_orm can refer to it only by an
@@ -293,6 +322,8 @@ namespace sqlite2orm {
         for (const auto& cte: ctes) {
             cteColumnLists.push_back(cteColumnList(cte));
         }
+        // The CTEs with no column list whose driving SELECT repeats a column name.
+        std::vector<bool> ctesRenamingColumn(ctes.size(), false);
 
         std::string withStyle = "indexed_typedef";
         if (policyEquals(this->context.codeGenPolicy, "with_cte_style", "legacy_colalias")) {
@@ -469,12 +500,17 @@ namespace sqlite2orm {
                     }
                 }
             }
-            // SQLite renames a repeated column name — the second `v` is `v:1` — so a CTE repeating
-            // one names a column its list does not say.
-            std::vector<std::string> sortedNames = resultColumnNames;
-            std::sort(sortedNames.begin(), sortedNames.end());
-            if (std::adjacent_find(sortedNames.begin(), sortedNames.end()) != sortedNames.end()) {
-                namesEveryColumn = false;
+            // SQLite renames a repeated column name — the second `v` is `v:1` — so a CTE with no
+            // column list reading `t.id` and `c.id` carries `id` and `id:1`, and a `*` over it reads
+            // both (card 742). A column list repeating a name is left as it is written.
+            if (cteColumnLists[cteIndex].names.empty() && namesEveryColumn) {
+                ctesRenamingColumn[cteIndex] = renameRepeatedColumnNames(resultColumnNames);
+            } else {
+                std::vector<std::string> sortedNames = resultColumnNames;
+                std::sort(sortedNames.begin(), sortedNames.end());
+                if (std::adjacent_find(sortedNames.begin(), sortedNames.end()) != sortedNames.end()) {
+                    namesEveryColumn = false;
+                }
             }
             if (namesEveryColumn) {
                 this->context.cteKeysNamingEveryColumn.insert(cteKey);
@@ -526,7 +562,10 @@ namespace sqlite2orm {
                 beforeBody = this->context;
             }
             auto part = generateBody();
-            if (beforeBody && this->context.anchorCteRepeatsMember) {
+            // sqlite_orm finds `column<c>(&U::id)` by the name of the column the member maps, so a CTE
+            // reading `t.id` and `c.id` hands out `t.id` for both, and the names SQLite gives them,
+            // `id` and `id:1`, have to be its column list as well (card 742).
+            if (beforeBody && (this->context.anchorCteRepeatsMember || ctesRenamingColumn[cteIndex])) {
                 const std::string cteKey = normalizeSqlIdentifier(cte.cteName);
                 CteColumnList list = cteColumnList(cte, /*namesEveryColumn=*/true);
                 std::set<std::string> distinctNames;

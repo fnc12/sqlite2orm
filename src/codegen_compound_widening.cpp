@@ -45,7 +45,7 @@ namespace sqlite2orm {
                 case GeneratedValueCppType::real:
                     return "double";
                 case GeneratedValueCppType::boolean:
-                    // `-TRUE` is generated as the `int` `-true`.
+                    // `-TRUE` is generated as the operator `c(0) - c(true)`, not a `bool` constant.
                     return dynamic_cast<const BoolLiteralNode*>(&generatedNode) ? std::optional<std::string>("bool")
                                                                                 : std::nullopt;
                 default:

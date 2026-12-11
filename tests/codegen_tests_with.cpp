@@ -2243,6 +2243,47 @@ TEST_CASE("codegen: a NOT NULL column of a CTE on the right side of a LEFT JOIN 
                 "order_by(&T::id)));");
 }
 
+// A CTE whose driving SELECT is a star, `SELECT * FROM u` read as `asterisk<U>()`, reads the
+// fields of the columns the star stands for (card 740): on the right side of a LEFT JOIN its NOT
+// NULL columns read a row with no match back as 0 and "" unless widened, as they are where the
+// driving SELECT names them. A nullable column and a CTE over an inner join keep their type.
+TEST_CASE("codegen: a NOT NULL column of a CTE over a star on the right side of a LEFT JOIN is widened") {
+    constexpr std::string_view tables =
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
+        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL, z TEXT); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const std::string cte = "auto rows = storage.with(cte<cte_0>().as(select(asterisk<U>())), ";
+    const std::string join = "left_join<cte_0>(on(column<cte_0>(&U::id) == &T::a)), order_by(&T::id)));";
+    REQUIRE(lastOf("WITH c AS (SELECT * FROM u) SELECT c.x FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;") ==
+            prefix + cte + "select(as_optional(column<cte_0>(&U::x)), " + join);
+    REQUIRE(lastOf("WITH c AS (SELECT u.* FROM u) SELECT c.y FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;") ==
+            prefix + cte + "select(as_optional(column<cte_0>(&U::y)), " + join);
+    REQUIRE(lastOf("WITH c AS (SELECT * FROM u) SELECT c.z FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;") ==
+            prefix + cte + "select(column<cte_0>(&U::z), " + join);
+    REQUIRE(lastOf("WITH c AS (SELECT * FROM u) SELECT c.* FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;") ==
+            prefix + cte +
+                "select(columns(column<cte_0>(&U::id), as_optional(column<cte_0>(&U::x)), "
+                "as_optional(column<cte_0>(&U::y)), column<cte_0>(&U::z)), " +
+                join);
+    REQUIRE(lastOf("WITH c AS (SELECT * FROM u) SELECT * FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;") ==
+            prefix + cte +
+                "select(columns(&T::id, &T::a, column<cte_0>(&U::id), as_optional(column<cte_0>(&U::x)), "
+                "as_optional(column<cte_0>(&U::y)), column<cte_0>(&U::z)), " +
+                join);
+    REQUIRE(lastOf("WITH c AS (SELECT * FROM u) SELECT c.x FROM t JOIN c ON c.id = t.a ORDER BY t.id;") ==
+            prefix + cte +
+                "select(column<cte_0>(&U::x), join<cte_0>(on(column<cte_0>(&U::id) == &T::a)), "
+                "order_by(&T::id)));");
+    REQUIRE(lastOf("WITH c AS (SELECT * FROM u) SELECT c.* FROM t JOIN c ON c.id = t.a ORDER BY t.id;") ==
+            prefix + cte +
+                "select(asterisk<cte_0>(), join<cte_0>(on(column<cte_0>(&U::id) == &T::a)), "
+                "order_by(&T::id)));");
+}
+
 // A CTE reading a column of an earlier CTE reads the field that one does (card 731): `d.x` over
 // `d AS (SELECT id, x FROM c)` on the right side of a LEFT JOIN read a row with no match back as 0
 // through `column<cte_1>(&U::x)` — whether `d` names `c`'s column qualified, unqualified or through

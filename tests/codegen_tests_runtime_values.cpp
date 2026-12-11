@@ -1778,6 +1778,37 @@ TEST_CASE("runtime: a NOT NULL LEFT JOIN column beside a string literal arm of a
             std::vector<std::string>{"NULL,yy,q", "NULL,yy,q", "q,NULL,yy", "NULL|NULL,yy|3,q|3"});
 }
 
+// A NULL arm beside a string arm of a compound read back as "" (card 732): the `nullptr` converted to
+// the `std::string` of the other arms. Expected rows checked against sqlite3 3.51 over
+// `leftJoinSchema`.
+TEST_CASE("runtime: a NULL literal arm beside a string arm of a compound reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT 'q' UNION ALL SELECT NULL;"),
+        lastOf("SELECT u.y FROM t LEFT JOIN u ON u.id = t.a UNION ALL SELECT NULL;"),
+        lastOf("SELECT NULL UNION SELECT u.y FROM u;"),
+        lastOf("SELECT u.y, u.x FROM u UNION ALL SELECT NULL, 5;"),
+        lastOf("SELECT t.b FROM t UNION ALL SELECT NULL;"),
+        lastOf("WITH c AS (SELECT u.y FROM t LEFT JOIN u ON u.id = t.a) SELECT y FROM c UNION ALL SELECT NULL;"),
+        lastOf("SELECT 'p' UNION ALL SELECT NULL UNION ALL SELECT u.y FROM t LEFT JOIN u ON u.id = t.a;"),
+    };
+    REQUIRE(statements[5] ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "auto rows = storage.with(cte<cte_0>().as(select(&U::y, left_join<U>(on(c(&U::id) == "
+            "&T::a)))), select(union_all(select(as_optional(column<cte_0>(&U::y))), select(nullptr))));");
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"q,NULL",
+                                                                      "NULL,yy,NULL",
+                                                                      "NULL,yy",
+                                                                      "yy|3,NULL|5",
+                                                                      "NULL,xyz,NULL",
+                                                                      "NULL,yy,NULL",
+                                                                      "p,NULL,NULL,yy"});
+}
+
 // A row id of the right side of a LEFT JOIN is NULL in a row with no match (card 680): `rowid<U>()`
 // read it back as 0, in a plain select and in an arm of a compound, and so did a scalar subquery
 // over no row and `lag` on the first row. Expected rows checked against sqlite3 3.51 over

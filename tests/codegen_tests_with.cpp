@@ -2454,6 +2454,71 @@ TEST_CASE("codegen: a NOT NULL column of a CTE over a CTE on the right side of a
                 "select(column<cte_1>(&U::x), join<cte_1>(on(column<cte_1>(&U::id) == &T::a)), order_by(&T::id)));");
 }
 
+// A CTE reading `t.id` and `c.id` carries the columns `id` and `id:1`, as SQLite renames the second
+// (card 742): its names did not say every column, so a star over it stayed `asterisk<cte_1>()` and
+// read a row with no match of the LEFT JOIN in its body back as 0 through the NOT NULL `&U::x`, and
+// the field of `c.id` was noted as the one of `id`. The CTE declares the renamed names as its column
+// list — sqlite_orm finds `column<cte_1>(&U::id)` by the name `id` the member maps, the first column
+// — and a star over it, written out or written `t.*, c.*` or `*` in its body, reads each column; a
+// CTE over it alike. An inner join keeps the star.
+TEST_CASE("codegen: a NOT NULL column of a CTE repeating a column name beside a LEFT JOIN is widened") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "using cte_1 = decltype(2_ctealias);\n";
+    const std::string fourColumns =
+        prefix +
+        "constexpr auto d__id = colalias_a{};\n"
+        "constexpr auto d__a = colalias_b{};\n"
+        "constexpr auto d__id_1 = colalias_c{};\n"
+        "constexpr auto d__x = colalias_d{};\n"
+        "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(columns(&U::id, &U::x))), "
+        "cte<cte_1>(\"id\", \"a\", \"id:1\", \"x\").as(select(columns(&T::id >>= d__id, &T::a >>= d__a, "
+        "column<cte_0>(&U::id) >>= d__id_1, column<cte_0>(&U::x) >>= d__x), left_join<cte_0>(on(column<cte_0>(&U::id) "
+        "== &T::a))))), select(columns(column<cte_1>(d__id), column<cte_1>(d__a), column<cte_1>(d__id_1), "
+        "as_optional(column<cte_1>(d__x)))));";
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u), d AS (SELECT t.id, t.a, c.id, c.x FROM t LEFT JOIN c ON c.id = "
+                   "t.a) SELECT * FROM d;") == fourColumns);
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u), d AS (SELECT t.*, c.* FROM t LEFT JOIN c ON c.id = t.a) SELECT * "
+                   "FROM d;") == fourColumns);
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u), d AS (SELECT * FROM t LEFT JOIN c ON c.id = t.a) SELECT * FROM "
+                   "d;") == fourColumns);
+    const std::string threeColumns = "constexpr auto d__id = colalias_a{};\n"
+                                     "constexpr auto d__id_1 = colalias_b{};\n"
+                                     "constexpr auto d__x = colalias_c{};\n";
+    const std::string ctes = "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(columns(&U::id, "
+                             "&U::x))), cte<cte_1>(\"id\", \"id:1\", \"x\").as(select(columns(&T::id >>= d__id, "
+                             "column<cte_0>(&U::id) >>= d__id_1, column<cte_0>(&U::x) >>= d__x), ";
+    const std::string leftJoin = "left_join<cte_0>(on(column<cte_0>(&U::id) == &T::a))))";
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u), d AS (SELECT t.id, c.id, c.x FROM t LEFT JOIN c ON c.id = t.a) "
+                   "SELECT id FROM d;") ==
+            prefix + threeColumns + ctes + leftJoin + "), select(column<cte_1>(d__id)));");
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u), d AS (SELECT t.id, c.id, c.x FROM t LEFT JOIN c ON c.id = t.a) "
+                   "SELECT \"id:1\" FROM d;") ==
+            prefix + threeColumns + ctes + leftJoin + "), select(column<cte_1>(d__id_1)));");
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u), d AS (SELECT t.id, c.id, c.x FROM t LEFT JOIN c ON c.id = t.a), "
+                   "e AS (SELECT * FROM d) SELECT * FROM e;") ==
+            prefix + "using cte_2 = decltype(3_ctealias);\n" + threeColumns + ctes + leftJoin +
+                ", cte<cte_2>().as(select(columns(column<cte_1>(d__id), column<cte_1>(d__id_1), "
+                "column<cte_1>(d__x))))), select(columns(column<cte_2>(d__id), column<cte_2>(d__id_1), "
+                "as_optional(column<cte_2>(d__x)))));");
+    REQUIRE(lastOf("WITH d AS (SELECT t.id, u.id, u.x FROM t LEFT JOIN u ON u.id = t.a) SELECT * FROM d;") ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n" +
+                threeColumns +
+                "auto rows = storage.with(cte<cte_0>(\"id\", \"id:1\", \"x\").as(select(columns(&T::id >>= d__id, "
+                "&U::id >>= d__id_1, &U::x >>= d__x), left_join<U>(on(c(&U::id) == &T::a)))), "
+                "select(columns(column<cte_0>(d__id), column<cte_0>(d__id_1), as_optional(column<cte_0>(d__x)))));");
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u), d AS (SELECT t.id, c.id, c.x FROM t JOIN c ON c.id = t.a) SELECT "
+                   "* FROM d;") ==
+            prefix + threeColumns + ctes +
+                "join<cte_0>(on(column<cte_0>(&U::id) == &T::a))))), select(asterisk<cte_1>()));");
+}
+
 // sqlite_orm types a column of a compound CTE by the field of its first arm, so `x` of
 // `c AS (SELECT id, x FROM u UNION ALL SELECT id, a FROM t)` read the NULL of the nullable `t.a` back
 // as 0 through `column<cte_0>(&U::x)` (card 743). Such a column is widened where it is read — a later

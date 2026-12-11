@@ -98,6 +98,16 @@ namespace sqlite2orm {
          */
         bool readsNullExtendedRow(const AstNode& node) const;
 
+        /**
+         *  The field a reference to a column of a CTE this FROM brings in by a LEFT JOIN is read
+         *  through (`CodeGeneratorContext::cteColumnFields`), and `nullptr` for any other node. The
+         *  emitter writes such a column `column<cte_0>(&U::x)` and types it by that field, which
+         *  the resolver of the emitter does not answer for a CTE: over `FROM t LEFT JOIN c` a NOT
+         *  NULL `c.x` is the one column of the CTE this scope knows to be NULL in a row with no
+         *  match.
+         */
+        const SourceTableColumn* nullExtendedCteSourceColumn(const AstNode& node) const;
+
         /** `readsNullExtendedRow` as a callable; this object has to outlive every call of the answer. */
         NullExtendedReference nullExtension() const;
 
@@ -144,6 +154,8 @@ namespace sqlite2orm {
         std::map<std::string, std::string> sourceByAlias;
         /** Normalized keys of the CTEs this FROM reads, in FROM order. */
         std::vector<std::string> cteSources;
+        /** The keys of `cteSources` a LEFT JOIN brings in. */
+        std::set<std::string> nullExtendedCteSources;
         /** Normalized qualifier — an alias where one is given — → the key of the CTE it names. */
         std::map<std::string, std::string> cteByQualifier;
         /** Normalized names — sources and their aliases both — that name no schema table. */

@@ -2287,9 +2287,10 @@ TEST_CASE("codegen: a NOT NULL column of a CTE over a star on the right side of 
 // A column the driving SELECT of a CTE computes is typed by the expression it is generated as
 // (card 738): `x + 1 AS x1` is a `double`, so on the right side of a LEFT JOIN
 // `column<cte_0>(c__x1)` read a row with no match back as 0, as a column read straight off a NOT
-// NULL field did. The expression is widened where it is read — qualified, unqualified, named by a
-// column list, through an alias of the CTE, by a star over it and by a CTE over it — and an inner
-// join or a CTE read alone keeps its type.
+// NULL field did; a blob, `zeroblob(2)` or `cast(x AS BLOB)`, read it back as an empty
+// `std::vector<char>`. The expression is widened where it is read — qualified, unqualified, named
+// by a column list, through an alias of the CTE, by a star over it and by a CTE over it — and an
+// inner join or a CTE read alone keeps its type.
 TEST_CASE("codegen: an expression column of a CTE on the right side of a LEFT JOIN is widened") {
     constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
                                         "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
@@ -2316,6 +2317,12 @@ TEST_CASE("codegen: an expression column of a CTE on the right side of a LEFT JO
             withCte("uy", "upper(&U::y)", "select(as_optional(column<cte_0>(c__uy)), " + join));
     REQUIRE(lastOf("WITH c AS (SELECT id, x > 1 AS g FROM u) SELECT c.g FROM t LEFT JOIN c ON c.id = t.a ORDER BY "
                    "t.id;") == withCte("g", "c(&U::x) > 1", "select(as_optional(column<cte_0>(c__g)), " + join));
+    REQUIRE(lastOf("WITH c AS (SELECT id, zeroblob(2) AS bb FROM u) SELECT c.bb FROM t LEFT JOIN c ON c.id = t.a "
+                   "ORDER BY t.id;") ==
+            withCte("bb", "zeroblob(2)", "select(as_optional(column<cte_0>(c__bb)), " + join));
+    REQUIRE(lastOf("WITH c AS (SELECT id, cast(x AS BLOB) AS bb FROM u) SELECT c.bb FROM t LEFT JOIN c ON c.id = "
+                   "t.a ORDER BY t.id;") ==
+            withCte("bb", "cast<std::vector<char>>(&U::x)", "select(as_optional(column<cte_0>(c__bb)), " + join));
     REQUIRE(lastOf("WITH c AS (SELECT id, length(y) AS n FROM u) SELECT z.n FROM t LEFT JOIN c AS z ON z.id = t.a "
                    "ORDER BY t.id;") ==
             withCte("n", "length(&U::y)", "select(as_optional(column<cte_0>(c__n)), " + join));

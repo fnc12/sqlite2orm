@@ -1,5 +1,6 @@
 #include "codegen_utils.h"
 #include "codegen_context.h"
+#include "codegen_literal_digits.h"
 #include "codegen_select_from.h"
 #include "select_scope_columns.h"
 
@@ -10,7 +11,6 @@
 #include <algorithm>
 #include <array>
 #include <iterator>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -23,36 +23,34 @@ namespace sqlite2orm {
     namespace {
 
         /**
-         *  The type of the C++ constant a literal result column is generated as, where the compiler
-         *  gives every platform the same one: a decimal integer that fits an `int` is an `int`, a REAL
-         *  a `double`, TRUE and FALSE a `bool`. A wider integer is a `long` or a `long long` by
-         *  platform, and a hexadecimal one may come out unsigned or cast, so those stay unnamed.
+         *  The type of the C++ constant a literal result column is generated as, as
+         *  `generatedValueCppType` names it: an integer that fits an `int` is an `int`, decimal or
+         *  hexadecimal, one generated `static_cast<int64_t>(...)` an `int64_t`, a REAL a `double`,
+         *  TRUE and FALSE a `bool`. A wider integer constant is a `long` or a `long long` by
+         *  platform; it is named `int64_t` here as well, and `armReadsDistinctInt64Type` tells it
+         *  apart, as it does a row id.
          */
         std::optional<std::string> literalResultCppType(const AstNode& expression) {
             const AstNode& generatedNode = generatedOperandNode(expression);
-            std::size_t foldedMinusSigns = 0;
-            const AstNode* literal = generatesFoldedNegation(generatedNode)
-                                         ? withoutFoldedSigns(generatedNode, foldedMinusSigns)
-                                         : &generatedNode;
-            if (auto* integerLiteral = dynamic_cast<const IntegerLiteralNode*>(literal)) {
-                if (isHexadecimalIntegerLiteral(integerLiteral->value)) {
+            const std::optional<GeneratedValueCppType> valueType = generatedValueCppType(generatedNode);
+            if (!valueType) {
+                return std::nullopt;
+            }
+            switch (*valueType) {
+                case GeneratedValueCppType::integer32:
+                    return "int";
+                case GeneratedValueCppType::integer64Literal:
+                case GeneratedValueCppType::integer64Cast:
+                    return "int64_t";
+                case GeneratedValueCppType::real:
+                    return "double";
+                case GeneratedValueCppType::boolean:
+                    // `-TRUE` is generated as the operator `c(0) - c(true)`, not a `bool` constant.
+                    return dynamic_cast<const BoolLiteralNode*>(&generatedNode) ? std::optional<std::string>("bool")
+                                                                                : std::nullopt;
+                default:
                     return std::nullopt;
-                }
-                std::string digits = withoutDigitSeparators(integerLiteral->value);
-                digits.erase(0, std::min(digits.find_first_not_of('0'), digits.size()));
-                if (digits.size() > std::numeric_limits<int>::digits10 + 1 ||
-                    (!digits.empty() && std::stoll(digits) > std::numeric_limits<int>::max())) {
-                    return std::nullopt;
-                }
-                return "int";
             }
-            if (dynamic_cast<const RealLiteralNode*>(literal)) {
-                return "double";
-            }
-            if (literal == &generatedNode && dynamic_cast<const BoolLiteralNode*>(literal)) {
-                return "bool";
-            }
-            return std::nullopt;
         }
 
         /**
@@ -111,13 +109,15 @@ namespace sqlite2orm {
         }
 
         /**
-         *  Whether the `int64_t` `armResultCppType` names an arm by is a row id's: `rowid<T>()`, and a
-         *  call sqlite_orm types as such an argument, `likely(u.rowid)` or `coalesce(u.rowid, 0)`.
-         *  sqlite_orm reads those back as SQLite's `sqlite_int64`, a `long long`, where an INTEGER
-         *  field is an `int64_t`, a `long` on Linux.
+         *  Whether the `int64_t` `armResultCppType` names an arm by is a 64-bit type of its own: a row
+         *  id's, `rowid<T>()`, which sqlite_orm reads back as SQLite's `sqlite_int64`, a `long long`,
+         *  where an INTEGER field is an `int64_t`, a `long` on Linux; an integer literal past `int`
+         *  written as it is, `3000000000`, which is a `long` or a `long long` by platform; and a call
+         *  sqlite_orm types as such an argument, `likely(u.rowid)` or `coalesce(u.rowid, 0)`.
          */
-        bool armReadsRowIdType(const AstNode& expression, const ReferencedColumnResolver& resolveColumn) {
-            if (readsImplicitRowId(expression, resolveColumn)) {
+        bool armReadsDistinctInt64Type(const AstNode& expression, const ReferencedColumnResolver& resolveColumn) {
+            if (readsImplicitRowId(expression, resolveColumn) ||
+                generatedValueCppType(generatedOperandNode(expression)) == GeneratedValueCppType::integer64Literal) {
                 return true;
             }
             auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedOperandNode(expression));
@@ -132,7 +132,7 @@ namespace sqlite2orm {
             return std::any_of(functionCall->arguments.begin(),
                                functionCall->arguments.end(),
                                [&](const AstNodePointer& argument) {
-                                   return argument && armReadsRowIdType(*argument, resolveColumn);
+                                   return argument && armReadsDistinctInt64Type(*argument, resolveColumn);
                                });
         }
 
@@ -385,20 +385,23 @@ namespace sqlite2orm {
             // so does an `std::tuple` row holding either, so `u.rowid UNION ALL u.x` widened in both
             // arms, or `t.rowid, 1 UNION ALL t.n, 1` as it is, has no common type. Beside such a
             // field a row id is read through `cast<int64_t>(...)`, the type it is named here, which
-            // keeps a row id and its NULL alike, and so does a call over a row id, cast whole.
-            std::vector<bool> armsReadRowIdType;
+            // keeps a row id and its NULL alike, and so does a call over a row id, cast whole. So is
+            // an integer literal past `int`: `3000000000` is a `long` on macOS too, where `int64_t`
+            // is a `long long`.
+            std::vector<bool> armsReadDistinctInt64Type;
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
-                armsReadRowIdType.push_back(
+                armsReadDistinctInt64Type.push_back(
                     armCppTypes[armIndex] == "int64_t" &&
-                    armReadsRowIdType(*armColumns[armIndex].at(columnIndex).expression, armResolvers[armIndex]));
+                    armReadsDistinctInt64Type(*armColumns[armIndex].at(columnIndex).expression,
+                                              armResolvers[armIndex]));
             }
             bool someArmReadsIntegerField = false;
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
-                someArmReadsIntegerField =
-                    someArmReadsIntegerField || (armCppTypes[armIndex] == "int64_t" && !armsReadRowIdType[armIndex]);
+                someArmReadsIntegerField = someArmReadsIntegerField ||
+                                           (armCppTypes[armIndex] == "int64_t" && !armsReadDistinctInt64Type[armIndex]);
             }
             for (size_t armIndex = 0; someArmReadsIntegerField && armIndex < arms.size(); ++armIndex) {
-                if (armsReadRowIdType[armIndex]) {
+                if (armsReadDistinctInt64Type[armIndex]) {
                     widenedColumns[columnIndex].integerCastArms.push_back(arms[armIndex]);
                 }
             }
@@ -490,9 +493,6 @@ namespace sqlite2orm {
                 mixedColumns.emplace_back(columnIndex, *widenedCppType);
             }
         }
-        if (mixedColumns.empty()) {
-            return settledWidening();
-        }
         const auto widenMixedColumns = [&](const std::vector<std::string>& widenedCppTypes) {
             for (size_t mixedIndex = 0; mixedIndex < mixedColumns.size(); ++mixedIndex) {
                 const size_t columnIndex = mixedColumns[mixedIndex].first;
@@ -519,11 +519,15 @@ namespace sqlite2orm {
         // back `std::tuple<std::optional<int>, int>` beside `std::tuple<bool, std::optional<int64_t>>`,
         // and neither converts to the other. Then one arm is the row the others convert to, and its
         // type is what the column is widened to: `std::optional<bool>` takes the `1` and keeps the
-        // NULL of `a > 1`. Where no arm is, the columns stay as written.
-        const auto rowsMeetWidened = [&](const std::vector<std::string>& widenedCppTypes) {
-            widenMixedColumns(widenedCppTypes);
+        // NULL of `a > 1`. Where no arm is, the arms are cast to a common type further down.
+        // The rows the arms read back as the columns are widened now, and the common row of them,
+        // where every arm reads each column back whole through it.
+        const auto armRows = [&]() -> std::optional<std::vector<std::vector<std::string>>> {
             std::vector<std::vector<std::string>> rows(arms.size());
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
+                const auto armIn = [&](const std::vector<const SelectNode*>& listedArms) {
+                    return std::find(listedArms.begin(), listedArms.end(), arms[armIndex]) != listedArms.end();
+                };
                 for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
                     const ResultColumnWidening& widening = widenedColumns[columnIndex];
                     if (widening.asOptionalAsPlainSelect) {
@@ -534,49 +538,154 @@ namespace sqlite2orm {
                     }
                     const std::optional<std::string>& cppType = columnArmCppTypes[columnIndex][armIndex];
                     if (!cppType) {
-                        return false;
+                        return std::nullopt;
                     }
-                    std::string rowCppType = widening.integerCast ? "int64_t" : *cppType;
-                    const auto& asOptionalArms = widening.asOptionalArms;
-                    if (std::find(asOptionalArms.begin(), asOptionalArms.end(), arms[armIndex]) !=
-                        asOptionalArms.end()) {
+                    std::string rowCppType = *cppType;
+                    if (widening.integerCast) {
+                        rowCppType = "int64_t";
+                    } else if (armIn(widening.commonCastArms)) {
+                        rowCppType = widening.commonCastCppType;
+                    }
+                    if (armIn(widening.asOptionalArms)) {
                         rowCppType = "std::optional<" + rowCppType + ">";
                     }
                     rows[armIndex].push_back(std::move(rowCppType));
                 }
             }
-            const std::optional<std::vector<std::string>> commonRow = commonRowCppType(rows);
-            if (!commonRow || !std::all_of(mixedColumns.begin(), mixedColumns.end(), [&](const auto& mixedColumn) {
-                    return optionalValueCppType(commonRow->at(mixedColumn.first)).has_value();
-                })) {
-                return false;
-            }
+            return rows;
+        };
+        const auto columnReadsBackWhole = [&](const std::vector<std::vector<std::string>>& rows,
+                                              const std::vector<std::string>& commonRow,
+                                              size_t columnIndex) {
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
-                for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
-                    if (!readsBackWhole(*armColumns[armIndex].at(columnIndex).expression,
-                                        rows[armIndex][columnIndex],
-                                        commonRow->at(columnIndex))) {
-                        return false;
-                    }
+                if (!readsBackWhole(*armColumns[armIndex].at(columnIndex).expression,
+                                    rows[armIndex][columnIndex],
+                                    commonRow.at(columnIndex))) {
+                    return false;
                 }
             }
             return true;
         };
-        if (rowsMeetWidened(commonCppTypes)) {
+        const auto rowsReadBackWhole = [&]() -> std::optional<std::vector<std::string>> {
+            const auto rows = armRows();
+            if (!rows) {
+                return std::nullopt;
+            }
+            std::optional<std::vector<std::string>> commonRow = commonRowCppType(*rows);
+            for (size_t columnIndex = 0; commonRow && columnIndex < columnCount; ++columnIndex) {
+                if (!columnReadsBackWhole(*rows, *commonRow, columnIndex)) {
+                    return std::nullopt;
+                }
+            }
+            return commonRow;
+        };
+        const std::vector<ResultColumnWidening> widenedAsWritten = widenedColumns;
+        if (mixedColumns.empty() && rowsReadBackWhole()) {
             return settledWidening();
         }
-        for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
-            std::vector<std::string> armCppTypes;
-            for (const auto& [columnIndex, widenedCppType]: mixedColumns) {
-                armCppTypes.push_back(*columnArmCppTypes[columnIndex][armIndex]);
-            }
-            if (rowsMeetWidened(armCppTypes)) {
+        const auto rowsMeetWidened = [&](const std::vector<std::string>& widenedCppTypes) {
+            widenMixedColumns(widenedCppTypes);
+            const std::optional<std::vector<std::string>> commonRow = rowsReadBackWhole();
+            return commonRow && std::all_of(mixedColumns.begin(), mixedColumns.end(), [&](const auto& mixedColumn) {
+                       return optionalValueCppType(commonRow->at(mixedColumn.first)).has_value();
+                   });
+        };
+        if (!mixedColumns.empty()) {
+            if (rowsMeetWidened(commonCppTypes)) {
                 return settledWidening();
             }
+            for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
+                std::vector<std::string> armCppTypes;
+                for (const auto& [columnIndex, widenedCppType]: mixedColumns) {
+                    armCppTypes.push_back(*columnArmCppTypes[columnIndex][armIndex]);
+                }
+                if (rowsMeetWidened(armCppTypes)) {
+                    return settledWidening();
+                }
+            }
         }
-        for (const auto& [columnIndex, widenedCppType]: mixedColumns) {
-            widenedColumns[columnIndex].asOptionalArms.clear();
+        // Where no arm is that row, or the row it is narrows a column — `a > 1, a UNION ALL -1, 5`
+        // meets at `std::tuple<bool, std::optional<int64_t>>` and reads the `-1` back as 1, and
+        // `n, a > 1 UNION ALL a > 1, n` meets nowhere — the arms of a column of arithmetic types
+        // are cast to the widest of them, which every arm then reads the column back as, the
+        // `std::optional` of it where some arm answers NULL. The columns cast are the ones the
+        // compound widens or narrows first, then every column whose arms differ.
+        const auto columnArmsDiffer = [&](size_t columnIndex) {
+            const auto& cppTypes = columnArmCppTypes[columnIndex];
+            return std::any_of(cppTypes.begin(), cppTypes.end(), [&](const auto& cppType) {
+                return cppType != cppTypes.front();
+            });
+        };
+        const auto castToCommonType = [&](size_t columnIndex) {
+            std::vector<std::optional<std::string>> valueCppTypes;
+            bool nullable = false;
+            for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
+                const std::optional<std::string>& cppType = columnArmCppTypes[columnIndex][armIndex];
+                if (!cppType || *cppType == kNullCppType) {
+                    return false;
+                }
+                const std::optional<std::string_view> optionalValue = optionalValueCppType(*cppType);
+                valueCppTypes.emplace_back(optionalValue.value_or(*cppType));
+                nullable = nullable || optionalValue ||
+                           resultNeedsAsOptional(*armColumns[armIndex].at(columnIndex).expression,
+                                                 context,
+                                                 armResolvers[armIndex],
+                                                 armNullExtensions[armIndex]);
+            }
+            const std::optional<std::string> commonCppType = commonArithmeticCppType(valueCppTypes);
+            if (!commonCppType) {
+                return false;
+            }
+            ResultColumnWidening& widening = widenedColumns[columnIndex];
+            widening.asOptionalArms.clear();
+            widening.commonCastArms.clear();
+            widening.commonCastCppType = *commonCppType;
+            for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
+                const SelectNode* arm = arms[armIndex];
+                // A row id is a `long long` where the other arms are cast to an `int64_t`, and an
+                // integer literal past `int` a `long` or a `long long` by platform, so either is cast
+                // as well, once: `cast<int64_t>(3000000000)` keeps its value on every platform.
+                const bool castsArm =
+                    valueCppTypes[armIndex] != commonCppType ||
+                    armReadsDistinctInt64Type(*armColumns[armIndex].at(columnIndex).expression, armResolvers[armIndex]);
+                if (castsArm) {
+                    widening.commonCastArms.push_back(arm);
+                    std::erase(widening.integerCastArms, arm);
+                }
+                if (nullable && (castsArm || !optionalValueCppType(*columnArmCppTypes[columnIndex][armIndex]))) {
+                    widening.asOptionalArms.push_back(arm);
+                }
+            }
+            return true;
+        };
+        const auto castColumns = [&](const std::vector<size_t>& columnIndices) {
+            widenedColumns = widenedAsWritten;
+            return !columnIndices.empty() &&
+                   std::all_of(columnIndices.begin(), columnIndices.end(), castToCommonType) && rowsReadBackWhole();
+        };
+        widenedColumns = widenedAsWritten;
+        const auto rowsAsWritten = armRows();
+        const auto commonRowAsWritten = rowsAsWritten ? commonRowCppType(*rowsAsWritten) : std::nullopt;
+        std::vector<size_t> narrowedColumns;
+        std::vector<size_t> differingColumns;
+        for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
+            if (!columnArmsDiffer(columnIndex)) {
+                continue;
+            }
+            differingColumns.push_back(columnIndex);
+            const bool widened = std::any_of(mixedColumns.begin(), mixedColumns.end(), [&](const auto& mixedColumn) {
+                return mixedColumn.first == columnIndex;
+            });
+            const bool narrowed =
+                commonRowAsWritten && !columnReadsBackWhole(*rowsAsWritten, *commonRowAsWritten, columnIndex);
+            if (widened || narrowed) {
+                narrowedColumns.push_back(columnIndex);
+            }
         }
+        if (castColumns(narrowedColumns) || castColumns(differingColumns)) {
+            return settledWidening();
+        }
+        widenedColumns = widenedAsWritten;
         return settledWidening();
     }
 

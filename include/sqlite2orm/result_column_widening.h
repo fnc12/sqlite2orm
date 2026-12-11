@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <vector>
 
 namespace sqlite2orm {
@@ -19,12 +20,19 @@ namespace sqlite2orm {
      *  so every arm answers alike, and only an arm resolves the columns of its own FROM.
      *  `integerCastArms` names the arms that read the column through `cast<int64_t>(...)` on their
      *  own: a `rowid<T>()` beside an `int64_t` field, whose `long long` and `long` meet in no
-     *  common `std::optional` or `std::tuple` row on Linux.
+     *  common `std::optional` or `std::tuple` row on Linux. `commonCastArms` names the arms that read
+     *  the column through `cast<commonCastCppType>(...)`, the common arithmetic type of its arms: in a
+     *  compound of several columns the `std::tuple` rows may meet only at a row that narrows the
+     *  column (`a > 1, a UNION ALL -1, 5` reads the `-1` back as a `bool`), or nowhere, so the
+     *  narrower arms are cast to the type of the widest one, the way `std::common_type` of the arms
+     *  alone would read them.
      */
     struct ResultColumnWidening {
         bool integerCast = false;
         std::vector<const SelectNode*> asOptionalArms;
         std::vector<const SelectNode*> integerCastArms;
+        std::vector<const SelectNode*> commonCastArms;
+        std::string commonCastCppType;
         bool asOptionalAsPlainSelect = false;
 
         bool operator==(const ResultColumnWidening&) const = default;

@@ -5292,11 +5292,13 @@ TEST_CASE("codegen: a compound SELECT of mixed arithmetic arms widens the arms o
     // `length` meets the `double` of an operator at the `double`, and the `int` arm converts to it.
     REQUIRE(lastCode("SELECT length(b) FROM t UNION ALL SELECT a + 1 FROM t;") ==
             "auto rows = storage.select(union_all(select(length(&T::b)), select(as_optional(c(&T::a) + 1))));");
-    // An integer literal past the `int` range is a `long` or a `long long` by platform, and a
-    // column of the nullable field already reads the NULL back: both are left as written. So are
-    // arms with no common type at all, a `std::string` beside an `int`.
+    // An integer literal past the `int` range is a `long` or a `long long` by platform, which an
+    // `int64_t` takes, and so is widened like one (card 711). A column of the nullable field
+    // already reads the NULL back and is left as written. So are arms with no common type at all,
+    // a `std::string` beside an `int`.
     REQUIRE(lastCode("SELECT a > 1 FROM t UNION ALL SELECT 3000000000 FROM t;") ==
-            "auto rows = storage.select(union_all(select(c(&T::a) > 1), select(3000000000, from<T>())));");
+            "auto rows = storage.select(union_all(select(c(&T::a) > 1), "
+            "select(as_optional(3000000000), from<T>())));");
     REQUIRE(lastCode("SELECT a FROM t UNION ALL SELECT a > 1 FROM t;") ==
             "auto rows = storage.select(union_all(select(&T::a), select(c(&T::a) > 1)));");
     REQUIRE(lastCode("SELECT upper(b) FROM t UNION ALL SELECT 1 FROM t;") ==
@@ -5375,13 +5377,103 @@ TEST_CASE("codegen: a compound SELECT of several columns widens the arm all its 
     REQUIRE(lastCode("SELECT a > 1, a FROM t UNION ALL SELECT 1, 5 FROM t UNION ALL SELECT a > 2, a FROM t;") ==
             "auto rows = storage.select(union_all(select(columns(as_optional(c(&T::a) > 1), &T::a)), "
             "select(columns(1, 5), from<T>()), select(columns(as_optional(c(&T::a) > 2), &T::a))));");
-    // `5` and `2` read back as a `bool` come back as 1, so no arm is the row to widen.
+    // `5` and `2` read back as a `bool` come back as 1, so no arm is the row to widen: the `bool` arm
+    // is cast to the `int` of the others (card 711).
     REQUIRE(lastCode("SELECT a > 1, a FROM t UNION ALL SELECT 5, 5 FROM t;") ==
-            "auto rows = storage.select(union_all(select(columns(c(&T::a) > 1, &T::a)), "
-            "select(columns(5, 5), from<T>())));");
+            "auto rows = storage.select(union_all(select(columns(as_optional(cast<int>(c(&T::a) > 1)), &T::a)), "
+            "select(columns(as_optional(5), 5), from<T>())));");
     REQUIRE(lastCode("SELECT a > 1, a FROM t UNION ALL SELECT 1, 5 FROM t UNION ALL SELECT 2, a FROM t;") ==
-            "auto rows = storage.select(union_all(select(columns(c(&T::a) > 1, &T::a)), "
-            "select(columns(1, 5), from<T>()), select(columns(2, &T::a))));");
+            "auto rows = storage.select(union_all(select(columns(as_optional(cast<int>(c(&T::a) > 1)), &T::a)), "
+            "select(columns(as_optional(1), 5), from<T>()), select(columns(as_optional(2), &T::a))));");
+}
+
+// The `std::tuple` rows of a compound of several columns meet at a row the others convert to, and
+// on master that row could narrow a column to `bool`: `a > 1, a UNION ALL -1, 5` read -1 back as 1
+// and the NULL of `a > 1` as 0, and `n, a > 1 UNION ALL a > 1, n`, whose rows convert both ways,
+// did not compile. Where no arm is a row every arm reads back whole, the narrower arms of the column
+// are cast to the widest type of its arms (card 711).
+TEST_CASE("codegen: a compound SELECT of several columns casts the arms a common row would narrow") {
+    const std::string schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT, n INTEGER NOT NULL); ";
+    const auto lastCode = [&](const std::string& sql) {
+        return generateLastOfBatch(schema + sql).code;
+    };
+    REQUIRE(lastCode("SELECT a > 1, a FROM t UNION ALL SELECT -1, 5 FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(cast<int>(c(&T::a) > 1)), &T::a)), "
+            "select(columns(as_optional(-1), 5), from<T>())));");
+    REQUIRE(lastCode("SELECT a > 1, a FROM t UNION ALL SELECT 2, 5 FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(cast<int>(c(&T::a) > 1)), &T::a)), "
+            "select(columns(as_optional(2), 5), from<T>())));");
+    // A short hexadecimal literal is an `int` as well.
+    REQUIRE(lastCode("SELECT a > 1, a FROM t UNION ALL SELECT 0x1, 5 FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(cast<int>(c(&T::a) > 1)), &T::a)), "
+            "select(columns(as_optional(0x1), 5), from<T>())));");
+    REQUIRE(lastCode("SELECT a > 1, a FROM t UNION ALL SELECT 0x7FFFFFFF, 5 FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(cast<int>(c(&T::a) > 1)), &T::a)), "
+            "select(columns(as_optional(0x7FFFFFFF), 5), from<T>())));");
+    // A hexadecimal literal C++ would make unsigned is generated `static_cast<int64_t>(...)`, an `int64_t`.
+    REQUIRE(lastCode("SELECT a > 1, a FROM t UNION ALL SELECT 0x80000000, 5 FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(cast<int64_t>(c(&T::a) > 1)), "
+            "&T::a)), select(columns(as_optional(static_cast<int64_t>(0x80000000)), 5), from<T>())));");
+    // A literal past `int` written as it is is a `long` or a `long long` by platform, so it is cast to
+    // the `int64_t` the `bool` arm is cast to as well.
+    REQUIRE(lastCode("SELECT a > 1, a FROM t UNION ALL SELECT 3000000000, 5 FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(cast<int64_t>(c(&T::a) > 1)), "
+            "&T::a)), select(columns(as_optional(cast<int64_t>(3000000000)), 5), from<T>())));");
+    REQUIRE(lastCode("SELECT a > 1, a FROM t UNION ALL SELECT 2.5, 5 FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(cast<double>(c(&T::a) > 1)), &T::a)), "
+            "select(columns(as_optional(2.5), 5), from<T>())));");
+    REQUIRE(lastCode("SELECT a > 1, a FROM t UNION ALL SELECT n, 5 FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(cast<int64_t>(c(&T::a) > 1)), "
+            "&T::a)), select(columns(as_optional(&T::n), 5))));");
+    REQUIRE(lastCode("SELECT n, a > 1 FROM t UNION ALL SELECT a > 1, n FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(&T::n), "
+            "as_optional(cast<int64_t>(c(&T::a) > 1)))), select(columns(as_optional(cast<int64_t>(c(&T::a) > 1)), "
+            "as_optional(&T::n)))));");
+    // No arm answers NULL in the first column, and still the row the others convert to is the `bool`.
+    REQUIRE(lastCode("SELECT n > 5, a FROM t UNION ALL SELECT 2, 5 FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(cast<int>(c(&T::n) > 5)), &T::a)), "
+            "select(columns(as_optional(2), 5), from<T>())));");
+    // A third arm of the narrower type is cast as well, and a row id among the arms once.
+    REQUIRE(lastCode("SELECT a > 1, a FROM t UNION ALL SELECT -1, 5 FROM t UNION ALL SELECT a < 3, n FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(cast<int>(c(&T::a) > 1)), &T::a)), "
+            "select(columns(as_optional(-1), 5), from<T>()), "
+            "select(columns(as_optional(cast<int>(c(&T::a) < 3)), &T::n))));");
+    REQUIRE(lastCode("SELECT rowid, a > 1 FROM t UNION ALL SELECT a > 1, 2.5 FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(cast<int64_t>(rowid<T>())), "
+            "as_optional(cast<double>(c(&T::a) > 1)))), select(columns(as_optional(cast<int64_t>(c(&T::a) > 1)), "
+            "as_optional(2.5)))));");
+
+    const std::string comment =
+        "An arm of a compound of several columns is generated as `cast<T>(expr)`, T the widest arithmetic "
+        "type the arms of that column come out as: sqlite_orm reads the compound back as one "
+        "`std::tuple` row that the rows of the other arms convert to, which may hold a narrower type "
+        "than some arm (`a > 1, a UNION ALL -1, 5` reads -1 back as the `bool` of the first arm) or "
+        "not be there at all (`n, a > 1 UNION ALL a > 1, n`). The CAST only widens: SQLite keeps "
+        "the value and its NULL, and every arm then reads the column back as the same C++ type.";
+    REQUIRE(generateLastOfBatch(schema + "\nSELECT a > 1, a FROM t UNION ALL SELECT -1, 5 FROM t;").comments ==
+            std::vector<CodegenComment>{CodegenComment{comment, SourceLocation{2, 8}, 5}});
+}
+
+// An integer literal past `int` is a `long` or a `long long` by platform and an INTEGER field an
+// `int64_t`, which may be the other of the two, so beside the field the literal is cast like a row
+// id (card 711).
+TEST_CASE("codegen: an integer literal past int beside an INTEGER column of a compound is cast to int64_t") {
+    const std::string schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT, n INTEGER NOT NULL); ";
+    REQUIRE(generateLastOfBatch(schema + "SELECT n FROM t UNION ALL SELECT 3000000000 FROM t;").code ==
+            "auto rows = storage.select(union_all(select(&T::n), select(cast<int64_t>(3000000000), from<T>())));");
+    REQUIRE(generateLastOfBatch(schema + "SELECT n, a FROM t UNION ALL SELECT 3000000000, 5 FROM t;").code ==
+            "auto rows = storage.select(union_all(select(columns(&T::n, &T::a)), "
+            "select(columns(cast<int64_t>(3000000000), 5), from<T>())));");
+
+    const std::string comment =
+        "An integer literal past `int` in an arm of a compound is generated as `cast<int64_t>(literal)` "
+        "where another arm reads an INTEGER column in its place: C++ types `3000000000` as a `long` or a "
+        "`long long` by platform, and the column as `int64_t`, which is the other of the two on some of "
+        "them, and an `std::optional` or an `std::tuple` row of either converts to the other, so the "
+        "compound has no common type. A CAST to INTEGER keeps the value, so the CAST names the C++ type "
+        "alone.";
+    REQUIRE(generateLastOfBatch(schema + "\nSELECT n FROM t UNION ALL SELECT 3000000000 FROM t;").comments ==
+            std::vector<CodegenComment>{CodegenComment{comment, SourceLocation{2, 34}, 10}});
 }
 
 // A call is typed by the function and its arguments, which this layer does not name, so on master a

@@ -54,6 +54,30 @@ namespace sqlite2orm {
         }
 
         /**
+         *  What `answer` says of the one result column of a scalar subquery, asked over the subquery's
+         *  own FROM, or `fallback` where the subquery is no single-column select: sqlite_orm reads
+         *  `select(count<U>())` back as the `int` of `count<U>()`. A select with no FROM names no
+         *  scope, and its references are read over the one around it.
+         */
+        template<class Answer, class Result>
+        Result answerOverScalarSubquery(const SubqueryNode& subquery,
+                                        const ReferencedColumnResolver& resolveColumn,
+                                        const CodeGeneratorContext& context,
+                                        Result fallback,
+                                        const Answer& answer) {
+            auto* nestedSelect = dynamic_cast<const SelectNode*>(subquery.select.get());
+            if (!nestedSelect || nestedSelect->columns.size() != 1u || !nestedSelect->columns.front().expression) {
+                return fallback;
+            }
+            const AstNode& nestedColumn = *nestedSelect->columns.front().expression;
+            if (nestedSelect->fromClause.empty()) {
+                return answer(nestedColumn, resolveColumn);
+            }
+            const SelectScopeColumns nestedScope(*nestedSelect, context, resolveColumn);
+            return answer(nestedColumn, nestedScope.resolver());
+        }
+
+        /**
          *  The C++ type an arm reads a result column back through, where it can be named. A column
          *  reference is read back as the field it names, which the arm answers over its own FROM:
          *  `u.x` over `FROM u` and over `FROM t LEFT JOIN u` is `U::x`, an `int64_t`, in both arms,
@@ -62,10 +86,12 @@ namespace sqlite2orm {
          *  A literal is read back as the C++ constant it is generated as: `SELECT 1` beside `a > 1`
          *  is an `int` beside a `bool`. A call sqlite_orm types as an argument carries the type of
          *  that argument: `likely(a > 1)` is a `bool`, and so is `coalesce(a > 1, a < 0)`, whose
-         *  arguments all come out as one type.
+         *  arguments all come out as one type. A scalar subquery is read back as its one result
+         *  column: `(SELECT count(*) FROM u)` is an `int`.
          */
         std::optional<std::string> armResultCppType(const AstNode& expression,
-                                                    const ReferencedColumnResolver& resolveColumn) {
+                                                    const ReferencedColumnResolver& resolveColumn,
+                                                    const CodeGeneratorContext& context) {
             if (std::optional<std::string> cppType = generatedResultColumnCppType(expression, resolveColumn)) {
                 return cppType;
             }
@@ -80,6 +106,16 @@ namespace sqlite2orm {
                 }
                 return std::nullopt;
             }
+            if (auto* subquery = dynamic_cast<const SubqueryNode*>(&generatedNode)) {
+                return answerOverScalarSubquery(
+                    *subquery,
+                    resolveColumn,
+                    context,
+                    std::optional<std::string>(),
+                    [&](const AstNode& nestedColumn, const ReferencedColumnResolver& nestedResolver) {
+                        return armResultCppType(nestedColumn, nestedResolver, context);
+                    });
+            }
             if (auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedNode)) {
                 const auto& arguments = functionCall->arguments;
                 if (functionCall->over || functionCall->filterWhere || functionCall->star || arguments.empty() ||
@@ -90,16 +126,17 @@ namespace sqlite2orm {
                 }
                 const std::string functionLower = toLowerAscii(functionCall->name);
                 if (functionLower == "likelihood" || functionLower == "likely" || functionLower == "unlikely") {
-                    return armResultCppType(*arguments.front(), resolveColumn);
+                    return armResultCppType(*arguments.front(), resolveColumn, context);
                 }
                 if (functionLower == "coalesce" || functionLower == "ifnull") {
                     // sqlite_orm reduces the arguments to a type of their own, which this names only
                     // where they agree: `coalesce(a, 2.5)` over a nullable INTEGER `a` is an
                     // `std::optional<int64_t>`, not the common type of the two.
-                    const std::optional<std::string> cppType = armResultCppType(*arguments.front(), resolveColumn);
+                    const std::optional<std::string> cppType =
+                        armResultCppType(*arguments.front(), resolveColumn, context);
                     const bool sameTypeEverywhere =
                         cppType && std::all_of(arguments.begin(), arguments.end(), [&](const AstNodePointer& argument) {
-                            return armResultCppType(*argument, resolveColumn) == cppType;
+                            return armResultCppType(*argument, resolveColumn, context) == cppType;
                         });
                     return sameTypeEverywhere ? cppType : std::nullopt;
                 }
@@ -113,12 +150,25 @@ namespace sqlite2orm {
          *  id's, `rowid<T>()`, which sqlite_orm reads back as SQLite's `sqlite_int64`, a `long long`,
          *  where an INTEGER field is an `int64_t`, a `long` on Linux; an integer literal past `int`
          *  written as it is, `3000000000`, which is a `long` or a `long long` by platform; and a call
-         *  sqlite_orm types as such an argument, `likely(u.rowid)` or `coalesce(u.rowid, 0)`.
+         *  sqlite_orm types as such an argument, `likely(u.rowid)` or `coalesce(u.rowid, 0)`, or a
+         *  scalar subquery reads back, `(SELECT rowid FROM u)`.
          */
-        bool armReadsDistinctInt64Type(const AstNode& expression, const ReferencedColumnResolver& resolveColumn) {
+        bool armReadsDistinctInt64Type(const AstNode& expression,
+                                       const ReferencedColumnResolver& resolveColumn,
+                                       const CodeGeneratorContext& context) {
             if (readsImplicitRowId(expression, resolveColumn) ||
                 generatedValueCppType(generatedOperandNode(expression)) == GeneratedValueCppType::integer64Literal) {
                 return true;
+            }
+            if (auto* subquery = dynamic_cast<const SubqueryNode*>(&generatedOperandNode(expression))) {
+                return answerOverScalarSubquery(
+                    *subquery,
+                    resolveColumn,
+                    context,
+                    false,
+                    [&](const AstNode& nestedColumn, const ReferencedColumnResolver& nestedResolver) {
+                        return armReadsDistinctInt64Type(nestedColumn, nestedResolver, context);
+                    });
             }
             auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedOperandNode(expression));
             if (!functionCall) {
@@ -132,7 +182,7 @@ namespace sqlite2orm {
             return std::any_of(functionCall->arguments.begin(),
                                functionCall->arguments.end(),
                                [&](const AstNodePointer& argument) {
-                                   return argument && armReadsDistinctInt64Type(*argument, resolveColumn);
+                                   return argument && armReadsDistinctInt64Type(*argument, resolveColumn, context);
                                });
         }
 
@@ -166,8 +216,9 @@ namespace sqlite2orm {
          *  NULL literal is generated as `nullptr` and read back as `std::nullptr_t`.
          */
         std::optional<std::string> armRowCppType(const AstNode& expression,
-                                                 const ReferencedColumnResolver& resolveColumn) {
-            if (std::optional<std::string> cppType = armResultCppType(expression, resolveColumn)) {
+                                                 const ReferencedColumnResolver& resolveColumn,
+                                                 const CodeGeneratorContext& context) {
+            if (std::optional<std::string> cppType = armResultCppType(expression, resolveColumn, context)) {
                 return cppType;
             }
             const AstNode& generatedNode = generatedOperandNode(expression);
@@ -375,7 +426,7 @@ namespace sqlite2orm {
             bool everyArmNeedsIntegerCast = true;
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
                 const AstNode& columnExpression = *armColumns[armIndex].at(columnIndex).expression;
-                armCppTypes.push_back(armRowCppType(columnExpression, armResolvers[armIndex]));
+                armCppTypes.push_back(armRowCppType(columnExpression, armResolvers[armIndex], context));
                 columnArmCppTypes[columnIndex].push_back(armCppTypes.back());
                 everyArmNeedsIntegerCast = everyArmNeedsIntegerCast && selectResultNeedsIntegerCast(columnExpression);
             }
@@ -393,7 +444,8 @@ namespace sqlite2orm {
                 armsReadDistinctInt64Type.push_back(
                     armCppTypes[armIndex] == "int64_t" &&
                     armReadsDistinctInt64Type(*armColumns[armIndex].at(columnIndex).expression,
-                                              armResolvers[armIndex]));
+                                              armResolvers[armIndex],
+                                              context));
             }
             bool someArmReadsIntegerField = false;
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
@@ -645,9 +697,10 @@ namespace sqlite2orm {
                 // A row id is a `long long` where the other arms are cast to an `int64_t`, and an
                 // integer literal past `int` a `long` or a `long long` by platform, so either is cast
                 // as well, once: `cast<int64_t>(3000000000)` keeps its value on every platform.
-                const bool castsArm =
-                    valueCppTypes[armIndex] != commonCppType ||
-                    armReadsDistinctInt64Type(*armColumns[armIndex].at(columnIndex).expression, armResolvers[armIndex]);
+                const bool castsArm = valueCppTypes[armIndex] != commonCppType ||
+                                      armReadsDistinctInt64Type(*armColumns[armIndex].at(columnIndex).expression,
+                                                                armResolvers[armIndex],
+                                                                context);
                 if (castsArm) {
                     widening.commonCastArms.push_back(arm);
                     std::erase(widening.integerCastArms, arm);

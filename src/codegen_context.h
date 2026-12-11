@@ -840,13 +840,21 @@ namespace sqlite2orm {
          *  other column — of the CTE keyed `cteKeyNorm`.
          */
         const SourceTableColumn* nullExtendedCteColumn(std::string_view cteKeyNorm, std::string_view columnName) const;
-        /** The field `cteColumnFields` holds for the column `columnName` of the CTE keyed `cteKeyNorm`, or `nullptr`. */
+        /**
+         *  The field `cteColumnFields` holds for the column `columnName` of the CTE keyed
+         *  `cteKeyNorm`, or `nullptr`.
+         */
         const SourceTableColumn* cteColumnField(std::string_view cteKeyNorm, std::string_view columnName) const;
         /**
          *  `nullExtendedCteColumn` for a reference node, resolved the way the emitter writes it
          *  `column<cte_0>(…)` in the select being generated.
          */
         const SourceTableColumn* nullExtendedCteColumn(const AstNode& node) const;
+        /**
+         *  `cteColumnField` for a reference node, resolved the same way: a column of a CTE read
+         *  straight off a column of an earlier CTE reads through the field that one does.
+         */
+        const SourceTableColumn* cteColumnField(const AstNode& node) const;
 
         void registerSourceTable(std::string_view tableName, std::vector<SourceTableColumn> columns, bool hasRowid);
 
@@ -1052,6 +1060,11 @@ namespace sqlite2orm {
          *  name, if there is one.
          */
         std::optional<std::string> qualifierCteTableKey(const QualifiedColumnRefNode& reference) const;
+        /**
+         *  The CTE key and the column name a reference node reads in the select being generated,
+         *  the way the emitter writes it `column<cte_0>(…)`; `std::nullopt` for any other node.
+         */
+        std::optional<std::pair<std::string, std::string_view>> cteColumnReference(const AstNode& node) const;
 
         /**
          *  The CTE a qualifier names, the alias the source is read through where the FROM reads the

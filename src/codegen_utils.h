@@ -1226,8 +1226,11 @@ namespace sqlite2orm {
      *  column is a bitwise operator, and then in all of them, which move from `int` to `int64_t`
      *  together. Arms disagreeing on how many columns they carry are left alone too: SQLite refuses
      *  such a compound outright ("SELECTs to the
-     *  left and right of UNION do not have the same number of result columns"). So is a compound
-     *  with a `*` arm, whose row is read back through a struct that holds a NULL already.
+     *  left and right of UNION do not have the same number of result columns"). An arm is typed over
+     *  the columns it generates, with every star it keeps spelled out (`starSpelledOutResultColumns`):
+     *  `u.* FROM t LEFT JOIN u UNION ALL * FROM u` widens `x` and `y` in both arms, which spell the
+     *  stars out alike. Where no column is widened the stars stay, and so does a compound with a star
+     *  over a source whose columns the batch does not declare.
      */
     std::vector<ResultColumnWidening> compoundSelectResultWidening(const CompoundSelectNode& compoundNode,
                                                                    const CodeGeneratorContext& context);

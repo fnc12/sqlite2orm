@@ -678,6 +678,57 @@ namespace sqlite2orm {
     }
 
     /**
+     *  The result columns of `selectNode` with every star spelled out, the ones `selectResultColumns`
+     *  leaves standing among them: a bare `*` over one source, `t.*` of a table or a CTE, each
+     *  column written `x.col` as an explicit list of them is. A compound arm reads them so where
+     *  another arm widens the column a star stands for: `asterisk<U>()` reads the row into the
+     *  fields of the struct and takes no `as_optional(...)` of one column, so `u.* FROM t LEFT JOIN
+     *  u UNION ALL * FROM u` read a row with no match as `NULL, 0, ""` (card 729). Nothing where a
+     *  star reads a source whose columns the batch does not declare.
+     */
+    std::optional<std::vector<SelectColumn>> starSpelledOutResultColumns(const CodeGeneratorContext& context,
+                                                                         const SelectNode& selectNode) {
+        std::vector<CodegenWarning> ignoredWarnings;
+        std::vector<SelectColumn> columns;
+        for (SelectColumn& column: selectResultColumns(context, selectNode, ignoredWarnings)) {
+            const auto* star = dynamic_cast<const QualifiedAsteriskNode*>(column.expression.get());
+            if (column.expression && !star) {
+                columns.push_back(std::move(column));
+                continue;
+            }
+            const FromClauseItem* source = nullptr;
+            if (!star) {
+                source = selectNode.fromClause.size() == 1u ? &selectNode.fromClause.front() : nullptr;
+            } else if (!star->schemaName) {
+                const std::string starKey = normalizeSqlIdentifier(star->tableName);
+                for (const FromClauseItem& item: selectNode.fromClause) {
+                    if (normalizeSqlIdentifier(item.table.alias ? *item.table.alias : item.table.tableName) ==
+                        starKey) {
+                        source = &item;
+                        break;
+                    }
+                }
+            }
+            if (!source || source->table.derivedSelect || !source->table.tableFunctionArgs.empty()) {
+                return std::nullopt;
+            }
+            const FromTableClause& table = source->table;
+            const std::string qualifier = star ? star->tableName : table.alias ? *table.alias : table.tableName;
+            const AstNode& spanNode = star ? static_cast<const AstNode&>(*star) : selectNode;
+            auto sourceColumns = context.activeCteTypedefByTableKey.contains(normalizeSqlIdentifier(table.tableName))
+                                     ? cteSourceColumns(context, table, qualifier, spanNode)
+                                     : qualifiedSourceColumns(context, selectNode, table, qualifier, star);
+            if (!sourceColumns) {
+                return std::nullopt;
+            }
+            columns.insert(columns.end(),
+                           std::make_move_iterator(sourceColumns->begin()),
+                           std::make_move_iterator(sourceColumns->end()));
+        }
+        return columns;
+    }
+
+    /**
      *  The recordsets of `fromClause` that reach sqlite_orm with no alias written for them,
      *  however they are aliased in the SQL. A bare `*` that `starReadsPlainStruct` reads its
      *  leading source as the plain struct — `get_all<T>()` or `asterisk<T>()` — and

@@ -250,10 +250,21 @@ namespace sqlite2orm {
         // arms of a recursive CTE among them: an arm left with `asterisk<T>()` reads the leading
         // source alone and gives the compound fewer columns than the driving SELECT spelled out.
         // Every other select — an arm of a compound outside a CTE, a subquery — spells out a bare
-        // `*` over a join the way the ordinary SELECT does (see `selectResultColumns`).
-        const std::vector<SelectColumn> resultColumns =
-            cteBodySelect ? cteBodyResultColumns(this->context, selectNode, subWarnings)
-                          : selectResultColumns(this->context, selectNode, subWarnings);
+        // `*` over a join the way the ordinary SELECT does (see `selectResultColumns`). An arm of a
+        // compound the caller reads back spells out the star it keeps where the compound widens the
+        // columns at all: the widening is settled over the stars of every arm spelled out
+        // (`compoundSelectResultWidening`), and `asterisk<U>()` takes no `as_optional(...)`.
+        std::vector<SelectColumn> resultColumns = cteBodySelect
+                                                      ? cteBodyResultColumns(this->context, selectNode, subWarnings)
+                                                      : selectResultColumns(this->context, selectNode, subWarnings);
+        const bool keepsStar = std::any_of(resultColumns.begin(), resultColumns.end(), [](const SelectColumn& column) {
+            return !column.expression || dynamic_cast<const QualifiedAsteriskNode*>(column.expression.get());
+        });
+        if (keepsStar && !widenedResultColumns.empty()) {
+            if (auto columns = starSpelledOutResultColumns(this->context, selectNode)) {
+                resultColumns = std::move(*columns);
+            }
+        }
         // sqlite_orm reads the columns of a CTE off its driving SELECT with
         // `extract_colref_expressions()`, which has no overload for a `distinct_t`: the whole
         // `distinct(columns(...))` stands as one numeric alias, and the CTE built over it indexes

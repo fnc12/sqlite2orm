@@ -1,5 +1,6 @@
 #include "codegen_utils.h"
 #include "codegen_context.h"
+#include "codegen_select_from.h"
 #include "select_scope_columns.h"
 
 #include <sqlite2orm/ast.h>
@@ -291,18 +292,37 @@ namespace sqlite2orm {
         if (arms.empty()) {
             return {};
         }
-        const size_t columnCount = arms.front()->columns.size();
+        // The columns each arm generates: a `*` over a join, or over the right side of a LEFT JOIN,
+        // stands for the columns it reads (`selectResultColumns`). A star an arm keeps is spelled
+        // out here as well, since a column it stands for may need the widening another arm gives
+        // the same column — `u.* FROM t LEFT JOIN u UNION ALL * FROM u` reads the NULL of the first
+        // arm through the `int64_t` field of the second (card 729). The arm spells it out the same
+        // way where the compound widens any column, and keeps `asterisk<U>()` where it does not.
+        std::vector<std::vector<SelectColumn>> armColumns;
+        armColumns.reserve(arms.size());
+        bool someArmKeepsStar = false;
         for (const auto* arm: arms) {
-            if (arm->columns.size() != columnCount) {
-                return {};
-            }
-            for (const auto& column: arm->columns) {
-                // A `*` names the columns of a row rather than an expression of its own, and a row
-                // is read back through the struct it is mapped to, which holds a NULL already. A
-                // `u.*` is no one column either: the arm may spell it out (`selectResultColumns`).
-                if (!column.expression || dynamic_cast<const QualifiedAsteriskNode*>(column.expression.get())) {
+            std::vector<CodegenWarning> ignoredWarnings;
+            armColumns.push_back(selectResultColumns(context, *arm, ignoredWarnings));
+            someArmKeepsStar =
+                someArmKeepsStar ||
+                std::any_of(armColumns.back().begin(), armColumns.back().end(), [](const SelectColumn& column) {
+                    return !column.expression || dynamic_cast<const QualifiedAsteriskNode*>(column.expression.get());
+                });
+        }
+        if (someArmKeepsStar) {
+            for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
+                auto columns = starSpelledOutResultColumns(context, *arms[armIndex]);
+                if (!columns) {
                     return {};
                 }
+                armColumns[armIndex] = std::move(*columns);
+            }
+        }
+        const size_t columnCount = armColumns.front().size();
+        for (const auto& columns: armColumns) {
+            if (columns.size() != columnCount) {
+                return {};
             }
         }
         // A column of an arm is read back over the FROM of that arm, and this stands in none of
@@ -330,6 +350,18 @@ namespace sqlite2orm {
             }
         }
         std::vector<ResultColumnWidening> widenedColumns(columnCount);
+        // A star kept by an arm stays `asterisk<U>()` where no column is widened, as it was
+        // written: the struct reads the row whole, and spelling it out would change nothing read.
+        const auto settledWidening = [&]() -> std::vector<ResultColumnWidening> {
+            const bool widensSomeColumn =
+                std::any_of(widenedColumns.begin(), widenedColumns.end(), [](const ResultColumnWidening& widening) {
+                    return widening != ResultColumnWidening{};
+                });
+            if (someArmKeepsStar && !widensSomeColumn) {
+                return {};
+            }
+            return widenedColumns;
+        };
         // The type each arm reads each column back through before any widening, where it can be
         // named, and the columns of arms of different types some arm needs widened, with the
         // common type of their arms.
@@ -337,12 +369,12 @@ namespace sqlite2orm {
         std::vector<std::pair<size_t, std::string>> mixedColumns;
         const SelectNode& leadingArm = *arms.front();
         for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
-            const AstNode& leadingExpression = *leadingArm.columns.at(columnIndex).expression;
+            const AstNode& leadingExpression = *armColumns.front().at(columnIndex).expression;
             std::vector<std::optional<std::string>> armCppTypes;
             armCppTypes.reserve(arms.size());
             bool everyArmNeedsIntegerCast = true;
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
-                const AstNode& columnExpression = *arms[armIndex]->columns.at(columnIndex).expression;
+                const AstNode& columnExpression = *armColumns[armIndex].at(columnIndex).expression;
                 armCppTypes.push_back(armRowCppType(columnExpression, armResolvers[armIndex]));
                 columnArmCppTypes[columnIndex].push_back(armCppTypes.back());
                 everyArmNeedsIntegerCast = everyArmNeedsIntegerCast && selectResultNeedsIntegerCast(columnExpression);
@@ -358,7 +390,7 @@ namespace sqlite2orm {
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
                 armsReadRowIdType.push_back(
                     armCppTypes[armIndex] == "int64_t" &&
-                    armReadsRowIdType(*arms[armIndex]->columns.at(columnIndex).expression, armResolvers[armIndex]));
+                    armReadsRowIdType(*armColumns[armIndex].at(columnIndex).expression, armResolvers[armIndex]));
             }
             bool someArmReadsIntegerField = false;
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
@@ -378,10 +410,12 @@ namespace sqlite2orm {
                 // a column the scope does not resolve — an arm spelling the same expression over the
                 // same sources is generated as the same code, and so comes out as the same type
                 // whatever it is.
-                const bool sameExpressionEverywhere = std::all_of(arms.begin(), arms.end(), [&](const SelectNode* arm) {
-                    return arm->fromClause == leadingArm.fromClause &&
-                           *arm->columns.at(columnIndex).expression == leadingExpression;
-                });
+                bool sameExpressionEverywhere = true;
+                for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
+                    sameExpressionEverywhere = sameExpressionEverywhere &&
+                                               arms[armIndex]->fromClause == leadingArm.fromClause &&
+                                               *armColumns[armIndex].at(columnIndex).expression == leadingExpression;
+                }
                 if (!sameExpressionEverywhere) {
                     continue;
                 }
@@ -431,7 +465,7 @@ namespace sqlite2orm {
             }
             bool someArmNeedsWidening = someArmReadsNull && !optionalValueCppType(*widenedCppType);
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
-                const AstNode& columnExpression = *arms[armIndex]->columns.at(columnIndex).expression;
+                const AstNode& columnExpression = *armColumns[armIndex].at(columnIndex).expression;
                 someArmNeedsWidening = someArmNeedsWidening || resultNeedsAsOptional(columnExpression,
                                                                                      context,
                                                                                      armResolvers[armIndex],
@@ -457,7 +491,7 @@ namespace sqlite2orm {
             }
         }
         if (mixedColumns.empty()) {
-            return widenedColumns;
+            return settledWidening();
         }
         const auto widenMixedColumns = [&](const std::vector<std::string>& widenedCppTypes) {
             for (size_t mixedIndex = 0; mixedIndex < mixedColumns.size(); ++mixedIndex) {
@@ -477,7 +511,7 @@ namespace sqlite2orm {
         }
         if (columnCount == 1) {
             widenMixedColumns(commonCppTypes);
-            return widenedColumns;
+            return settledWidening();
         }
         // Several columns are read back as `std::tuple` rows, which meet only where all the arms
         // convert to one of them (`commonRowCppType`), so each column picking the arms of its own
@@ -519,7 +553,7 @@ namespace sqlite2orm {
             }
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
                 for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
-                    if (!readsBackWhole(*arms[armIndex]->columns.at(columnIndex).expression,
+                    if (!readsBackWhole(*armColumns[armIndex].at(columnIndex).expression,
                                         rows[armIndex][columnIndex],
                                         commonRow->at(columnIndex))) {
                         return false;
@@ -529,7 +563,7 @@ namespace sqlite2orm {
             return true;
         };
         if (rowsMeetWidened(commonCppTypes)) {
-            return widenedColumns;
+            return settledWidening();
         }
         for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
             std::vector<std::string> armCppTypes;
@@ -537,13 +571,13 @@ namespace sqlite2orm {
                 armCppTypes.push_back(*columnArmCppTypes[columnIndex][armIndex]);
             }
             if (rowsMeetWidened(armCppTypes)) {
-                return widenedColumns;
+                return settledWidening();
             }
         }
         for (const auto& [columnIndex, widenedCppType]: mixedColumns) {
             widenedColumns[columnIndex].asOptionalArms.clear();
         }
-        return widenedColumns;
+        return settledWidening();
     }
 
 }  // namespace sqlite2orm

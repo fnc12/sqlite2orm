@@ -65,6 +65,8 @@ namespace sqlite2orm {
     std::vector<SelectColumn> selectResultColumns(const CodeGeneratorContext& context,
                                                   const SelectNode& selectNode,
                                                   std::vector<CodegenWarning>& warnings);
+    std::optional<std::vector<SelectColumn>> starSpelledOutResultColumns(const CodeGeneratorContext& context,
+                                                                         const SelectNode& selectNode);
     std::vector<std::string> sourcesWrittenWithoutAlias(const CodeGeneratorContext& context,
                                                         const std::vector<FromClauseItem>& fromClause,
                                                         const SelectFromSources& sources,

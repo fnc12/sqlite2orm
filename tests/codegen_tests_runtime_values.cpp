@@ -1628,9 +1628,19 @@ TEST_CASE("runtime: a NOT NULL column of a CTE on the right side of a LEFT JOIN 
         lastOf("WITH c(i, v) AS (SELECT id, y FROM u) SELECT c.v FROM t LEFT JOIN c ON c.i = t.a ORDER BY t.id;"),
         lastOf("WITH c AS (SELECT id, x FROM u) SELECT c.x FROM t LEFT JOIN c ON c.id = t.a UNION ALL SELECT x "
                "FROM u;"),
+        lastOf("WITH c AS (SELECT id, x FROM u), d AS (SELECT id, x FROM c) SELECT d.x FROM t LEFT JOIN d ON d.id = "
+               "t.a ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, x FROM u), d AS (SELECT id, x FROM c) SELECT d.* FROM t LEFT JOIN d ON d.id = "
+               "t.a ORDER BY t.id;"),
     };
-    REQUIRE(leftJoinRowValues(statements) ==
-            std::vector<std::string>{"NULL,3", "NULL,3", "NULL|NULL,7|3", "1|NULL|NULL,2|7|3", "NULL,yy", "NULL,3,3"});
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,3",
+                                                                      "NULL,3",
+                                                                      "NULL|NULL,7|3",
+                                                                      "1|NULL|NULL,2|7|3",
+                                                                      "NULL,yy",
+                                                                      "NULL,3,3",
+                                                                      "NULL,3",
+                                                                      "NULL|NULL,7|3"});
 }
 
 // A column of a CTE whose driving SELECT reads a NOT NULL column of the right side of a LEFT JOIN

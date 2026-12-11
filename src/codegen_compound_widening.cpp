@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -153,20 +154,27 @@ namespace sqlite2orm {
             return std::string(kRankedTypes[commonRank]);
         }
 
+        constexpr std::string_view kNullCppType = "std::nullptr_t";
+
         /**
          *  The type an arm reads a result column back through, as `armResultCppType` names it, and a
          *  string literal besides, which sqlite_orm reads back as an `std::string`: `u.y UNION ALL
          *  'q'` over a TEXT `u.y` is an `std::string` in both arms, and the arm `u.y` of the right
          *  side of a LEFT JOIN, or of a CTE column over it, still answers NULL. Only the arm as a
-         *  whole is named so: a call over a string literal is typed by `armResultCppType` alone.
+         *  whole is named so: a call over a string literal is typed by `armResultCppType` alone. A
+         *  NULL literal is generated as `nullptr` and read back as `std::nullptr_t`.
          */
         std::optional<std::string> armRowCppType(const AstNode& expression,
                                                  const ReferencedColumnResolver& resolveColumn) {
             if (std::optional<std::string> cppType = armResultCppType(expression, resolveColumn)) {
                 return cppType;
             }
-            if (dynamic_cast<const StringLiteralNode*>(&generatedOperandNode(expression))) {
+            const AstNode& generatedNode = generatedOperandNode(expression);
+            if (dynamic_cast<const StringLiteralNode*>(&generatedNode)) {
                 return "std::string";
+            }
+            if (dynamic_cast<const NullLiteralNode*>(&generatedNode)) {
+                return std::string(kNullCppType);
             }
             return std::nullopt;
         }
@@ -183,11 +191,12 @@ namespace sqlite2orm {
          *  Whether a value of the type `from` converts to `to` implicitly. The arithmetic types all
          *  convert into one another, an `std::optional` takes anything its value type takes, and
          *  nothing else converts: an `std::optional` gives its value only explicitly, an
-         *  `std::string` holds no number.
+         *  `std::string` holds no number. A `nullptr` converts to an `std::string`, through the
+         *  `const char*` it takes, and to no number.
          */
         bool convertsImplicitly(std::string_view from, std::string_view to) {
             static constexpr std::array<std::string_view, 4> kArithmeticTypes{"bool", "int", "int64_t", "double"};
-            if (from == to) {
+            if (from == to || (from == kNullCppType && to == "std::string")) {
                 return true;
             }
             if (const std::optional<std::string_view> toValue = optionalValueCppType(to)) {
@@ -203,10 +212,14 @@ namespace sqlite2orm {
          *  Whether the value of `expression`, read back as `cppType` in its arm, comes back whole as
          *  `commonCppType`, the type of the column of the common row: a narrower arithmetic type
          *  does, and so does an integer literal 0 or 1 read as a `bool`, while `2` read as a `bool`
-         *  comes back as 1 and an `int64_t` read as an `int` loses its upper half.
+         *  comes back as 1 and an `int64_t` read as an `int` loses its upper half. A NULL comes back
+         *  as the NULL of whatever `std::optional` it is read as.
          */
         bool readsBackWhole(const AstNode& expression, std::string_view cppType, std::string_view commonCppType) {
             static constexpr std::array<std::string_view, 4> kRankedTypes{"bool", "int", "int64_t", "double"};
+            if (cppType == kNullCppType) {
+                return optionalValueCppType(commonCppType).has_value();
+            }
             cppType = optionalValueCppType(cppType).value_or(cppType);
             commonCppType = optionalValueCppType(commonCppType).value_or(commonCppType);
             if (cppType == commonCppType) {
@@ -381,17 +394,34 @@ namespace sqlite2orm {
                 widenedColumns[columnIndex].asOptionalAsPlainSelect = true;
                 continue;
             }
+            // A NULL arm is read back through the type of the arms beside it, which it has to
+            // convert to: `'q' UNION ALL NULL` is the `std::string` of the arm `'q'`, and reads the
+            // NULL back as the empty string. Only the arms of a value are typed against each other
+            // then, and the NULL needs the widening as much as a column the arm may answer NULL in.
+            std::vector<std::optional<std::string>> valueCppTypes;
+            std::copy_if(armCppTypes.begin(),
+                         armCppTypes.end(),
+                         std::back_inserter(valueCppTypes),
+                         [](const auto& cppType) {
+                             return cppType != kNullCppType;
+                         });
+            if (valueCppTypes.empty()) {
+                continue;
+            }
+            const bool someArmReadsNull = valueCppTypes.size() != armCppTypes.size();
             const bool sameTypeEverywhere =
-                std::all_of(armCppTypes.begin(), armCppTypes.end(), [&](const auto& cppType) {
-                    return cppType == armCppTypes.front();
+                std::all_of(valueCppTypes.begin(), valueCppTypes.end(), [&](const auto& cppType) {
+                    return cppType == valueCppTypes.front();
                 });
             // The type the compound reads the column back through, which is the type the arms that
             // carry it move to `std::optional` of. The other arms stay as they are: an arm
             // `std::optional<int>` and an arm `bool` still meet at `std::optional<int>`, while an
-            // `std::optional<bool>` beside it has no common type at all.
+            // `std::optional<bool>` beside it has no common type at all. A `nullptr` converts to an
+            // `std::string` and to no number, so a NULL arm beside numbers leaves the column as
+            // written: no widening gives it a common type.
             const std::optional<std::string> widenedCppType =
-                sameTypeEverywhere ? armCppTypes.front() : commonArithmeticCppType(armCppTypes);
-            if (!widenedCppType) {
+                sameTypeEverywhere ? valueCppTypes.front() : commonArithmeticCppType(valueCppTypes);
+            if (!widenedCppType || (someArmReadsNull && !convertsImplicitly(kNullCppType, *widenedCppType))) {
                 continue;
             }
             if (sameTypeEverywhere) {
@@ -399,7 +429,7 @@ namespace sqlite2orm {
                 // cast: the arms move to `int64_t` together and keep their common type.
                 widenedColumns[columnIndex].integerCast = everyArmNeedsIntegerCast;
             }
-            bool someArmNeedsWidening = false;
+            bool someArmNeedsWidening = someArmReadsNull && !optionalValueCppType(*widenedCppType);
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
                 const AstNode& columnExpression = *arms[armIndex]->columns.at(columnIndex).expression;
                 someArmNeedsWidening = someArmNeedsWidening || resultNeedsAsOptional(columnExpression,
@@ -417,7 +447,11 @@ namespace sqlite2orm {
             // ALL 1` is read back as the `int` of `std::common_type<bool, int>`, so the arm `1`
             // moves to `std::optional<int>`, and the NULL of the arm `a > 1` is read back through it.
             if (sameTypeEverywhere) {
-                widenedColumns[columnIndex].asOptionalArms = arms;
+                for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
+                    if (armCppTypes[armIndex] == widenedCppType) {
+                        widenedColumns[columnIndex].asOptionalArms.push_back(arms[armIndex]);
+                    }
+                }
             } else {
                 mixedColumns.emplace_back(columnIndex, *widenedCppType);
             }

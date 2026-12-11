@@ -3130,6 +3130,37 @@ TEST_CASE("codegen: a string literal arm is widened beside a NOT NULL LEFT JOIN 
             "auto rows = storage.select(union_all(select(\"p\"), select(\"q\")));");
 }
 
+// A NULL arm is generated as `nullptr`, which converts to the `std::string` of a string arm beside
+// it, so `'q' UNION ALL NULL` read the NULL back as "" (card 732). The NULL arm now widens the arms
+// of a value, which the `nullptr` still converts to; an arm already optional stays as written, and
+// so does a column of numbers, which no `nullptr` converts to.
+TEST_CASE("codegen: a NULL literal arm widens the string arms of a compound") {
+    constexpr std::string_view schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [schema](std::string_view sql) {
+        return generateLastOfBatch(std::string(schema) + std::string(sql)).code;
+    };
+    REQUIRE(lastOf("SELECT 'q' UNION ALL SELECT NULL;") ==
+            "auto rows = storage.select(union_all(select(as_optional(\"q\")), select(nullptr)));");
+    REQUIRE(lastOf("SELECT u.y FROM t LEFT JOIN u ON u.id = t.a UNION ALL SELECT NULL;") ==
+            "auto rows = storage.select(union_all(select(as_optional(&U::y), left_join<U>(on(c(&U::id) == &T::a))), "
+            "select(nullptr)));");
+    REQUIRE(lastOf("SELECT NULL UNION SELECT u.y FROM u;") ==
+            "auto rows = storage.select(union_(select(nullptr), select(as_optional(&U::y))));");
+    REQUIRE(lastOf("SELECT u.y, u.x FROM u UNION ALL SELECT NULL, 5;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(&U::y), &U::x)), "
+            "select(columns(nullptr, 5))));");
+    REQUIRE(lastOf("SELECT 'p' UNION ALL SELECT NULL UNION ALL SELECT u.y FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(union_all(select(as_optional(\"p\")), select(nullptr), "
+            "select(as_optional(&U::y), left_join<U>(on(c(&U::id) == &T::a)))));");
+    REQUIRE(lastOf("SELECT t.b FROM t UNION ALL SELECT NULL;") ==
+            "auto rows = storage.select(union_all(select(&T::b), select(nullptr)));");
+    REQUIRE(lastOf("SELECT 1 UNION ALL SELECT NULL;") ==
+            "auto rows = storage.select(union_all(select(1), select(nullptr)));");
+    REQUIRE(lastOf("SELECT NULL UNION ALL SELECT NULL;") ==
+            "auto rows = storage.select(union_all(select(nullptr), select(nullptr)));");
+}
+
 // A row id is generated as `rowid<U>()`, an `int64_t` that holds no NULL, and the right side of a
 // LEFT JOIN reads it NULL in a row with no match (card 680): `u.rowid` read such a row back as 0. It
 // is widened as a NOT NULL column is — on its own, in the arms of a compound, under a scalar

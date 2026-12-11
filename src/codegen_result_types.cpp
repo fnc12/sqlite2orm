@@ -1178,13 +1178,18 @@ namespace sqlite2orm {
                                      const SelectNode& selectNode,
                                      const CodeGeneratorContext& context) {
         // The emitter answers which field a reference is written as; which of the sources a LEFT
-        // JOIN reaches is said by the FROM clause of the select the column belongs to.
+        // JOIN reaches is said by the FROM clause of the select the column belongs to. A column of
+        // a CTE that LEFT JOIN brings in is typed by the field the CTE reads it off, which only
+        // that FROM clause tells apart from a CTE the select reads whole.
         const SelectScopeColumns scope(selectNode, context);
         return resultNeedsAsOptional(
             astNode,
             context,
-            [&context](const AstNode& argument) {
-                return context.findReferencedColumn(argument);
+            [&context, &scope](const AstNode& argument) {
+                if (const SourceTableColumn* column = context.findReferencedColumn(argument)) {
+                    return column;
+                }
+                return scope.nullExtendedCteSourceColumn(argument);
             },
             scope.nullExtension());
     }

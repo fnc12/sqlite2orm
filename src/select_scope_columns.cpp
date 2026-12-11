@@ -51,6 +51,9 @@ namespace sqlite2orm {
                 ColumnSource{{}, std::nullopt, cte ? std::optional<std::string>(sourceKey) : std::nullopt});
             if (cte) {
                 this->cteSources.push_back(sourceKey);
+                if (nullExtended) {
+                    this->nullExtendedCteSources.insert(sourceKey);
+                }
                 this->cteByQualifier[qualifierName] = sourceKey;
             }
             if (opaque) {
@@ -109,6 +112,9 @@ namespace sqlite2orm {
                     this->findQualified(qualifiedRef->tableName, qualifiedRef->columnName)) {
                 return column;
             }
+            if (const SourceTableColumn* cteColumn = this->nullExtendedCteSourceColumn(node)) {
+                return cteColumn;
+            }
             return this->aliasRowIdColumn(qualifiedRef->tableName, qualifiedRef->columnName);
         }
         if (auto* columnRef = dynamic_cast<const ColumnRefNode*>(&valueNode)) {
@@ -131,6 +137,9 @@ namespace sqlite2orm {
                 return declared;
             }
             if (const SourceTableColumn* cteColumn = this->nullExtendedCteColumn(columnRef->columnName)) {
+                return cteColumn;
+            }
+            if (const SourceTableColumn* cteColumn = this->nullExtendedCteSourceColumn(node)) {
                 return cteColumn;
             }
             if (!this->implicitSource) {
@@ -184,7 +193,8 @@ namespace sqlite2orm {
                     declaredNullExtended = this->sourcesNullExtended[sourceIndex];
                 }
             }
-            if (!declaredNullExtended && this->nullExtendedCteColumn(columnRef->columnName)) {
+            if (!declaredNullExtended &&
+                (this->nullExtendedCteColumn(columnRef->columnName) || this->nullExtendedCteSourceColumn(node))) {
                 return true;
             }
             return declaredNullExtended.value_or(false);
@@ -197,6 +207,44 @@ namespace sqlite2orm {
             if (const SourceTableColumn* column = this->context.nullExtendedCteColumn(cteKey, columnName)) {
                 return column;
             }
+        }
+        return nullptr;
+    }
+
+    const SourceTableColumn* SelectScopeColumns::nullExtendedCteSourceColumn(const AstNode& node) const {
+        if (this->nullExtendedCteSources.empty()) {
+            return nullptr;
+        }
+        const AstNode& valueNode = generatedOperandNode(node);
+        if (auto* qualifiedRef = dynamic_cast<const QualifiedColumnRefNode*>(&valueNode)) {
+            const auto cteIterator = this->cteByQualifier.find(normalizeSqlIdentifier(qualifiedRef->tableName));
+            if (cteIterator == this->cteByQualifier.end() ||
+                !this->nullExtendedCteSources.contains(cteIterator->second)) {
+                return nullptr;
+            }
+            return this->context.cteColumnField(cteIterator->second, qualifiedRef->columnName);
+        }
+        if (auto* columnRef = dynamic_cast<const ColumnRefNode*>(&valueNode)) {
+            // A name a schema table of this FROM declares, or the query around this one, is read
+            // there and not off the CTE; several CTEs naming it is the error SQLite answers.
+            if (this->findUnqualified(columnRef->columnName) ||
+                (this->enclosingResolver &&
+                 this->context.scopeDeclaresColumn(this->columnNameScope, columnRef->columnName) == false)) {
+                return nullptr;
+            }
+            const SourceTableColumn* field = nullptr;
+            for (const std::string& cteKey: this->cteSources) {
+                if (this->context.cteNamesColumn(cteKey, columnRef->columnName).value_or(false)) {
+                    if (field || !this->nullExtendedCteSources.contains(cteKey)) {
+                        return nullptr;
+                    }
+                    field = this->context.cteColumnField(cteKey, columnRef->columnName);
+                    if (!field) {
+                        return nullptr;
+                    }
+                }
+            }
+            return field;
         }
         return nullptr;
     }

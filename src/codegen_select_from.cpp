@@ -364,9 +364,26 @@ namespace sqlite2orm {
         }
 
         /**
+         *  Whether CTE `source` reads a column straight off a column the schema declares NOT NULL
+         *  (`CodeGeneratorContext::cteColumnFields`), which a LEFT JOIN bringing the CTE in leaves
+         *  NULL in a row with no match.
+         */
+        bool cteReadsNotNullColumn(const CodeGeneratorContext& context, const FromTableClause& source) {
+            const std::string prefix = normalizeSqlIdentifier(source.tableName) + "|";
+            for (auto iterator = context.cteColumnFields.lower_bound(prefix);
+                 iterator != context.cteColumnFields.end() && iterator->first.starts_with(prefix);
+                 ++iterator) {
+                if (!iterator->second.nullable) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
          *  The columns a star over FROM item `item` reads, where a row may come back NULL in a
-         *  column the schema declares NOT NULL: a table a LEFT JOIN brings in, or a CTE that reads
-         *  such a column. `asterisk<U>()` and `asterisk<cte_0>()` read the row into the fields of
+         *  column the schema declares NOT NULL: a table or a CTE a LEFT JOIN brings in, or a CTE
+         *  that reads such a column. `asterisk<U>()` and `asterisk<cte_0>()` read the row into the fields of
          *  the struct, so `SELECT u.* FROM t LEFT JOIN u ON u.id = t.a` read a row with no match
          *  as `NULL, 0, ""` where SQLite answers `NULL, NULL, NULL` (card 715). Each column,
          *  written `u.col`, is widened the way an explicit list of them is. `star` is the `u.*`
@@ -383,13 +400,15 @@ namespace sqlite2orm {
             }
             const std::string qualifier = star ? star->tableName : source.alias ? *source.alias : source.tableName;
             const AstNode& spanNode = star ? static_cast<const AstNode&>(*star) : selectNode;
-            if (context.activeCteTypedefByTableKey.contains(normalizeSqlIdentifier(source.tableName))) {
-                return cteReadsNullExtendedRow(context, source) ? cteSourceColumns(context, source, qualifier, spanNode)
-                                                                : std::nullopt;
-            }
             const bool nullExtended = item.leadingJoin == JoinKind::leftJoin ||
                                       item.leadingJoin == JoinKind::leftOuterJoin ||
                                       item.leadingJoin == JoinKind::naturalLeftJoin;
+            if (context.activeCteTypedefByTableKey.contains(normalizeSqlIdentifier(source.tableName))) {
+                return (nullExtended && cteReadsNotNullColumn(context, source)) ||
+                               cteReadsNullExtendedRow(context, source)
+                           ? cteSourceColumns(context, source, qualifier, spanNode)
+                           : std::nullopt;
+            }
             return nullExtended ? qualifiedSourceColumns(context, selectNode, source, qualifier, star) : std::nullopt;
         }
 

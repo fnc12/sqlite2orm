@@ -113,10 +113,15 @@ namespace sqlite2orm {
         return iterator != this->nullExtendedCteColumns.end() ? &iterator->second : nullptr;
     }
 
-    const SourceTableColumn* CodeGeneratorContext::nullExtendedCteColumn(const AstNode& node) const {
-        if (this->nullExtendedCteColumns.empty()) {
-            return nullptr;
-        }
+    const SourceTableColumn* CodeGeneratorContext::cteColumnField(std::string_view cteKeyNorm,
+                                                                  std::string_view columnName) const {
+        const auto iterator =
+            this->cteColumnFields.find(std::string(cteKeyNorm) + "|" + normalizeSqlIdentifier(columnName));
+        return iterator != this->cteColumnFields.end() ? &iterator->second : nullptr;
+    }
+
+    std::optional<std::pair<std::string, std::string_view>>
+    CodeGeneratorContext::cteColumnReference(const AstNode& node) const {
         const AstNode& valueNode = generatedOperandNode(node);
         std::optional<std::string> cteKey;
         std::string_view columnName;
@@ -129,12 +134,28 @@ namespace sqlite2orm {
             columnName = columnRef->columnName;
             if (this->activeSelectColumnAliases.contains(toLowerAscii(stripIdentifierQuotes(columnName))) ||
                 this->resultColumnAliasExpression(columnName) || this->correlatedColumnNameScope(columnName)) {
-                return nullptr;
+                return std::nullopt;
             }
             cteKey = this->implicitSingleSourceCteTypedef ? this->implicitCteFromTableKeyNorm
                                                           : this->implicitColumnSource(columnName).cteTableKey;
         }
-        return cteKey ? this->nullExtendedCteColumn(*cteKey, columnName) : nullptr;
+        return cteKey ? std::optional{std::pair<std::string, std::string_view>{*cteKey, columnName}} : std::nullopt;
+    }
+
+    const SourceTableColumn* CodeGeneratorContext::nullExtendedCteColumn(const AstNode& node) const {
+        if (this->nullExtendedCteColumns.empty()) {
+            return nullptr;
+        }
+        const auto reference = this->cteColumnReference(node);
+        return reference ? this->nullExtendedCteColumn(reference->first, reference->second) : nullptr;
+    }
+
+    const SourceTableColumn* CodeGeneratorContext::cteColumnField(const AstNode& node) const {
+        if (this->cteColumnFields.empty()) {
+            return nullptr;
+        }
+        const auto reference = this->cteColumnReference(node);
+        return reference ? this->cteColumnField(reference->first, reference->second) : nullptr;
     }
 
     void CodeGeneratorContext::registerSourceTable(std::string_view tableName,

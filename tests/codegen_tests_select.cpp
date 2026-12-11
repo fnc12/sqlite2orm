@@ -3069,6 +3069,50 @@ TEST_CASE("codegen: a star over the right side of a LEFT JOIN is spelled out and
             "auto rows = storage.select(asterisk<U>(), join<U>(on(c(&U::id) == &T::a)));");
 }
 
+// A star in an arm of a compound stands for the columns it reads, and a column of the right side of
+// a LEFT JOIN is widened in every arm that reads it (card 729): `u.* FROM t LEFT JOIN u UNION ALL *
+// FROM u` gave up on the star and read a row with no match back as NULL, 0, "" through the
+// `asterisk<U>()` arm. Every star of the compound is spelled out where it widens a column, and stays
+// where it does not, or where the batch does not declare the columns it reads.
+TEST_CASE("codegen: a star in an arm of a compound is spelled out beside a widened LEFT JOIN column") {
+    constexpr std::string_view schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [schema](std::string_view sql) {
+        return generateLastOfBatch(std::string(schema) + std::string(sql)).code;
+    };
+    REQUIRE(lastOf("SELECT u.* FROM t LEFT JOIN u ON u.id = t.a UNION ALL SELECT u.* FROM u;") ==
+            "auto rows = storage.select(union_all(select(columns(&U::id, as_optional(&U::x), as_optional(&U::y)), "
+            "left_join<U>(on(c(&U::id) == &T::a))), "
+            "select(columns(&U::id, as_optional(&U::x), as_optional(&U::y)))));");
+    REQUIRE(lastOf("SELECT * FROM u UNION SELECT u.* FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(union_(select(columns(&U::id, as_optional(&U::x), as_optional(&U::y))), "
+            "select(columns(&U::id, as_optional(&U::x), as_optional(&U::y)), "
+            "left_join<U>(on(c(&U::id) == &T::a)))));");
+    REQUIRE(lastOf("SELECT z.* FROM t LEFT JOIN u AS z ON z.id = t.a UNION ALL SELECT * FROM u;") ==
+            "auto rows = storage.select(union_all(select(columns(alias_column<alias_a<U>>(&U::id), "
+            "as_optional(alias_column<alias_a<U>>(&U::x)), as_optional(alias_column<alias_a<U>>(&U::y))), "
+            "left_join<alias_a<U>>(on(alias_column<alias_a<U>>(&U::id) == &T::a))), "
+            "select(columns(&U::id, as_optional(&U::x), as_optional(&U::y)))));");
+    REQUIRE(lastOf("SELECT * FROM t LEFT JOIN u ON u.id = t.a UNION ALL SELECT * FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(union_all(select(columns(&T::id, &T::a, &U::id, as_optional(&U::x), "
+            "as_optional(&U::y)), left_join<U>(on(c(&U::id) == &T::a))), select(columns(&T::id, &T::a, &U::id, "
+            "as_optional(&U::x), as_optional(&U::y)), left_join<U>(on(c(&U::id) == &T::a)))));");
+    REQUIRE(
+        lastOf("SELECT * FROM t LEFT JOIN u ON u.id = t.a UNION ALL SELECT t.*, u.* FROM t JOIN u ON u.id = t.a;") ==
+        "auto rows = storage.select(union_all(select(columns(&T::id, &T::a, &U::id, as_optional(&U::x), "
+        "as_optional(&U::y)), left_join<U>(on(c(&U::id) == &T::a))), select(columns(&T::id, &T::a, &U::id, "
+        "as_optional(&U::x), as_optional(&U::y)), join<U>(on(c(&U::id) == &T::a)))));");
+    REQUIRE(lastOf("SELECT u.*, 1 FROM t LEFT JOIN u ON u.id = t.a UNION ALL SELECT *, 2 FROM u;") ==
+            "auto rows = storage.select(union_all(select(columns(&U::id, as_optional(&U::x), as_optional(&U::y), 1), "
+            "left_join<U>(on(c(&U::id) == &T::a))), "
+            "select(columns(&U::id, as_optional(&U::x), as_optional(&U::y), 2))));");
+    REQUIRE(lastOf("SELECT * FROM u UNION ALL SELECT u.* FROM u;") ==
+            "auto rows = storage.select(union_all(select(asterisk<U>()), select(asterisk<U>())));");
+    REQUIRE(lastOf("SELECT u.* FROM t LEFT JOIN u ON u.id = t.a UNION ALL SELECT * FROM v;") ==
+            "auto rows = storage.select(union_all(select(columns(&U::id, &U::x, &U::y), "
+            "left_join<U>(on(c(&U::id) == &T::a))), select(asterisk<V>())));");
+}
+
 // A column is typed by the field it names over the FROM of its own arm, so arms reading the same
 // field over different FROM clauses are widened together where one of them is the right side of a
 // LEFT JOIN (card 669): `u.x FROM u UNION ALL u.x FROM t LEFT JOIN u` read the NULL of the second

@@ -5343,6 +5343,48 @@ TEST_CASE("codegen: a compound SELECT widens the arms beside an IS NULL or a cou
             "auto rows = storage.select(union_all(select(count<T>()), select(&T::a)));");
 }
 
+// A FILTER is read back as the call it filters and a scalar subquery as its one result column, but
+// both arms went untyped, so the compound was left as written (card 733): `count(*) FILTER (...)
+// UNION ALL a > 1` and `(SELECT count(*) FROM u) UNION ALL a > 1` read the NULL of the comparison
+// back as 0. The `int` arms are widened; a `sum(...)` typed `std::unique_ptr` is left as written.
+TEST_CASE("codegen: a compound SELECT widens a FILTER or a scalar subquery arm beside a nullable arm") {
+    const std::string schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                               "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT); ";
+    const auto lastCode = [&](const std::string& sql) {
+        return generateLastOfBatch(schema + sql).code;
+    };
+    REQUIRE(lastCode("SELECT count(*) FILTER (WHERE a > 1) FROM t UNION ALL SELECT a > 1 FROM t;") ==
+            "auto rows = storage.select(union_all(select(as_optional(count<T>().filter(where(c(&T::a) > 1)))), "
+            "select(c(&T::a) > 1)));");
+    REQUIRE(lastCode("SELECT a > 1 FROM t UNION ALL SELECT count(*) FILTER (WHERE a > 1) FROM t;") ==
+            "auto rows = storage.select(union_all(select(c(&T::a) > 1), "
+            "select(as_optional(count<T>().filter(where(c(&T::a) > 1))))));");
+    REQUIRE(lastCode("SELECT count(a) FILTER (WHERE a > 1) FROM t UNION ALL SELECT a > 1 FROM t;") ==
+            "auto rows = storage.select(union_all(select(as_optional(count(&T::a).filter(where(c(&T::a) > 1)))), "
+            "select(c(&T::a) > 1)));");
+    REQUIRE(lastCode("SELECT sum(a) FILTER (WHERE a > 1) FROM t UNION ALL SELECT a > 1 FROM t;") ==
+            "auto rows = storage.select(union_all(select(sum(&T::a).filter(where(c(&T::a) > 1))), "
+            "select(c(&T::a) > 1)));");
+    REQUIRE(lastCode("SELECT (SELECT count(*) FROM u) FROM t UNION ALL SELECT a > 1 FROM t;") ==
+            "auto rows = storage.select(union_all(select(as_optional(select(count<U>())), from<T>()), "
+            "select(c(&T::a) > 1)));");
+    REQUIRE(lastCode("SELECT a > 1 FROM t UNION ALL SELECT (SELECT count(*) FROM u) FROM t;") ==
+            "auto rows = storage.select(union_all(select(c(&T::a) > 1), "
+            "select(as_optional(select(count<U>())), from<T>())));");
+    REQUIRE(lastCode("SELECT (SELECT 1) FROM t UNION ALL SELECT a > 1 FROM t;") ==
+            "auto rows = storage.select(union_all(select(as_optional(select(1)), from<T>()), "
+            "select(c(&T::a) > 1)));");
+    REQUIRE(lastCode("SELECT (SELECT x FROM u) FROM t UNION ALL SELECT u.x FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(union_all(select(as_optional(select(&U::x)), from<T>()), "
+            "select(as_optional(&U::x), left_join<U>(on(c(&U::id) == &T::a)))));");
+    // A row id is a `long long` beside the `int64_t` field, and is cast to it.
+    REQUIRE(lastCode("SELECT (SELECT rowid FROM u) FROM t UNION ALL SELECT u.x FROM t LEFT JOIN u ON u.id = t.a;") ==
+            "auto rows = storage.select(union_all(select(as_optional(cast<int64_t>(select(rowid<U>()))), "
+            "from<T>()), select(as_optional(&U::x), left_join<U>(on(c(&U::id) == &T::a)))));");
+    REQUIRE(lastCode("SELECT (SELECT x FROM u) FROM t UNION ALL SELECT a FROM t;") ==
+            "auto rows = storage.select(union_all(select(select(&U::x), from<T>()), select(&T::a)));");
+}
+
 // Arms of several columns are read back as `std::tuple` rows, whose `std::common_type` in C++20 is
 // the one row the others convert to: widening each column's own common-type arms may leave none.
 // `a > 1, a UNION ALL 1, 5` widening the `1` arm reads `std::tuple<std::optional<int>, int>` beside

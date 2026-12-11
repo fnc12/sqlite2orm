@@ -113,6 +113,8 @@ namespace sqlite2orm {
                                                                 const QualifiedAsteriskNode* qualifier) {
             std::vector<std::string> names;
             bool readsSource = false;
+            // The columns of the sources before the current one, for a NATURAL join to match.
+            std::set<std::string> leftColumnKeys;
             for (const FromClauseItem& item: select.fromClause) {
                 const FromTableClause& source = item.table;
                 if (qualifier && normalizeSqlIdentifier(source.alias ? *source.alias : source.tableName) !=
@@ -124,20 +126,39 @@ namespace sqlite2orm {
                     return std::nullopt;
                 }
                 const std::string sourceKey = normalizeSqlIdentifier(source.tableName);
+                std::vector<std::string> sourceNames;
                 if (context.activeCteTypedefByTableKey.contains(sourceKey)) {
                     if (!context.cteKeysNamingEveryColumn.contains(sourceKey)) {
                         return std::nullopt;
                     }
-                    const std::vector<std::string>& cteNames = context.cteResultColumnNamesByTableKey.at(sourceKey);
-                    names.insert(names.end(), cteNames.begin(), cteNames.end());
-                    continue;
+                    sourceNames = context.cteResultColumnNamesByTableKey.at(sourceKey);
+                } else {
+                    const auto tableIterator = context.sourceTableColumnsByNormalizedName.find(sourceKey);
+                    if (tableIterator == context.sourceTableColumnsByNormalizedName.end()) {
+                        return std::nullopt;
+                    }
+                    for (const SourceTableColumn& column: tableIterator->second) {
+                        sourceNames.push_back(normalizeSqlIdentifier(column.sqlName));
+                    }
                 }
-                const auto tableIterator = context.sourceTableColumnsByNormalizedName.find(sourceKey);
-                if (tableIterator == context.sourceTableColumnsByNormalizedName.end()) {
-                    return std::nullopt;
+                // A bare `*` leaves out the columns a source joined `USING (…)` names, and the ones a
+                // NATURAL one shares with the sources before it, as SQLite expands it; a `t.*` keeps them.
+                std::set<std::string> mergedColumnKeys;
+                if (!qualifier) {
+                    if (item.leadingJoin == JoinKind::naturalInnerJoin ||
+                        item.leadingJoin == JoinKind::naturalLeftJoin) {
+                        mergedColumnKeys = leftColumnKeys;
+                    }
+                    for (const std::string& name: item.usingColumnNames) {
+                        mergedColumnKeys.insert(normalizeSqlIdentifier(name));
+                    }
                 }
-                for (const SourceTableColumn& column: tableIterator->second) {
-                    names.push_back(normalizeSqlIdentifier(column.sqlName));
+                for (std::string& name: sourceNames) {
+                    if (mergedColumnKeys.contains(name)) {
+                        continue;
+                    }
+                    leftColumnKeys.insert(name);
+                    names.push_back(std::move(name));
                 }
             }
             if (!readsSource) {

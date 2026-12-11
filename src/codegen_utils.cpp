@@ -587,6 +587,14 @@ namespace sqlite2orm {
         "`std::tuple` row of either converts to the other, so the compound has no common type. A CAST "
         "to INTEGER keeps a row id and its NULL alike, so the CAST names the C++ type alone.";
 
+    const std::string kCommentInt64LiteralResultCast =
+        "An integer literal past `int` in an arm of a compound is generated as `cast<int64_t>(literal)` "
+        "where another arm reads an INTEGER column in its place: C++ types `3000000000` as a "
+        "`long` or a `long long` by platform, and the column as `int64_t`, which is the other of the two "
+        "on some of them, and an `std::optional` or an `std::tuple` row of either converts to the other, "
+        "so the compound has no common type. A CAST to INTEGER keeps the value, so the CAST names the "
+        "C++ type alone.";
+
     const std::string kCommentCompoundCommonTypeCast =
         "An arm of a compound of several columns is generated as `cast<T>(expr)`, T the widest arithmetic "
         "type the arms of that column come out as: sqlite_orm reads the compound back as one "

@@ -1662,6 +1662,8 @@ TEST_CASE("runtime: a NOT NULL column of a compound CTE reads back the NULL a la
                "FROM c ORDER BY id;"),
         lastOf("WITH c AS (SELECT x FROM u UNION ALL SELECT u.x FROM t LEFT JOIN u ON u.id = t.a) SELECT x FROM c;"),
         lastOf("WITH c AS (SELECT x FROM u UNION ALL SELECT id FROM t) SELECT x FROM c;"),
+        lastOf("WITH d AS (SELECT id, a FROM t), c AS (SELECT x FROM u UNION ALL SELECT a FROM d JOIN u ON u.id = 7) "
+               "SELECT x FROM c;"),
     };
     REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"1|NULL|1|NULL|NULL,2|7|2|7|xyz",
                                                                       "NULL,7,3",
@@ -1670,7 +1672,8 @@ TEST_CASE("runtime: a NOT NULL column of a compound CTE reads back the NULL a la
                                                                       "yy,NULL,xyz",
                                                                       "NULL,7,3",
                                                                       "3,NULL,3",
-                                                                      "3,1,2"});
+                                                                      "3,1,2",
+                                                                      "3,NULL,7"});
 }
 
 // A bare `*` over a CTE joined to a table read the columns of the table alone, `asterisk<Orders>()`, on

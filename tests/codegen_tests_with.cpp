@@ -2339,3 +2339,20 @@ TEST_CASE("codegen: a NOT NULL column of a compound CTE a later arm reads a NULL
             prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(columns(&U::id, &U::x)), "
                      "select(columns(&U::id, &U::x)))), select(column<cte_0>(&U::x)));");
 }
+
+// A bare column a later arm of a compound CTE reads off an earlier CTE joined to a table is the
+// column of that CTE when the table names no such column, so the nullable `a` of `d` widens `x`
+// the way `d.a` does (card 743).
+TEST_CASE("codegen: a compound CTE column a later arm reads bare off a joined earlier CTE is widened") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    REQUIRE(generateLastOfBatch(std::string(tables) +
+                                "WITH d AS (SELECT id, a FROM t), c AS (SELECT x FROM u UNION ALL SELECT a FROM d "
+                                "JOIN u ON u.id = 7) SELECT x FROM c;")
+                .code == "using namespace sqlite_orm::literals;\n"
+                         "using cte_0 = decltype(1_ctealias);\n"
+                         "using cte_1 = decltype(2_ctealias);\n"
+                         "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(columns(&T::id, &T::a))), "
+                         "cte<cte_1>().as(union_all(select(&U::x), select(column<cte_0>(&T::a), "
+                         "join<U>(on(c(&U::id) == 7)))))), select(as_optional(column<cte_1>(&U::x))));");
+}

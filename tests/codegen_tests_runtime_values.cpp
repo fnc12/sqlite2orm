@@ -728,10 +728,12 @@ namespace {
     std::vector<std::string> leftJoinRowValues(const std::vector<std::string>& statements) {
         std::ostringstream program;
         program << "#include <sqlite_orm/sqlite_orm.h>\n"
+                   "#include <cstdio>\n"
                    "#include <iostream>\n"
                    "#include <optional>\n"
                    "#include <string>\n"
                    "#include <tuple>\n"
+                   "#include <vector>\n"
                    "\n"
                    "struct T {\n"
                    "    std::optional<int64_t> id;\n"
@@ -748,6 +750,18 @@ namespace {
                    "template<class V>\n"
                    "void printValue(const V& value) {\n"
                    "    std::cout << value;\n"
+                   "}\n"
+                   "\n"
+                   // A blob is printed the way sqlite3 quotes one, so that an empty one read back
+                   // for a NULL is told apart from it.
+                   "void printValue(const std::vector<char>& value) {\n"
+                   "    std::cout << \"x'\";\n"
+                   "    for(unsigned char byte: value) {\n"
+                   "        char digits[3];\n"
+                   "        std::snprintf(digits, sizeof(digits), \"%02X\", byte);\n"
+                   "        std::cout << digits;\n"
+                   "    }\n"
+                   "    std::cout << \"'\";\n"
                    "}\n"
                    "\n"
                    "template<class V>\n"
@@ -1661,6 +1675,30 @@ TEST_CASE("runtime: a NOT NULL column of a CTE over a star on the right side of 
                                                                       "NULL|NULL|NULL,7|3|yy",
                                                                       "1|NULL,2|yy",
                                                                       "1|NULL|NULL|NULL|NULL|NULL,2|7|xyz|7|3|yy"});
+}
+
+// A column the driving SELECT of a CTE computes read a row with no match of a LEFT JOIN back as 0,
+// "", false or an empty blob through the type its expression is generated as (card 738). Expected rows checked
+// against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: an expression column of a CTE on the right side of a LEFT JOIN reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT id, x + 1 AS x1 FROM u) SELECT c.x1 FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;"),
+        lastOf(
+            "WITH c AS (SELECT id, upper(y) AS uy FROM u) SELECT uy FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;"),
+        lastOf("WITH c(i, v) AS (SELECT id, x > 1 FROM u) SELECT c.v FROM t LEFT JOIN c ON c.i = t.a ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, x + 1 AS x1 FROM u), d AS (SELECT id, x1 FROM c) SELECT d.x1 FROM t LEFT JOIN d "
+               "ON d.id = t.a ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, zeroblob(2) AS bb FROM u) SELECT c.bb FROM t LEFT JOIN c ON c.id = t.a ORDER BY "
+               "t.id;"),
+        lastOf("WITH c AS (SELECT id, cast(x AS BLOB) AS bb FROM u) SELECT c.bb FROM t LEFT JOIN c ON c.id = t.a "
+               "ORDER BY t.id;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) ==
+            std::vector<std::string>{"NULL,4", "NULL,YY", "NULL,1", "NULL,4", "NULL,x'0000'", "NULL,x'33'"});
 }
 
 // A NOT NULL column of a compound CTE read the NULL a later arm reads into it back as 0 or "" through

@@ -392,15 +392,30 @@ namespace sqlite2orm {
         // NULL column a LEFT JOIN leaves NULL, for the select reading the CTE to widen (see
         // `nullExtendedCteColumns`). The column is named by the CTE's column list, or else by the
         // alias or the column the result reads, as SQLite names it. A row id is no field of the
-        // schema and is read back as the `int64_t` `rowid<U>()` is.
+        // schema and is read back as the `int64_t` `rowid<U>()` is. A column computed by an
+        // expression is noted as a field of the plain type the expression is generated as: `x + 1
+        // AS x1` is a `double`, which a LEFT JOIN bringing the CTE in read back as 0 in a row with
+        // no match (card 738).
         const auto cteColumnListIterator = this->context.cteColumnNamesByTableKey.find(this->context.anchorCteKey);
+        auto noteCteExpressionColumnField =
+            [&](const SelectColumn& column, const std::string& columnKey, const std::string& columnName) {
+                const std::optional<std::string> cppType =
+                    selectResultColumnCppType(*column.expression, selectNode, this->context);
+                // An `std::optional`, an `std::unique_ptr` and a `std::nullptr_t` read a NULL back
+                // as one already and are not noted. Every other type, a `std::vector<char>` blob
+                // included, reads it back as an empty value: the driving SELECT widens none of its
+                // columns, so the column is read back as the plain type the expression is generated as.
+                if (!cppType || cppType->starts_with("std::optional<") || cppType->starts_with("std::unique_ptr<") ||
+                    *cppType == "std::nullptr_t") {
+                    return;
+                }
+                this->context.cteColumnFields[columnKey] = SourceTableColumn{columnName, *cppType};
+            };
         auto noteCteColumnField = [&](const SelectColumn& column, size_t colIndex) {
             const AstNode& valueNode = generatedOperandNode(*column.expression);
             const auto* columnRef = dynamic_cast<const ColumnRefNode*>(&valueNode);
             const auto* qualifiedRef = dynamic_cast<const QualifiedColumnRefNode*>(&valueNode);
-            if (!columnRef && !qualifiedRef) {
-                return;
-            }
+            const bool readsColumn = columnRef || qualifiedRef;
             std::string columnName;
             if (cteColumnListIterator != this->context.cteColumnNamesByTableKey.end()) {
                 if (colIndex >= cteColumnListIterator->second.size()) {
@@ -409,10 +424,16 @@ namespace sqlite2orm {
                 columnName = normalizeSqlIdentifier(cteColumnListIterator->second[colIndex]);
             } else if (!column.alias.empty()) {
                 columnName = toLowerAscii(stripColumnAliasQuotes(column.alias));
-            } else {
+            } else if (readsColumn) {
                 columnName = normalizeSqlIdentifier(columnRef ? columnRef->columnName : qualifiedRef->columnName);
+            } else {
+                return;
             }
             const std::string columnKey = this->context.anchorCteKey + "|" + columnName;
+            if (!readsColumn) {
+                noteCteExpressionColumnField(column, columnKey, columnName);
+                return;
+            }
             const SourceTableColumn* field = this->context.findReferencedColumn(*column.expression);
             if (!field) {
                 field = this->context.cteColumnField(*column.expression);

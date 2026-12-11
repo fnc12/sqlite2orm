@@ -1159,6 +1159,13 @@ namespace sqlite2orm {
                                      const SelectNode& selectNode,
                                      const CodeGeneratorContext& context);
     /**
+     *  `generatedResultColumnCppType` of a result column of `selectNode`, its references resolved
+     *  the way `selectResultNeedsAsOptional` resolves them, over the FROM clause of that select.
+     */
+    std::optional<std::string> selectResultColumnCppType(const AstNode& astNode,
+                                                         const SelectNode& selectNode,
+                                                         const CodeGeneratorContext& context);
+    /**
      *  `selectResultNeedsAsOptional` over one scope: `resolveColumn` answers what the emitter
      *  writes a reference of the select the column belongs to as, which is the select this
      *  stands in and not always the one the context holds — a scalar subquery carries a scope

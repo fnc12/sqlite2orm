@@ -2088,6 +2088,42 @@ TEST_CASE("runtime: a compound beside an IS NULL or a count(*) arm reads the NUL
             std::vector<std::string>{"1,0,NULL,3", "0,1,NULL,3", "2,NULL,1", "NULL,1,2"});
 }
 
+// A FILTER or a scalar subquery arm left the compound unwidened (card 733): `count(*) FILTER (...)
+// UNION ALL a > 1` and `(SELECT count(*) FROM u) UNION ALL a > 1` read the NULL of the comparison
+// back as 0. Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a compound beside a FILTER or a scalar subquery arm reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT count(*) FILTER (WHERE a > 1) FROM t UNION ALL SELECT a > 1 FROM t;"),
+        lastOf("SELECT a > 1 FROM t UNION ALL SELECT count(*) FILTER (WHERE a > 1) FROM t;"),
+        lastOf("SELECT count(a) FILTER (WHERE a > 1) FROM t UNION ALL SELECT a > 1 FROM t;"),
+        lastOf("SELECT (SELECT count(*) FROM u) FROM t UNION ALL SELECT a > 1 FROM t;"),
+        lastOf("SELECT a > 1 FROM t UNION ALL SELECT (SELECT count(*) FROM u) FROM t;"),
+        lastOf("SELECT (SELECT x FROM u WHERE id = 9) FROM t UNION ALL SELECT a > 1 FROM t;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(union_all(select(as_optional(count<T>().filter(where(c(&T::a) > 1)))), "
+                "select(c(&T::a) > 1)));",
+                "auto rows = storage.select(union_all(select(c(&T::a) > 1), "
+                "select(as_optional(count<T>().filter(where(c(&T::a) > 1))))));",
+                "auto rows = storage.select(union_all(select(as_optional(count(&T::a).filter(where(c(&T::a) > 1)))), "
+                "select(c(&T::a) > 1)));",
+                "auto rows = storage.select(union_all(select(as_optional(select(count<U>())), from<T>()), "
+                "select(c(&T::a) > 1)));",
+                "auto rows = storage.select(union_all(select(c(&T::a) > 1), "
+                "select(as_optional(select(count<U>())), from<T>())));",
+                "auto rows = storage.select(union_all(select(as_optional(select(&U::x, where(c(&U::id) == 9))), "
+                "from<T>()), select(c(&T::a) > 1)));",
+            });
+    REQUIRE(
+        leftJoinRowValues(statements) ==
+        std::vector<std::string>{"1,NULL,1", "NULL,1,1", "1,NULL,1", "1,1,NULL,1", "NULL,1,1,1", "NULL,NULL,NULL,1"});
+}
+
 // Arms of several columns are read back as one `std::tuple` row the others convert to, and the
 // column widened per arm on the first round of card 684 left none, so `a > 1, a UNION ALL 1, 5`
 // stopped compiling. The arm all the rows convert to is widened, and the NULL of the comparison

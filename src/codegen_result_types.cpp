@@ -1245,12 +1245,13 @@ namespace sqlite2orm {
          *  The type sqlite_orm declares a call of a built-in function with — see
          *  `declaredFunctionCallCppType`. A call spelling its result type — `coalesce<std::string>`,
          *  `json_extract<std::string>` — is typed exactly that. Nothing for a call sqlite_orm types
-         *  nullably already, as the type of an argument or a `std::unique_ptr`, and nothing for a
-         *  FILTER or an OVER, which wrap the call in a node of their own.
+         *  nullably already, as the type of an argument or a `std::unique_ptr`, and nothing for an
+         *  OVER, which wraps the call in a node of its own. A FILTER is typed as the call it filters:
+         *  sqlite_orm reads `count<T>().filter(...)` back as the `int` of `count<T>()`.
          */
         std::optional<std::string> generatedFunctionCallCppType(const FunctionCallNode& functionCall,
                                                                 const ReferencedColumnResolver& resolveColumn) {
-            if (functionCall.over || functionCall.filterWhere) {
+            if (functionCall.over) {
                 return std::nullopt;
             }
             if (functionCall.star) {

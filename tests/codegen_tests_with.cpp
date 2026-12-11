@@ -1296,17 +1296,16 @@ TEST_CASE("codegen: WITH reads each source of a FROM reading one CTE under sever
                                           "cte_0>>(&Users::id) < alias_column<alias_b<cte_0>>(&Users::id)))))));");
         REQUIRE(result.warnings == std::vector<CodegenWarning>{withWarning});
     }
-    // A bare `*` reads its leading source as the plain CTE, `asterisk<cte_0>()`, and so are its
-    // columns. A join of an aliased source writes the FROM out (`joinsAliasedCteSource`). The star
-    // reads the leading source alone, the columns of a CTE not spelled out, and says so (card 663).
+    // A bare `*` over a self-join of a CTE stands for the columns the CTE names, through each
+    // alias, so both sides are read: `asterisk<cte_0>()` read the leading one alone (card 726).
     {
         const auto result = generateFull("WITH c AS (SELECT id FROM users) SELECT * FROM c x JOIN c y ON x.id < y.id;");
-        REQUIRE(result.code ==
-                prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
-                           "select(asterisk<cte_0>(), from<cte_0>(), join<alias_b<cte_0>>(on(column<cte_0>(&Users::id) "
-                           "< alias_column<alias_b<cte_0>>(&Users::id)))));");
-        REQUIRE(result.warnings ==
-                std::vector<CodegenWarning>{joinStarWarning(SourceLocation{1, 34}, 41), withWarning});
+        REQUIRE(result.code == prologue + "auto rows = storage.with(cte<cte_0>().as(select(&Users::id)), "
+                                          "select(columns(alias_column<alias_a<cte_0>>(&Users::id), "
+                                          "alias_column<alias_b<cte_0>>(&Users::id)), from<alias_a<cte_0>>(), "
+                                          "join<alias_b<cte_0>>(on(alias_column<alias_a<cte_0>>(&Users::id) < "
+                                          "alias_column<alias_b<cte_0>>(&Users::id)))));");
+        REQUIRE(result.warnings == std::vector<CodegenWarning>{withWarning});
     }
     // A subquery reading the CTE once reads the plain CTE, which an aliased source of the enclosing
     // query is not: the correlated column needs no warning.
@@ -1875,6 +1874,62 @@ TEST_CASE("codegen: a bare star over a join of an undeclared table in a CTE is u
                                          SourceLocation{1, 12},
                                          56},
                                         {withWarning}});
+}
+
+// A bare `*` over a CTE joined to a table stands for the columns the CTE names beside those of the
+// table, the way a join of tables is spelled out (card 726, runtime rows in
+// codegen_tests_runtime_values.cpp): `asterisk<Orders>()` read the columns of `orders` alone, on
+// either side of the join, where the warning said the leading source.
+TEST_CASE("codegen: a bare star over a CTE joined to a table is spelled out source by source") {
+    const std::string schema =
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, tag TEXT); "
+        "CREATE TABLE orders (oid INTEGER PRIMARY KEY, uid INTEGER, name TEXT, amount INTEGER); ";
+    const std::string withWarning = "WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, "
+                                    "and `using namespace sqlite_orm::literals` scope for `_ctealias`";
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const auto leading = generateLastOfBatch(
+        schema + "WITH c AS (SELECT id, name FROM users) SELECT * FROM c JOIN orders ON orders.uid = c.id;");
+    REQUIRE(leading.code == prefix +
+                                "auto rows = storage.with(cte<cte_0>().as(select(columns(&Users::id, &Users::name))), "
+                                "select(columns(column<cte_0>(&Users::id), column<cte_0>(&Users::name), &Orders::oid, "
+                                "&Orders::uid, &Orders::name, &Orders::amount), join<Orders>(on(c(&Orders::uid) == "
+                                "column<cte_0>(&Users::id)))));");
+    REQUIRE(leading.warnings == std::vector<CodegenWarning>{{withWarning}});
+    const auto joined = generateLastOfBatch(
+        schema + "WITH c AS (SELECT id, name FROM users) SELECT * FROM orders JOIN c ON orders.uid = c.id;");
+    REQUIRE(joined.code ==
+            prefix + "auto rows = storage.with(cte<cte_0>().as(select(columns(&Users::id, &Users::name))), "
+                     "select(columns(&Orders::oid, &Orders::uid, &Orders::name, &Orders::amount, "
+                     "column<cte_0>(&Users::id), column<cte_0>(&Users::name)), join<cte_0>(on(c(&Orders::uid) == "
+                     "column<cte_0>(&Users::id)))));");
+    REQUIRE(joined.warnings == std::vector<CodegenWarning>{{withWarning}});
+    // In the body of another CTE the star is spelled out the same way.
+    const auto body = generateLastOfBatch(schema + "WITH c AS (SELECT id, tag FROM users), d AS (SELECT * FROM c "
+                                                   "JOIN orders ON orders.uid = c.id) SELECT * FROM d;");
+    REQUIRE(body.code ==
+            prefix +
+                "using cte_1 = decltype(2_ctealias);\n"
+                "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(columns(&Users::id, &Users::tag))), "
+                "cte<cte_1>().as(select(columns(column<cte_0>(&Users::id), column<cte_0>(&Users::tag), &Orders::oid, "
+                "&Orders::uid, &Orders::name, &Orders::amount), join<Orders>(on(c(&Orders::uid) == "
+                "column<cte_0>(&Users::id)))))), select(asterisk<cte_1>()));");
+    REQUIRE(body.warnings == std::vector<CodegenWarning>{{withWarning}});
+}
+
+// A CTE that does not name every column keeps the star, which reads one source alone, and the
+// warning says so without naming which.
+TEST_CASE("codegen: a bare star over a CTE with an unnamed column joined to a table is underlined") {
+    const std::string withWarning = "WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, "
+                                    "and `using namespace sqlite_orm::literals` scope for `_ctealias`";
+    const auto result =
+        generateFull("WITH c AS (SELECT id, name || '!' FROM users) SELECT * FROM c JOIN orders ON orders.uid = c.id;");
+    REQUIRE(result.code == "using namespace sqlite_orm::literals;\n"
+                           "using cte_0 = decltype(1_ctealias);\n"
+                           "auto rows = storage.with(cte<cte_0>().as(select(columns(&Users::id, c(&Users::name) || "
+                           "\"!\"))), select(asterisk<Orders>(), join<Orders>(on(c(&Orders::uid) == "
+                           "column<cte_0>(&Users::id)))));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{joinStarWarning(SourceLocation{1, 47}, 48), {withWarning}});
 }
 
 // Every arm of a compound body spells a bare `*` over a join out the way its driving SELECT does

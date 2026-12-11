@@ -414,7 +414,9 @@ namespace sqlite2orm {
 
         /**
          *  The columns a bare `*` of `selectNode` reads: every source of the FROM by its alias or
-         *  else by its name, the way SQLite expands it. A source joined `USING (…)` leaves out the
+         *  else by its name, the way SQLite expands it, a CTE by the columns the batch names it
+         *  (`FROM c JOIN orders …` read `c.id, c.name, orders.id, …` where `asterisk<Orders>()`
+         *  read the columns of `orders` alone, card 726). A source joined `USING (…)` leaves out the
          *  columns it names, and a NATURAL one the columns it shares with the sources before it.
          *  Nothing where the batch does not declare the columns of a source.
          */
@@ -425,11 +427,12 @@ namespace sqlite2orm {
             std::unordered_set<std::string> leftColumnKeys;
             for (const FromClauseItem& item: selectNode.fromClause) {
                 const FromTableClause& source = item.table;
-                auto sourceColumns = qualifiedSourceColumns(context,
-                                                            selectNode,
-                                                            source,
-                                                            source.alias ? *source.alias : source.tableName,
-                                                            nullptr);
+                const std::string qualifier = source.alias ? *source.alias : source.tableName;
+                auto sourceColumns =
+                    !source.derivedSelect && source.tableFunctionArgs.empty() &&
+                            context.activeCteTypedefByTableKey.contains(normalizeSqlIdentifier(source.tableName))
+                        ? cteSourceColumns(context, source, qualifier, selectNode)
+                        : qualifiedSourceColumns(context, selectNode, source, qualifier, nullptr);
                 if (!sourceColumns) {
                     return std::nullopt;
                 }
@@ -622,9 +625,11 @@ namespace sqlite2orm {
      *  aliases. A star — `u.*`, or a bare `*` over one source — over a source whose NOT NULL
      *  columns may read NULL is spelled out the same way and widened column by column (see
      *  `nullExtendedStarColumns`). A star over a source whose columns the batch does not declare
-     *  — a table it does not create, a CTE, a subquery, a table-valued function — stays, and
-     *  `warnings` says it reads the leading source alone. Every other select keeps the result
-     *  columns written.
+     *  — a table it does not create, a CTE that does not name every column, a subquery, a
+     *  table-valued function — stays, and `warnings` says it reads one source alone: not always
+     *  the leading one, `FROM c JOIN orders …` over such a CTE reads `asterisk<Orders>()` (card
+     *  726). A CTE that names every column is spelled out by them. Every other select keeps the
+     *  result columns written.
      */
     std::vector<SelectColumn> selectResultColumns(const CodeGeneratorContext& context,
                                                   const SelectNode& selectNode,
@@ -671,8 +676,8 @@ namespace sqlite2orm {
         }
         warnings.push_back(
             sourceSpanWarning("`*` over a join reads a source whose columns the batch does not declare: "
-                              "get_all<T>() and asterisk<T>() stand for the leading source alone, so the rows leave "
-                              "out the columns of the sources joined to it",
+                              "get_all<T>() and asterisk<T>() stand for one source alone, so the rows leave out the "
+                              "columns of the other sources",
                               selectNode));
         return selectNode.columns;
     }

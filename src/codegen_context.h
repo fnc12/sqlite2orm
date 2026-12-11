@@ -464,7 +464,8 @@ namespace sqlite2orm {
         std::map<std::string, SourceTableColumn> nullExtendedCteColumns;
         /**
          *  `cte|column` (normalized) → the field a column of a CTE is read through, for every
-         *  column its driving SELECT reads straight off a column of a source table. A select that
+         *  column its driving SELECT reads straight off a column of a source table, and for a
+         *  column it computes the plain type the expression is generated as (card 738). A select that
          *  brings the CTE in by a LEFT JOIN reads a NULL in a row with no match whatever the field
          *  declares: `column<cte_0>(&U::x)` over a NOT NULL `x` read such a row back as 0 (card
          *  731), so that select resolves the column to this field and widens it.

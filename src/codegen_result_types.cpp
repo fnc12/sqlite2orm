@@ -1194,6 +1194,18 @@ namespace sqlite2orm {
             scope.nullExtension());
     }
 
+    std::optional<std::string> selectResultColumnCppType(const AstNode& astNode,
+                                                         const SelectNode& selectNode,
+                                                         const CodeGeneratorContext& context) {
+        const SelectScopeColumns scope(selectNode, context);
+        return generatedResultColumnCppType(astNode, [&context, &scope](const AstNode& argument) {
+            if (const SourceTableColumn* column = context.findReferencedColumn(argument)) {
+                return column;
+            }
+            return scope.nullExtendedCteSourceColumn(argument);
+        });
+    }
+
     std::optional<std::string> declaredFunctionCallCppType(const FunctionCallNode& functionCall) {
         const std::optional<SqliteOrmFunctionForm> form = resolveFunctionCallForm(functionCall, false);
         if (!form ||

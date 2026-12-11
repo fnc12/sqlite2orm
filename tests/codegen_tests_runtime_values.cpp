@@ -1612,6 +1612,27 @@ TEST_CASE("runtime: a star over the right side of a LEFT JOIN reads the NULL bac
                                                                       "NULL|NULL|NULL,7|3|yy"});
 }
 
+// A NOT NULL column of a CTE on the right side of a LEFT JOIN read a row with no match back as 0 and
+// "" through the field it is typed by (card 731). Expected rows checked against sqlite3 3.51 over
+// `leftJoinSchema`.
+TEST_CASE("runtime: a NOT NULL column of a CTE on the right side of a LEFT JOIN reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT id, x FROM u) SELECT c.x FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, x FROM u) SELECT x FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, x FROM u) SELECT c.* FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, x FROM u) SELECT t.id, c.* FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;"),
+        lastOf("WITH c(i, v) AS (SELECT id, y FROM u) SELECT c.v FROM t LEFT JOIN c ON c.i = t.a ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, x FROM u) SELECT c.x FROM t LEFT JOIN c ON c.id = t.a UNION ALL SELECT x "
+               "FROM u;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) ==
+            std::vector<std::string>{"NULL,3", "NULL,3", "NULL|NULL,7|3", "1|NULL|NULL,2|7|3", "NULL,yy", "NULL,3,3"});
+}
+
 // A column of a CTE whose driving SELECT reads a NOT NULL column of the right side of a LEFT JOIN
 // is NULL in a row with no match (card 675): `column<cte_0>(&U::y)` is typed by the field and read
 // that row back as "", and `as_optional(&U::y)` in the CTE names no column it is read through

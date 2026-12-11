@@ -1663,6 +1663,25 @@ TEST_CASE("runtime: a NOT NULL column of a CTE over a star on the right side of 
                                                                       "1|NULL|NULL|NULL|NULL|NULL,2|7|xyz|7|3|yy"});
 }
 
+// A column the driving SELECT of a CTE computes read a row with no match of a LEFT JOIN back as 0,
+// "" or false through the type its expression is generated as (card 738). Expected rows checked
+// against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: an expression column of a CTE on the right side of a LEFT JOIN reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT id, x + 1 AS x1 FROM u) SELECT c.x1 FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;"),
+        lastOf(
+            "WITH c AS (SELECT id, upper(y) AS uy FROM u) SELECT uy FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;"),
+        lastOf("WITH c(i, v) AS (SELECT id, x > 1 FROM u) SELECT c.v FROM t LEFT JOIN c ON c.i = t.a ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, x + 1 AS x1 FROM u), d AS (SELECT id, x1 FROM c) SELECT d.x1 FROM t LEFT JOIN d "
+               "ON d.id = t.a ORDER BY t.id;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,4", "NULL,YY", "NULL,1", "NULL,4"});
+}
+
 // A NOT NULL column of a compound CTE read the NULL a later arm reads into it back as 0 or "" through
 // the field of the first arm (card 743). Expected rows checked against sqlite3 3.51 over
 // `leftJoinSchema`.

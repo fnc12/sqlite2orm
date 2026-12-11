@@ -4470,10 +4470,12 @@ TEST_CASE("runtime: a bare star over USING or NATURAL in a CTE returns SQLite's 
             "select(column<cte_0>(c__b)));",
             "using namespace sqlite_orm::literals;\n"
             "using cte_0 = decltype(1_ctealias);\n"
-            "auto rows = storage.with(cte<cte_0>(&T::Id, &T::Name, "
-            "std::ignore).as(select(columns(alias_column<alias_a<T>>(&T::Id), alias_column<alias_a<T>>(&T::Name), "
-            "&T::Name), join<T>(using_(&T::Id)))), select(column<cte_0>(&T::Id), where(column<cte_0>(&T::Id) > "
-            "1)));",
+            "constexpr auto c__id = colalias_a{};\n"
+            "constexpr auto c__name = colalias_b{};\n"
+            "constexpr auto c__name_1 = colalias_c{};\n"
+            "auto rows = storage.with(cte<cte_0>(\"id\", \"name\", \"name:1\").as(select(columns("
+            "alias_column<alias_a<T>>(&T::Id) >>= c__id, alias_column<alias_a<T>>(&T::Name) >>= c__name, &T::Name >>= "
+            "c__name_1), join<T>(using_(&T::Id)))), select(column<cte_0>(c__id), where(column<cte_0>(c__id) > 1)));",
             "using namespace sqlite_orm::literals;\n"
             "using cte_0 = decltype(1_ctealias);\n"
             "constexpr auto c__a = colalias_a{};\n"
@@ -4595,6 +4597,20 @@ TEST_CASE("runtime: a bare star over a join merging a shared column in a CTE ret
         "select(columns(alias_column<alias_a<Users>>(&Users::id), alias_column<alias_a<Users>>(&Users::name), "
         "alias_column<alias_a<Users>>(&Users::tag), &Users::name, &Users::tag), join<Users>(using_(&Users::id))";
     const std::string byOid = "select(asterisk<cte_0>(), order_by(column<cte_0>(&Orders::oid))));";
+    // SQLite names the second `name` column `name:1`, which the CTE declares as its column list (card 742).
+    const std::string renamedPrefix = prefix + "constexpr auto c__id = colalias_a{};\n"
+                                               "constexpr auto c__name = colalias_b{};\n"
+                                               "constexpr auto c__tag = colalias_c{};\n"
+                                               "constexpr auto c__oid = colalias_d{};\n"
+                                               "constexpr auto c__uid = colalias_e{};\n"
+                                               "constexpr auto c__name_1 = colalias_f{};\n"
+                                               "constexpr auto c__amount = colalias_g{};\n";
+    const std::string renamedCte = "cte<cte_0>(\"id\", \"name\", \"tag\", \"oid\", \"uid\", \"name:1\", \"amount\")";
+    const std::string renamedOnColumns =
+        "select(columns(&Users::id >>= c__id, &Users::name >>= c__name, &Users::tag >>= c__tag, &Orders::oid >>= "
+        "c__oid, &Orders::uid >>= c__uid, &Orders::name >>= c__name_1, &Orders::amount >>= c__amount), "
+        "join<Orders>(on(c(&Orders::uid) == &Users::id)))";
+    const std::string renamedByOid = "select(asterisk<cte_0>(), order_by(column<cte_0>(c__oid))));";
     REQUIRE(
         statements ==
         std::vector<std::string>{
@@ -4603,17 +4619,25 @@ TEST_CASE("runtime: a bare star over a join merging a shared column in a CTE ret
                 "auto rows = storage.with(cte<cte_0>().as(select(columns(&Users::id, &Users::name, "
                 "&Users::tag, &Orders::oid, &Orders::uid, &Orders::amount), natural_join<Orders>())), " +
                 byOid,
-            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(" + onColumns + ", " + onColumns + ")), " +
-                byOid,
-            prefix + "auto rows = storage.with(cte<cte_0>().as(union_(" + onColumns + ", " + onColumns + ")), " + byOid,
+            renamedPrefix + "auto rows = storage.with(" + renamedCte + ".as(union_all(" + renamedOnColumns + ", " +
+                onColumns + ")), " + renamedByOid,
+            renamedPrefix + "auto rows = storage.with(" + renamedCte + ".as(union_(" + renamedOnColumns + ", " +
+                onColumns + ")), " + renamedByOid,
             prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(" + usingColumns + "), " + usingColumns +
                 ", where(c(&Users::id) == 1)))), " + byOid,
             prefix +
-                "auto rows = storage.with(cte<cte_0>(&Users::id, &Users::name, &Users::tag, std::ignore, "
-                "std::ignore).as(union_all(" +
-                aliasColumns + "), " + aliasColumns +
+                "constexpr auto c__id = colalias_a{};\n"
+                "constexpr auto c__name = colalias_b{};\n"
+                "constexpr auto c__tag = colalias_c{};\n"
+                "constexpr auto c__name_1 = colalias_d{};\n"
+                "constexpr auto c__tag_1 = colalias_e{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"id\", \"name\", \"tag\", \"name:1\", \"tag:1\").as(union_all("
+                "select(columns(alias_column<alias_a<Users>>(&Users::id) >>= c__id, "
+                "alias_column<alias_a<Users>>(&Users::name) >>= c__name, alias_column<alias_a<Users>>(&Users::tag) >>= "
+                "c__tag, &Users::name >>= c__name_1, &Users::tag >>= c__tag_1), join<Users>(using_(&Users::id))), " +
+                aliasColumns +
                 ", where(alias_column<alias_a<Users>>(&Users::id) == 2)))), select(asterisk<cte_0>(), "
-                "order_by(column<cte_0>(&Users::id))));",
+                "order_by(column<cte_0>(c__id))));",
         });
     REQUIRE(usersOrdersRowValues(statements) ==
             std::vector<std::string>{

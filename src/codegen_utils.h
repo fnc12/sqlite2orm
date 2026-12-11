@@ -146,6 +146,7 @@ namespace sqlite2orm {
     extern const std::string kCommentConcatenationCast;
     extern const std::string kCommentBitwiseResultCast;
     extern const std::string kCommentRowIdResultCast;
+    extern const std::string kCommentCompoundCommonTypeCast;
     extern const std::string kCommentExistsResultCast;
     extern const std::string kCommentExistsOperandCast;
     extern const std::string kCommentExistsArgumentCast;
@@ -1220,7 +1221,10 @@ namespace sqlite2orm {
      *  have no common type. Arms of several columns are read back as `std::tuple` rows, which meet
      *  only where all of them convert to one row, so there the arms of that row are widened, the
      *  other arms converting to it without losing a value (`a > 1, a UNION ALL 1, 5` widens the
-     *  `bool`, which takes the `1`), and the columns stay as written where no arm is that row.
+     *  `bool`, which takes the `1`). Where no arm is that row, or the row narrows a column
+     *  (`a > 1, a UNION ALL -1, 5` reads the `-1` back as a `bool`), the narrower arms of an
+     *  arithmetic column are cast to the widest type of its arms (`ResultColumnWidening::commonCastArms`),
+     *  and the columns stay as written where even that leaves no common row.
      *  The `cast<int64_t>` a bitwise result column needs (`selectResultNeedsIntegerCast`) follows the
      *  same rule: it changes the C++ type of the arm, so it is placed only when every arm of the
      *  column is a bitwise operator, and then in all of them, which move from `int` to `int64_t`

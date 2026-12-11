@@ -2110,6 +2110,10 @@ TEST_CASE("runtime: a compound of several columns cast to a common row reads eve
         lastOf("SELECT a > 1, a FROM t UNION ALL SELECT 2.5, 5 FROM t;"),
         lastOf("SELECT id, a > 1 FROM t UNION ALL SELECT a > 1, id FROM t;"),
         lastOf("SELECT id > 1, a FROM t UNION ALL SELECT 2, 5 FROM t;"),
+        lastOf("SELECT a > 1, a FROM t UNION ALL SELECT 0x7FFFFFFF, 5 FROM t;"),
+        lastOf("SELECT a > 1, a FROM t UNION ALL SELECT 0x80000000, 5 FROM t;"),
+        lastOf("SELECT a > 1, a FROM t UNION ALL SELECT 3000000000, 5 FROM t;"),
+        lastOf("SELECT a > 1 FROM t UNION ALL SELECT 3000000000 FROM t;"),
     };
     REQUIRE(statements ==
             std::vector<std::string>{
@@ -2123,12 +2127,24 @@ TEST_CASE("runtime: a compound of several columns cast to a common row reads eve
                 "1)))), select(columns(as_optional(cast<int64_t>(c(&T::a) > 1)), &T::id))));",
                 "auto rows = storage.select(union_all(select(columns(as_optional(cast<int>(c(&T::id) > 1)), &T::a)), "
                 "select(columns(as_optional(2), 5), from<T>())));",
+                "auto rows = storage.select(union_all(select(columns(as_optional(cast<int>(c(&T::a) > 1)), &T::a)), "
+                "select(columns(as_optional(0x7FFFFFFF), 5), from<T>())));",
+                "auto rows = storage.select(union_all(select(columns(as_optional(cast<int64_t>(c(&T::a) > 1)), "
+                "&T::a)), select(columns(as_optional(static_cast<int64_t>(0x80000000)), 5), from<T>())));",
+                "auto rows = storage.select(union_all(select(columns(as_optional(cast<int64_t>(c(&T::a) > 1)), "
+                "&T::a)), select(columns(as_optional(cast<int64_t>(3000000000)), 5), from<T>())));",
+                "auto rows = storage.select(union_all(select(c(&T::a) > 1), "
+                "select(as_optional(3000000000), from<T>())));",
             });
     REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL|NULL,1|7,-1|5,-1|5",
                                                                       "NULL|NULL,1|7,1|5,1|5",
                                                                       "NULL|NULL,1|7,2.5|5,2.5|5",
                                                                       "1|NULL,2|1,NULL|1,1|2",
-                                                                      "0|NULL,1|7,2|5,2|5"});
+                                                                      "0|NULL,1|7,2|5,2|5",
+                                                                      "NULL|NULL,1|7,2147483647|5,2147483647|5",
+                                                                      "NULL|NULL,1|7,2147483648|5,2147483648|5",
+                                                                      "NULL|NULL,1|7,3000000000|5,3000000000|5",
+                                                                      "NULL,1,3000000000,3000000000"});
 }
 
 // The widening rule leaves an operator over a NULL test alone, and it is right to: sqlite3 3.45.1

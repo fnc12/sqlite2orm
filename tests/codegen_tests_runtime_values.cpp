@@ -2095,6 +2095,42 @@ TEST_CASE("runtime: a compound of several columns of mixed arithmetic arms reads
                                                                       "NULL|NULL,1|7,0|5,0|5,1|NULL,1|7"});
 }
 
+// The row a compound of several columns met at could narrow a column to `bool` (card 711): `a > 1, a
+// UNION ALL -1, 5` read -1 back as 1 and the NULL of `a > 1` as 0, and `id, a > 1 UNION ALL a > 1, id`
+// did not compile. The narrower arms are cast to the widest type of the column. Expected rows checked
+// against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a compound of several columns cast to a common row reads every value back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT a > 1, a FROM t UNION ALL SELECT -1, 5 FROM t;"),
+        lastOf("SELECT a > 1, a FROM t UNION ALL SELECT 0x1, 5 FROM t;"),
+        lastOf("SELECT a > 1, a FROM t UNION ALL SELECT 2.5, 5 FROM t;"),
+        lastOf("SELECT id, a > 1 FROM t UNION ALL SELECT a > 1, id FROM t;"),
+        lastOf("SELECT id > 1, a FROM t UNION ALL SELECT 2, 5 FROM t;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(union_all(select(columns(as_optional(cast<int>(c(&T::a) > 1)), &T::a)), "
+                "select(columns(as_optional(-1), 5), from<T>())));",
+                "auto rows = storage.select(union_all(select(columns(as_optional(cast<int>(c(&T::a) > 1)), &T::a)), "
+                "select(columns(as_optional(0x1), 5), from<T>())));",
+                "auto rows = storage.select(union_all(select(columns(as_optional(cast<double>(c(&T::a) > 1)), "
+                "&T::a)), select(columns(as_optional(2.5), 5), from<T>())));",
+                "auto rows = storage.select(union_all(select(columns(&T::id, as_optional(cast<int64_t>(c(&T::a) > "
+                "1)))), select(columns(as_optional(cast<int64_t>(c(&T::a) > 1)), &T::id))));",
+                "auto rows = storage.select(union_all(select(columns(as_optional(cast<int>(c(&T::id) > 1)), &T::a)), "
+                "select(columns(as_optional(2), 5), from<T>())));",
+            });
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL|NULL,1|7,-1|5,-1|5",
+                                                                      "NULL|NULL,1|7,1|5,1|5",
+                                                                      "NULL|NULL,1|7,2.5|5,2.5|5",
+                                                                      "1|NULL,2|1,NULL|1,1|2",
+                                                                      "0|NULL,1|7,2|5,2|5"});
+}
+
 // The widening rule leaves an operator over a NULL test alone, and it is right to: sqlite3 3.45.1
 // answers `NOT (a IS NULL)` with 0 over a NULL row and 1 over `a = 7`, never with a NULL. (The
 // arithmetic forms of the same rule are run in

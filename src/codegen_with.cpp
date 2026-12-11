@@ -118,10 +118,56 @@ namespace sqlite2orm {
         }
 
         /**
+         *  The CTE source of a compound arm's FROM a bare column name reads: the one naming that
+         *  column, where no table of the FROM names it too.
+         */
+        std::optional<std::pair<std::string, std::string_view>>
+        armBareCteColumnReference(const CodeGeneratorContext& context,
+                                  const SelectNode& arm,
+                                  const ColumnRefNode& columnRef) {
+            const std::string columnKey = normalizeSqlIdentifier(columnRef.columnName);
+            std::optional<std::string> cteKey;
+            for (const FromClauseItem& item: arm.fromClause) {
+                const FromTableClause& source = item.table;
+                if (source.derivedSelect) {
+                    return std::nullopt;
+                }
+                const std::string sourceKey = normalizeSqlIdentifier(source.tableName);
+                if (context.activeCteTypedefByTableKey.contains(sourceKey)) {
+                    const std::optional<bool> namesColumn = context.cteNamesColumn(sourceKey, columnRef.columnName);
+                    if (!namesColumn) {
+                        return std::nullopt;
+                    }
+                    if (*namesColumn) {
+                        if (cteKey && *cteKey != sourceKey) {
+                            return std::nullopt;
+                        }
+                        cteKey = sourceKey;
+                    }
+                    continue;
+                }
+                const auto tableIterator = context.sourceTableColumnsByNormalizedName.find(sourceKey);
+                if (tableIterator == context.sourceTableColumnsByNormalizedName.end()) {
+                    return std::nullopt;
+                }
+                for (const SourceTableColumn& column: tableIterator->second) {
+                    if (normalizeSqlIdentifier(column.sqlName) == columnKey) {
+                        return std::nullopt;
+                    }
+                }
+            }
+            if (!cteKey) {
+                return std::nullopt;
+            }
+            return std::pair<std::string, std::string_view>{*cteKey, columnRef.columnName};
+        }
+
+        /**
          *  The CTE and the column a reference of a compound arm reads where the arm takes it off an
-         *  earlier CTE of its FROM: the one its qualifier names, or the one source of a FROM naming
-         *  no other. The context answers that only for the select being generated, which an arm
-         *  no longer is once the body is.
+         *  earlier CTE of its FROM: the one its qualifier names, the one source of the FROM, or for a
+         *  bare name over several sources the CTE naming that column where no table of the FROM
+         *  does. The context answers that only for the select being generated, which an arm no
+         *  longer is once the body is.
          */
         std::optional<std::pair<std::string, std::string_view>>
         armCteColumnReference(const CodeGeneratorContext& context, const SelectNode& arm, const AstNode& valueNode) {
@@ -129,6 +175,9 @@ namespace sqlite2orm {
             const auto* columnRef = dynamic_cast<const ColumnRefNode*>(&valueNode);
             if (qualifiedRef && qualifiedRef->schemaName) {
                 return std::nullopt;
+            }
+            if (columnRef && arm.fromClause.size() > 1u) {
+                return armBareCteColumnReference(context, arm, *columnRef);
             }
             for (const FromClauseItem& item: arm.fromClause) {
                 const FromTableClause& source = item.table;
@@ -140,7 +189,7 @@ namespace sqlite2orm {
                                         normalizeSqlIdentifier(qualifiedRef->tableName)) {
                     return std::pair<std::string, std::string_view>{sourceKey, qualifiedRef->columnName};
                 }
-                if (columnRef && arm.fromClause.size() == 1u) {
+                if (columnRef) {
                     return std::pair<std::string, std::string_view>{sourceKey, columnRef->columnName};
                 }
             }

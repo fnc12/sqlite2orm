@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <array>
 #include <iterator>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -24,41 +23,34 @@ namespace sqlite2orm {
     namespace {
 
         /**
-         *  The type of the C++ constant a literal result column is generated as, where the compiler
-         *  gives every platform the same one: a decimal integer that fits an `int` is an `int`, and so
-         *  is a short hexadecimal one, a REAL a `double`, TRUE and FALSE a `bool`. A wider integer is
-         *  a `long` or a `long long` by platform, and a longer hexadecimal one may come out unsigned
-         *  or cast, so those stay unnamed.
+         *  The type of the C++ constant a literal result column is generated as, as
+         *  `generatedValueCppType` names it: an integer that fits an `int` is an `int`, decimal or
+         *  hexadecimal, one generated `static_cast<int64_t>(...)` an `int64_t`, a REAL a `double`,
+         *  TRUE and FALSE a `bool`. A wider integer constant is a `long` or a `long long` by
+         *  platform; it is named `int64_t` here as well, and `armReadsDistinctInt64Type` tells it
+         *  apart, as it does a row id.
          */
         std::optional<std::string> literalResultCppType(const AstNode& expression) {
             const AstNode& generatedNode = generatedOperandNode(expression);
-            std::size_t foldedMinusSigns = 0;
-            const AstNode* literal = generatesFoldedNegation(generatedNode)
-                                         ? withoutFoldedSigns(generatedNode, foldedMinusSigns)
-                                         : &generatedNode;
-            if (auto* integerLiteral = dynamic_cast<const IntegerLiteralNode*>(literal)) {
-                if (isHexadecimalIntegerLiteral(integerLiteral->value)) {
-                    // Up to seven hexadecimal digits the literal is written as it is and stays below
-                    // `0x10000000`, an `int` (`0x1`); longer ones may come out unsigned or cast.
-                    return significantDigits(integerLiteral->value.substr(2)).size() <= 7
-                               ? std::optional<std::string>("int")
-                               : std::nullopt;
-                }
-                std::string digits = withoutDigitSeparators(integerLiteral->value);
-                digits.erase(0, std::min(digits.find_first_not_of('0'), digits.size()));
-                if (digits.size() > std::numeric_limits<int>::digits10 + 1 ||
-                    (!digits.empty() && std::stoll(digits) > std::numeric_limits<int>::max())) {
+            const std::optional<GeneratedValueCppType> valueType = generatedValueCppType(generatedNode);
+            if (!valueType) {
+                return std::nullopt;
+            }
+            switch (*valueType) {
+                case GeneratedValueCppType::integer32:
+                    return "int";
+                case GeneratedValueCppType::integer64Literal:
+                case GeneratedValueCppType::integer64Cast:
+                    return "int64_t";
+                case GeneratedValueCppType::real:
+                    return "double";
+                case GeneratedValueCppType::boolean:
+                    // `-TRUE` is generated as the `int` `-true`.
+                    return dynamic_cast<const BoolLiteralNode*>(&generatedNode) ? std::optional<std::string>("bool")
+                                                                                : std::nullopt;
+                default:
                     return std::nullopt;
-                }
-                return "int";
             }
-            if (dynamic_cast<const RealLiteralNode*>(literal)) {
-                return "double";
-            }
-            if (literal == &generatedNode && dynamic_cast<const BoolLiteralNode*>(literal)) {
-                return "bool";
-            }
-            return std::nullopt;
         }
 
         /**
@@ -117,13 +109,15 @@ namespace sqlite2orm {
         }
 
         /**
-         *  Whether the `int64_t` `armResultCppType` names an arm by is a row id's: `rowid<T>()`, and a
-         *  call sqlite_orm types as such an argument, `likely(u.rowid)` or `coalesce(u.rowid, 0)`.
-         *  sqlite_orm reads those back as SQLite's `sqlite_int64`, a `long long`, where an INTEGER
-         *  field is an `int64_t`, a `long` on Linux.
+         *  Whether the `int64_t` `armResultCppType` names an arm by is a 64-bit type of its own: a row
+         *  id's, `rowid<T>()`, which sqlite_orm reads back as SQLite's `sqlite_int64`, a `long long`,
+         *  where an INTEGER field is an `int64_t`, a `long` on Linux; an integer literal past `int`
+         *  written as it is, `3000000000`, which is a `long` or a `long long` by platform; and a call
+         *  sqlite_orm types as such an argument, `likely(u.rowid)` or `coalesce(u.rowid, 0)`.
          */
-        bool armReadsRowIdType(const AstNode& expression, const ReferencedColumnResolver& resolveColumn) {
-            if (readsImplicitRowId(expression, resolveColumn)) {
+        bool armReadsDistinctInt64Type(const AstNode& expression, const ReferencedColumnResolver& resolveColumn) {
+            if (readsImplicitRowId(expression, resolveColumn) ||
+                generatedValueCppType(generatedOperandNode(expression)) == GeneratedValueCppType::integer64Literal) {
                 return true;
             }
             auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedOperandNode(expression));
@@ -138,7 +132,7 @@ namespace sqlite2orm {
             return std::any_of(functionCall->arguments.begin(),
                                functionCall->arguments.end(),
                                [&](const AstNodePointer& argument) {
-                                   return argument && armReadsRowIdType(*argument, resolveColumn);
+                                   return argument && armReadsDistinctInt64Type(*argument, resolveColumn);
                                });
         }
 
@@ -391,20 +385,23 @@ namespace sqlite2orm {
             // so does an `std::tuple` row holding either, so `u.rowid UNION ALL u.x` widened in both
             // arms, or `t.rowid, 1 UNION ALL t.n, 1` as it is, has no common type. Beside such a
             // field a row id is read through `cast<int64_t>(...)`, the type it is named here, which
-            // keeps a row id and its NULL alike, and so does a call over a row id, cast whole.
-            std::vector<bool> armsReadRowIdType;
+            // keeps a row id and its NULL alike, and so does a call over a row id, cast whole. So is
+            // an integer literal past `int`: `3000000000` is a `long` on macOS too, where `int64_t`
+            // is a `long long`.
+            std::vector<bool> armsReadDistinctInt64Type;
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
-                armsReadRowIdType.push_back(
+                armsReadDistinctInt64Type.push_back(
                     armCppTypes[armIndex] == "int64_t" &&
-                    armReadsRowIdType(*armColumns[armIndex].at(columnIndex).expression, armResolvers[armIndex]));
+                    armReadsDistinctInt64Type(*armColumns[armIndex].at(columnIndex).expression,
+                                              armResolvers[armIndex]));
             }
             bool someArmReadsIntegerField = false;
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
-                someArmReadsIntegerField =
-                    someArmReadsIntegerField || (armCppTypes[armIndex] == "int64_t" && !armsReadRowIdType[armIndex]);
+                someArmReadsIntegerField = someArmReadsIntegerField ||
+                                           (armCppTypes[armIndex] == "int64_t" && !armsReadDistinctInt64Type[armIndex]);
             }
             for (size_t armIndex = 0; someArmReadsIntegerField && armIndex < arms.size(); ++armIndex) {
-                if (armsReadRowIdType[armIndex]) {
+                if (armsReadDistinctInt64Type[armIndex]) {
                     widenedColumns[columnIndex].integerCastArms.push_back(arms[armIndex]);
                 }
             }
@@ -645,11 +642,12 @@ namespace sqlite2orm {
             widening.commonCastCppType = *commonCppType;
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
                 const SelectNode* arm = arms[armIndex];
-                // A row id is a `long long` where the other arms are cast to an `int64_t`, so it is
-                // cast as well, once.
+                // A row id is a `long long` where the other arms are cast to an `int64_t`, and an
+                // integer literal past `int` a `long` or a `long long` by platform, so either is cast
+                // as well, once: `cast<int64_t>(3000000000)` keeps its value on every platform.
                 const bool castsArm =
                     valueCppTypes[armIndex] != commonCppType ||
-                    armReadsRowIdType(*armColumns[armIndex].at(columnIndex).expression, armResolvers[armIndex]);
+                    armReadsDistinctInt64Type(*armColumns[armIndex].at(columnIndex).expression, armResolvers[armIndex]);
                 if (castsArm) {
                     widening.commonCastArms.push_back(arm);
                     std::erase(widening.integerCastArms, arm);

@@ -402,9 +402,11 @@ namespace sqlite2orm {
                 const std::optional<std::string> cppType =
                     selectResultColumnCppType(*column.expression, selectNode, this->context);
                 // An `std::optional`, an `std::unique_ptr` and a `std::nullptr_t` read a NULL back
-                // as one already. The driving SELECT widens none of its columns, so the column is
-                // read back as the plain type the expression is generated as.
-                if (!cppType || cppType->find('<') != std::string::npos || *cppType == "std::nullptr_t") {
+                // as one already and are not noted. Every other type, a `std::vector<char>` blob
+                // included, reads it back as an empty value: the driving SELECT widens none of its
+                // columns, so the column is read back as the plain type the expression is generated as.
+                if (!cppType || cppType->starts_with("std::optional<") || cppType->starts_with("std::unique_ptr<") ||
+                    *cppType == "std::nullptr_t") {
                     return;
                 }
                 this->context.cteColumnFields[columnKey] = SourceTableColumn{columnName, *cppType};

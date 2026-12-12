@@ -2568,6 +2568,48 @@ TEST_CASE("codegen: a coalesce column of a CTE on the right side of a LEFT JOIN 
             withCte("coalesce(&U::x, 0)", "select(column<cte_0>(c__x1))"));
 }
 
+// A column the driving SELECT of a CTE computes over a column the schema leaves nullable is NULL
+// where that column is (card 754): `a > 1 AS v` read a NULL `a` back as 0 through the `bool` it is
+// generated as. The select reading the CTE widens it, alone and through a CTE over it, while an
+// expression that answers the NULL itself — `coalesce`, `IS NULL` — and one over the rowid alias
+// keep their type.
+TEST_CASE("codegen: an expression column of a CTE over a nullable column is widened") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const auto withCte = [](std::string_view expression, std::string_view select) {
+        return "using namespace sqlite_orm::literals;\n"
+               "using cte_0 = decltype(1_ctealias);\n"
+               "constexpr auto c__v = colalias_a{};\n"
+               "auto rows = storage.with(cte<cte_0>(\"v\").as(select(" +
+               std::string(expression) + " >>= c__v)), " + std::string(select) + ");";
+    };
+    const std::string widened = "select(as_optional(column<cte_0>(c__v)))";
+    REQUIRE(lastOf("WITH c AS (SELECT a > 1 AS v FROM t) SELECT v FROM c;") == withCte("c(&T::a) > 1", widened));
+    REQUIRE(lastOf("WITH c AS (SELECT a + 1 AS v FROM t) SELECT v FROM c;") == withCte("c(&T::a) + 1", widened));
+    REQUIRE(lastOf("WITH c(v) AS (SELECT a + 1 FROM t) SELECT v FROM c;") == withCte("c(&T::a) + 1", widened));
+    REQUIRE(lastOf("WITH c AS (SELECT b || 'x' AS v FROM t) SELECT c.v FROM c;") ==
+            withCte("c(&T::b) || \"x\"", widened));
+    REQUIRE(lastOf("WITH c AS (SELECT upper(b) AS v FROM t) SELECT v FROM c;") == withCte("upper(&T::b)", widened));
+    REQUIRE(lastOf("WITH c AS (SELECT -a AS v FROM t) SELECT v FROM c;") == withCte("(c(0) - c(&T::a))", widened));
+    REQUIRE(lastOf("WITH c AS (SELECT id + 1 AS v FROM t) SELECT v FROM c;") ==
+            withCte("c(&T::id) + 1", "select(column<cte_0>(c__v))"));
+    REQUIRE(lastOf("WITH c AS (SELECT a IS NULL AS v FROM t) SELECT v FROM c;") ==
+            withCte("is_null(&T::a)", "select(column<cte_0>(c__v))"));
+    REQUIRE(lastOf("WITH c AS (SELECT coalesce(a, 0) + 1 AS v FROM t) SELECT v FROM c;") ==
+            withCte("coalesce(&T::a, 0) + 1", "select(column<cte_0>(c__v))"));
+    REQUIRE(lastOf("WITH c AS (SELECT a + 1 AS x FROM t), d AS (SELECT x * 2 AS w FROM c) SELECT w FROM d;") ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "using cte_1 = decltype(2_ctealias);\n"
+            "constexpr auto c__x = colalias_a{};\n"
+            "constexpr auto d__w = colalias_b{};\n"
+            "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"x\").as(select(c(&T::a) + 1 >>= c__x)), "
+            "cte<cte_1>(\"w\").as(select(column<cte_0>(c__x) * 2 >>= d__w))), "
+            "select(as_optional(column<cte_1>(d__w))));");
+}
+
 // A literal and a CASE column of a CTE are typed by the code they are generated as (card 751): `1
 // AS one` is the `int` constant, `'q' AS s` the `std::string` sqlite_orm reads it back as, and a CASE
 // the `R` of its `case_<R>`, so a LEFT JOIN bringing the CTE in widens them with `as_optional`; a

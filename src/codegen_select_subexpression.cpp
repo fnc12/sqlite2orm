@@ -438,10 +438,23 @@ namespace sqlite2orm {
                 this->context.cteColumnFields[columnKey] = SourceTableColumn{columnName, *cppType};
                 // An expression over the right side of a LEFT JOIN of the driving SELECT is NULL in
                 // a row with no match: `u.x + 1 AS x1` over `FROM t LEFT JOIN u` read that row back
-                // as 0 (card 750). The select reading the CTE widens it as it widens a column read
-                // off such a side.
+                // as 0 (card 750). So is one over a column the schema leaves nullable: `a > 1 AS v`
+                // read a NULL `a` back as 0 (card 754). The select reading the CTE widens it as it
+                // widens a column read off such a side. A rowid alias is typed `std::optional` but
+                // holds no NULL.
                 const SelectScopeColumns scope(selectNode, this->context);
-                if (carriesNullExtendedRow(*column.expression, scope.nullExtension())) {
+                const NullExtendedReference readsNullExtendedRow = scope.nullExtension();
+                auto readsNull = [&](const AstNode& reference) {
+                    if (readsNullExtendedRow(reference)) {
+                        return true;
+                    }
+                    const SourceTableColumn* field = this->context.findReferencedColumn(reference);
+                    if (!field) {
+                        field = this->context.cteColumnField(reference);
+                    }
+                    return field && field->nullable && !field->rowidAlias;
+                };
+                if (carriesNullExtendedRow(*column.expression, readsNull)) {
                     this->context.nullExtendedCteColumns[columnKey] = SourceTableColumn{columnName, *cppType};
                 }
             };

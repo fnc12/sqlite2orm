@@ -2963,6 +2963,55 @@ TEST_CASE("codegen: a column of a compound CTE a NULL arm reads into is widened"
                 "select(column<cte_0>(c__v)));");
 }
 
+// An arm computing a column the driving arm gives a literal read the literal as no field, so `a + 1`
+// over a nullable `a` read its NULL back as 0 and `CAST(NULL AS TEXT)` as "" (card 759). Such a column
+// is widened where the arm may compute a NULL over its own scope; `n + 1` of a recursive CTE over
+// `SELECT 1`, `id + 1` over the rowid alias and `x + 1` over a NOT NULL `x` leave it as it is.
+TEST_CASE("codegen: a literal column of a compound CTE an arm computing a NULL reads into is widened") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const std::string aliasV = "constexpr auto c__v = colalias_a{};\n";
+    REQUIRE(lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT a + 1 FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(1 >>= c__v), select(c(&T::a) + 1))), "
+                "select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT 'q' AS v UNION ALL SELECT CAST(NULL AS TEXT)) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(\"q\" >>= c__v), "
+                "select(cast<std::string>(nullptr)))), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT 'q' AS v UNION ALL SELECT upper(b) FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(\"q\" >>= c__v), "
+                "select(upper(&T::b)))), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT u.x + 1 FROM t LEFT JOIN u ON u.id = t.a) "
+                   "SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(1 >>= c__v), select(c(&U::x) + 1, "
+                "left_join<U>(on(c(&U::id) == &T::a))))), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT id / 0 FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(1 >>= c__v), select(c(&T::id) / 0))), "
+                "select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 3) SELECT n FROM c;") ==
+            prefix +
+                "constexpr auto c__n = colalias_a{};\n"
+                "auto rows = storage.with_recursive(cte<cte_0>(\"n\").as(union_all(select(1 >>= c__n), "
+                "select(column<cte_0>(c__n) + 1, where(column<cte_0>(c__n) < 3)))), select(column<cte_0>(c__n)));");
+    REQUIRE(lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT id + 1 FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(1 >>= c__v), select(c(&T::id) + 1))), "
+                "select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT x + 1 FROM u) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(1 >>= c__v), select(c(&U::x) + 1))), "
+                "select(column<cte_0>(c__v)));");
+}
+
 // A column that names no CTE was looked up in the first CTE of a FROM of CTEs alone, so a column of a
 // later one a NULL arm reads into was not widened: `w` of `FROM c, d` read the NULL back as 0, and `v`
 // of `FROM d, c` as "" (card 758). It is resolved in the CTE of the FROM declaring it.

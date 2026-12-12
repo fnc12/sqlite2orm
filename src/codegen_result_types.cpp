@@ -1194,6 +1194,63 @@ namespace sqlite2orm {
             scope.nullExtension());
     }
 
+    bool carriesNullExtendedRow(const AstNode& astNode, const NullExtendedReference& readsNullExtendedRow) {
+        const AstNode& generatedNode = generatedOperandNode(astNode);
+        auto carries = [&readsNullExtendedRow](const AstNodePointer& operand) {
+            return operand && carriesNullExtendedRow(*operand, readsNullExtendedRow);
+        };
+        if (dynamic_cast<const ColumnRefNode*>(&generatedNode) ||
+            dynamic_cast<const QualifiedColumnRefNode*>(&generatedNode)) {
+            return readsNullExtendedRow(generatedNode);
+        }
+        if (auto* binaryOp = dynamic_cast<const BinaryOperatorNode*>(&generatedNode)) {
+            switch (binaryOp->binaryOperator) {
+                case BinaryOperator::isOp:
+                case BinaryOperator::isNot:
+                case BinaryOperator::isDistinctFrom:
+                case BinaryOperator::isNotDistinctFrom:
+                    // `NULL IS 1` is 0: the IS family compares a NULL rather than propagates it.
+                case BinaryOperator::logicalAnd:
+                case BinaryOperator::logicalOr:
+                    // `NULL AND 0` is 0 and `NULL OR 1` is 1.
+                    return false;
+                default:
+                    return carries(binaryOp->lhs) || carries(binaryOp->rhs);
+            }
+        }
+        if (auto* unaryOp = dynamic_cast<const UnaryOperatorNode*>(&generatedNode)) {
+            return carries(unaryOp->operand);
+        }
+        if (auto* castNode = dynamic_cast<const CastNode*>(&generatedNode)) {
+            return carries(castNode->operand);
+        }
+        if (auto* between = dynamic_cast<const BetweenNode*>(&generatedNode)) {
+            // `1 BETWEEN NULL AND 0` is 0, so only the operand tested settles it.
+            return carries(between->operand);
+        }
+        if (auto* in = dynamic_cast<const InNode*>(&generatedNode)) {
+            // `NULL IN ()` is 0, and `NULL IN (1, 2)` NULL.
+            return !in->values.empty() && carries(in->operand);
+        }
+        if (auto* like = dynamic_cast<const LikeNode*>(&generatedNode)) {
+            return carries(like->operand) || carries(like->pattern);
+        }
+        if (auto* glob = dynamic_cast<const GlobNode*>(&generatedNode)) {
+            return carries(glob->operand) || carries(glob->pattern);
+        }
+        if (auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedNode)) {
+            // Checked against sqlite3 3.51.0: each of these is NULL as soon as any argument is.
+            if (functionCall->over || functionCall->filterWhere ||
+                !isOneOfFunctions(
+                    toLowerAscii(functionCall->name),
+                    {"instr", "length", "lower", "ltrim", "replace", "round", "rtrim", "substr", "trim", "upper"})) {
+                return false;
+            }
+            return std::any_of(functionCall->arguments.begin(), functionCall->arguments.end(), carries);
+        }
+        return false;
+    }
+
     std::optional<std::string> selectResultColumnCppType(const AstNode& astNode,
                                                          const SelectNode& selectNode,
                                                          const CodeGeneratorContext& context) {
@@ -1258,7 +1315,8 @@ namespace sqlite2orm {
          *  `declaredFunctionCallCppType`. A call spelling its result type — `coalesce<std::string>`,
          *  `json_extract<std::string>` — is typed exactly that. Nothing for a call sqlite_orm types
          *  nullably already, as the type of an argument or a `std::unique_ptr`, and nothing for an
-         *  OVER, which wraps the call in a node of its own. A FILTER is typed as the call it filters:
+         *  OVER, which wraps the call in a node of its own. A COALESCE, IFNULL or IIF reducing its
+         *  arguments to a type that holds no NULL is typed that type. A FILTER is typed as the call it filters:
          *  sqlite_orm reads `count<T>().filter(...)` back as the `int` of `count<T>()`.
          */
         std::optional<std::string> generatedFunctionCallCppType(const FunctionCallNode& functionCall,
@@ -1278,6 +1336,12 @@ namespace sqlite2orm {
             // typed nullably and the call is left untyped.
             if (generatedFunctionResultIsAlreadyNullable(functionCall, resolveColumn, nullptr)) {
                 return std::nullopt;
+            }
+            // A COALESCE, IFNULL, NULLIF or IIF sqlite_orm types out of the common type of its
+            // arguments is read back as that type where it holds no NULL: `coalesce(&U::x, 0)`
+            // over a NOT NULL INTEGER is an `int64_t` (card 750).
+            if (functionCallReducedTypeIsNullable(functionCall, resolveColumn) == false) {
+                return functionCallReducedValueType(functionCall, resolveColumn);
             }
             return declaredFunctionCallCppType(functionCall);
         }

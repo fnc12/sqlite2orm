@@ -1755,6 +1755,34 @@ TEST_CASE("runtime: a NOT NULL column of a CTE repeating a column name beside a 
                                                                       "1|NULL|NULL,2|7|yy"});
 }
 
+// A column the driving SELECT of a CTE computes over a LEFT JOIN of its own, and a COALESCE column
+// of a CTE on the right side of one, read a row with no match back as 0 or "" (card 750). Expected
+// rows checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: an expression column of a CTE over a LEFT JOIN of its own reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT t.id, u.x + 1 AS x1 FROM t LEFT JOIN u ON u.id = t.a) SELECT c.x1 FROM c ORDER BY "
+               "c.id;"),
+        lastOf("WITH c AS (SELECT t.id, upper(u.y) AS y1 FROM t LEFT JOIN u ON u.id = t.a) SELECT c.y1 FROM c ORDER "
+               "BY c.id;"),
+        lastOf("WITH c(i, v) AS (SELECT t.id, u.y || 'z' FROM t LEFT JOIN u ON u.id = t.a) SELECT v FROM c ORDER BY "
+               "i;"),
+        lastOf("WITH c AS (SELECT t.id, u.x + 1 AS x1 FROM t LEFT JOIN u ON u.id = t.a), d AS (SELECT id, x1 FROM c) "
+               "SELECT d.x1 FROM d ORDER BY d.id;"),
+        lastOf("WITH c AS (SELECT t.id, coalesce(u.x, 0) AS x1 FROM t LEFT JOIN u ON u.id = t.a) SELECT c.x1 FROM c "
+               "ORDER BY c.id;"),
+        lastOf("WITH c AS (SELECT id, coalesce(x, 0) AS x1 FROM u) SELECT c.x1 FROM t LEFT JOIN c ON c.id = t.a ORDER "
+               "BY t.id;"),
+        lastOf("WITH c AS (SELECT id, ifnull(x, 2) AS x1 FROM u) SELECT c.x1 FROM t LEFT JOIN c ON c.id = t.a ORDER BY "
+               "t.id;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) ==
+            std::vector<std::string>{"NULL,4", "NULL,YY", "NULL,yyz", "NULL,4", "0,3", "NULL,3", "NULL,3"});
+}
+
 // A NOT NULL column of a compound CTE read the NULL a later arm reads into it back as 0 or "" through
 // the field of the first arm (card 743). Expected rows checked against sqlite3 3.51 over
 // `leftJoinSchema`.

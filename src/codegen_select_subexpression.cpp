@@ -5,6 +5,7 @@
 #include "emitted_table_type_scope.h"
 #include "parenthesized_condition_scope.h"
 #include "query_level_scope.h"
+#include "select_scope_columns.h"
 #include <sqlite2orm/codegen.h>
 #include <sqlite2orm/utils.h>
 
@@ -424,6 +425,14 @@ namespace sqlite2orm {
                     return;
                 }
                 this->context.cteColumnFields[columnKey] = SourceTableColumn{columnName, *cppType};
+                // An expression over the right side of a LEFT JOIN of the driving SELECT is NULL in
+                // a row with no match: `u.x + 1 AS x1` over `FROM t LEFT JOIN u` read that row back
+                // as 0 (card 750). The select reading the CTE widens it as it widens a column read
+                // off such a side.
+                const SelectScopeColumns scope(selectNode, this->context);
+                if (carriesNullExtendedRow(*column.expression, scope.nullExtension())) {
+                    this->context.nullExtendedCteColumns[columnKey] = SourceTableColumn{columnName, *cppType};
+                }
             };
         auto noteCteColumnField = [&](const SelectColumn& column, size_t colIndex, size_t columnCount) {
             const AstNode& valueNode = generatedOperandNode(*column.expression);

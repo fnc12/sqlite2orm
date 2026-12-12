@@ -1263,6 +1263,16 @@ namespace sqlite2orm {
         });
     }
 
+    std::string caseResultCppType(const CaseNode& caseNode, const CodeGeneratorContext& context) {
+        std::vector<const AstNode*> resultNodes;
+        resultNodes.reserve(caseNode.branches.size() + 1);
+        for (const auto& branch: caseNode.branches) {
+            resultNodes.push_back(branch.result.get());
+        }
+        resultNodes.push_back(caseNode.elseResult.get());
+        return context.inferWidestTypeFromNodes(resultNodes);
+    }
+
     std::optional<std::string> declaredFunctionCallCppType(const FunctionCallNode& functionCall) {
         const std::optional<SqliteOrmFunctionForm> form = resolveFunctionCallForm(functionCall, false);
         if (!form ||

@@ -247,13 +247,7 @@ namespace sqlite2orm {
             // all the branch results and the ELSE. Taken from the first branch alone it truncated
             // every wider one silently: `CASE WHEN a < 0 THEN 1 ELSE 9223372036854775807 END` read
             // back as -1 through an `int`.
-            std::vector<const AstNode*> resultNodes;
-            resultNodes.reserve(caseNode->branches.size() + 1);
-            for (const auto& branch: caseNode->branches) {
-                resultNodes.push_back(branch.result.get());
-            }
-            resultNodes.push_back(caseNode->elseResult.get());
-            const std::string returnType = this->context.inferWidestTypeFromNodes(resultNodes);
+            const std::string returnType = caseResultCppType(*caseNode, this->context);
             SpannedCode code = "case_<" + returnType + ">(";
             if (caseNode->operand) {
                 auto operandResult = this->coordinator.generateNode(*caseNode->operand);

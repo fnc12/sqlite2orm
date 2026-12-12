@@ -1181,6 +1181,11 @@ namespace sqlite2orm {
                                                          const SelectNode& selectNode,
                                                          const CodeGeneratorContext& context);
     /**
+     *  The `R` of the `case_<R>` a CASE is generated as: the widest type over every branch result
+     *  and the ELSE (`CodeGeneratorContext::inferWidestTypeFromNodes`).
+     */
+    std::string caseResultCppType(const CaseNode& caseNode, const CodeGeneratorContext& context);
+    /**
      *  `selectResultNeedsAsOptional` over one scope: `resolveColumn` answers what the emitter
      *  writes a reference of the select the column belongs to as, which is the select this
      *  stands in and not always the one the context holds — a scalar subquery carries a scope

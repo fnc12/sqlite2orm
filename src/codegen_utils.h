@@ -1164,6 +1164,16 @@ namespace sqlite2orm {
                                      const SelectNode& selectNode,
                                      const CodeGeneratorContext& context);
     /**
+     *  Whether `astNode` is NULL in every row where a reference in it that `readsNullExtendedRow`
+     *  answers for — a column of the right side of a LEFT JOIN — is NULL: that reference is
+     *  reached only through operators, CASTs and built-ins that propagate a NULL operand. `u.x + 1`
+     *  over `FROM t LEFT JOIN u` is NULL in a row with no match; `coalesce(u.x, 0)`, `u.x IS NULL`
+     *  and a call this does not know are not taken for such an expression. Unlike
+     *  `resultNeedsAsOptional` it asks nothing about the NULL an expression answers on its own (a
+     *  NaN, a division by zero), only about the one a LEFT JOIN brings in.
+     */
+    bool carriesNullExtendedRow(const AstNode& astNode, const NullExtendedReference& readsNullExtendedRow);
+    /**
      *  `generatedResultColumnCppType` of a result column of `selectNode`, its references resolved
      *  the way `selectResultNeedsAsOptional` resolves them, over the FROM clause of that select.
      */

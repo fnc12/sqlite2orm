@@ -404,8 +404,16 @@ namespace sqlite2orm {
                     return false;
                 });
             } else {
+                // A column of a CTE the arm reads is typed by the field the body writes for it,
+                // which the resolver of the scope answers only for a CTE a LEFT JOIN brings in
+                // (card 739).
                 armScopes.push_back(std::make_unique<SelectScopeColumns>(*arm, context));
-                armResolvers.push_back(armScopes.back()->resolver());
+                armResolvers.emplace_back([scope = armScopes.back().get()](const AstNode& argument) {
+                    if (const SourceTableColumn* column = scope->resolve(argument)) {
+                        return column;
+                    }
+                    return scope->cteSourceColumn(argument);
+                });
                 armNullExtensions.push_back(armScopes.back()->nullExtension());
             }
         }

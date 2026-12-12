@@ -1882,6 +1882,36 @@ TEST_CASE("runtime: a column of a compound CTE reads back the NULL an arm comput
                                                                       "3,1,0"});
 }
 
+// A CASE with no ELSE, or with a NULL branch, read the NULL it answers where it takes no branch back
+// as 0 or "" in an arm of a compound and in a CTE (card 756). Expected rows checked against sqlite3
+// 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a CASE that answers NULL in a compound arm or a CTE reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT CASE WHEN a > 1 THEN 1 END FROM t UNION ALL SELECT x FROM u;"),
+        lastOf("SELECT x FROM u UNION ALL SELECT CASE WHEN a > 1 THEN 1 END FROM t;"),
+        lastOf("SELECT CASE WHEN a > 1 THEN 1 ELSE NULL END FROM t UNION ALL SELECT x FROM u;"),
+        lastOf("SELECT CASE WHEN a > 1 THEN 'q' END FROM t UNION ALL SELECT y FROM u;"),
+        lastOf("SELECT CASE WHEN a > 1 THEN 1 END, b FROM t UNION ALL SELECT x, y FROM u;"),
+        lastOf("WITH c AS (SELECT CASE WHEN a > 1 THEN 1 END AS v FROM t UNION ALL SELECT x FROM u) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT CASE WHEN a > 1 THEN 2 END FROM t) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT id, CASE WHEN a > 1 THEN 1 END AS v FROM t) SELECT v FROM c ORDER BY id;"),
+        lastOf("WITH c AS (SELECT id, CASE WHEN a > 1 THEN 'q' END AS v FROM t) SELECT v FROM c ORDER BY id;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,1,3",
+                                                                      "3,NULL,1",
+                                                                      "NULL,1,3",
+                                                                      "NULL,q,yy",
+                                                                      "NULL|NULL,1|xyz,3|yy",
+                                                                      "NULL,1,3",
+                                                                      "1,NULL,2",
+                                                                      "NULL,1",
+                                                                      "NULL,q"});
+}
+
 // A column of a compound CTE a NULL arm reads into read the NULL back as "" or 0 through the type of
 // the first arm (card 736). Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.
 TEST_CASE("runtime: a column of a compound CTE reads back the NULL a NULL arm gives it") {

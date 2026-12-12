@@ -318,26 +318,29 @@ namespace sqlite2orm {
                 }
                 for (size_t columnIndex = 0; columnIndex < columnNames.size(); ++columnIndex) {
                     const std::string columnKey = cteKey + "|" + columnNames[columnIndex];
+                    const AstNode& armValue = generatedOperandNode(*armColumns->at(columnIndex).expression);
+                    // A NULL arm is generated as `nullptr`, which a compound the caller reads takes
+                    // as the `std::nullptr_t` it is, so the widening leaves it be; the column of the
+                    // CTE is typed by the first arm all the same and read its NULL back as "" (card
+                    // 736). Only such an arm and a column read a literal of the driving arm as a
+                    // field: `x + 1` of a recursive CTE over `SELECT 1` computes no NULL it would
+                    // widen for.
+                    const bool nullArm = dynamic_cast<const NullLiteralNode*>(&armValue) != nullptr;
+                    const bool columnArm = dynamic_cast<const ColumnRefNode*>(&armValue) ||
+                                           dynamic_cast<const QualifiedColumnRefNode*>(&armValue);
                     const SourceTableColumn* field = nullptr;
                     if (const auto fieldIterator = context.cteColumnFields.find(columnKey);
                         fieldIterator != context.cteColumnFields.end()) {
                         field = &fieldIterator->second;
                     } else if (const auto literalIterator = drivingLiteralFields.find(columnKey);
-                               literalIterator != drivingLiteralFields.end()) {
+                               (nullArm || columnArm) && literalIterator != drivingLiteralFields.end()) {
                         field = &literalIterator->second;
                     }
                     if (!field || field->nullable || context.nullExtendedCteColumns.contains(columnKey)) {
                         continue;
                     }
-                    const AstNode& armValue = generatedOperandNode(*armColumns->at(columnIndex).expression);
-                    if (!dynamic_cast<const ColumnRefNode*>(&armValue) &&
-                        !dynamic_cast<const QualifiedColumnRefNode*>(&armValue)) {
-                        // A NULL arm is generated as `nullptr`, which a compound the caller reads
-                        // takes as the `std::nullptr_t` it is, so the widening leaves it be; the
-                        // column of the CTE is typed by the field of the first arm all the same and
-                        // read its NULL back as "" (card 736).
-                        if (dynamic_cast<const NullLiteralNode*>(&armValue) ||
-                            resultNeedsAsOptional(armValue, context, resolveColumn, readsNullExtendedRow)) {
+                    if (!columnArm) {
+                        if (nullArm || resultNeedsAsOptional(armValue, context, resolveColumn, readsNullExtendedRow)) {
                             context.nullExtendedCteColumns[columnKey] = *field;
                         }
                         continue;

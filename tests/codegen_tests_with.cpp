@@ -2966,7 +2966,10 @@ TEST_CASE("codegen: a column of a compound CTE a NULL arm reads into is widened"
 // An arm computing a column the driving arm gives a literal read the literal as no field, so `a + 1`
 // over a nullable `a` read its NULL back as 0 and `CAST(NULL AS TEXT)` as "" (card 759). Such a column
 // is widened where the arm may compute a NULL over its own scope; `n + 1` of a recursive CTE over
-// `SELECT 1`, `id + 1` over the rowid alias and `x + 1` over a NOT NULL `x` leave it as it is.
+// `SELECT 1`, `id + 1` over the rowid alias and `x + 1` over a NOT NULL `x` leave it as it is. Only what
+// the arm computes counts: `abs(a)` and `max(x)` are typed `std::unique_ptr`, which holds a NULL, but the
+// column is typed by the literal, and so is `w + 1` over the NULL `w` of an earlier CTE; `abs(x)` over a
+// NOT NULL `x` computes none.
 TEST_CASE("codegen: a literal column of a compound CTE an arm computing a NULL reads into is widened") {
     constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
                                         "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
@@ -3010,6 +3013,28 @@ TEST_CASE("codegen: a literal column of a compound CTE an arm computing a NULL r
             prefix + aliasV +
                 "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(1 >>= c__v), select(c(&U::x) + 1))), "
                 "select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT abs(a) FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(1 >>= c__v), "
+                "select(sqlite_orm::abs(&T::a)))), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT max(x) FROM u WHERE 0) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(1 >>= c__v), select(max(&U::x), "
+                "where(0)))), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT abs(x) FROM u) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(1 >>= c__v), "
+                "select(sqlite_orm::abs(&U::x)))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH d AS (SELECT NULL AS w), c AS (SELECT 1 AS v UNION ALL SELECT w + 1 FROM d) "
+                   "SELECT v FROM c;") ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "using cte_1 = decltype(2_ctealias);\n"
+            "constexpr auto d__w = colalias_a{};\n"
+            "constexpr auto c__v = colalias_b{};\n"
+            "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"w\").as(select(nullptr >>= d__w)), "
+            "cte<cte_1>(\"v\").as(union_all(select(1 >>= c__v), select(column<cte_0>(d__w) + 1)))), "
+            "select(as_optional(column<cte_1>(c__v))));");
 }
 
 // A column that names no CTE was looked up in the first CTE of a FROM of CTEs alone, so a column of a

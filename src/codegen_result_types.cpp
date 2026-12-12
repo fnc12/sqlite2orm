@@ -1315,7 +1315,8 @@ namespace sqlite2orm {
          *  `declaredFunctionCallCppType`. A call spelling its result type — `coalesce<std::string>`,
          *  `json_extract<std::string>` — is typed exactly that. Nothing for a call sqlite_orm types
          *  nullably already, as the type of an argument or a `std::unique_ptr`, and nothing for an
-         *  OVER, which wraps the call in a node of its own. A FILTER is typed as the call it filters:
+         *  OVER, which wraps the call in a node of its own. A COALESCE, IFNULL or IIF reducing its
+         *  arguments to a type that holds no NULL is typed that type. A FILTER is typed as the call it filters:
          *  sqlite_orm reads `count<T>().filter(...)` back as the `int` of `count<T>()`.
          */
         std::optional<std::string> generatedFunctionCallCppType(const FunctionCallNode& functionCall,
@@ -1335,6 +1336,12 @@ namespace sqlite2orm {
             // typed nullably and the call is left untyped.
             if (generatedFunctionResultIsAlreadyNullable(functionCall, resolveColumn, nullptr)) {
                 return std::nullopt;
+            }
+            // A COALESCE, IFNULL, NULLIF or IIF sqlite_orm types out of the common type of its
+            // arguments is read back as that type where it holds no NULL: `coalesce(&U::x, 0)`
+            // over a NOT NULL INTEGER is an `int64_t` (card 750).
+            if (functionCallReducedTypeIsNullable(functionCall, resolveColumn) == false) {
+                return functionCallReducedValueType(functionCall, resolveColumn);
             }
             return declaredFunctionCallCppType(functionCall);
         }

@@ -5343,6 +5343,42 @@ TEST_CASE("codegen: a compound SELECT widens the arms beside an IS NULL or a cou
             "auto rows = storage.select(union_all(select(count<T>()), select(&T::a)));");
 }
 
+// A CASE with no ELSE, or with a NULL branch, answers NULL where it takes no branch, but the arm went
+// untyped, so the compound was left as written (card 756): `CASE WHEN a > 1 THEN 1 END UNION ALL x`
+// read that NULL back as 0. The arm is typed as the `R` of its `case_<R>`, and the arms of the common
+// type are widened; a CASE with an ELSE that holds no NULL leaves the compound as written.
+TEST_CASE("codegen: a compound SELECT widens the arms beside a CASE arm that may answer NULL") {
+    const std::string schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                               "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastCode = [&](const std::string& sql) {
+        return generateLastOfBatch(schema + sql).code;
+    };
+    REQUIRE(lastCode("SELECT CASE WHEN a > 1 THEN 1 END FROM t UNION ALL SELECT x FROM u;") ==
+            "auto rows = storage.select(union_all(select(case_<int>().when(c(&T::a) > 1, then(1)).end()), "
+            "select(as_optional(&U::x))));");
+    REQUIRE(lastCode("SELECT x FROM u UNION ALL SELECT CASE WHEN a > 1 THEN 1 END FROM t;") ==
+            "auto rows = storage.select(union_all(select(as_optional(&U::x)), "
+            "select(case_<int>().when(c(&T::a) > 1, then(1)).end())));");
+    REQUIRE(lastCode("SELECT CASE WHEN a > 1 THEN 1 ELSE NULL END FROM t UNION ALL SELECT x FROM u;") ==
+            "auto rows = storage.select(union_all(select(case_<int>().when(c(&T::a) > 1, "
+            "then(1)).else_(nullptr).end()), select(as_optional(&U::x))));");
+    REQUIRE(lastCode("SELECT CASE WHEN a > 1 THEN 1 END FROM t UNION SELECT a > 1 FROM t;") ==
+            "auto rows = storage.select(union_(select(as_optional(case_<int>().when(c(&T::a) > 1, then(1)).end())), "
+            "select(c(&T::a) > 1)));");
+    REQUIRE(lastCode("SELECT CASE WHEN a > 1 THEN 1.5 END FROM t UNION ALL SELECT x FROM u;") ==
+            "auto rows = storage.select(union_all(select(as_optional(case_<double>().when(c(&T::a) > 1, "
+            "then(1.5)).end())), select(&U::x)));");
+    REQUIRE(lastCode("SELECT CASE WHEN a > 1 THEN 'q' END FROM t UNION ALL SELECT y FROM u;") ==
+            "auto rows = storage.select(union_all(select(as_optional(case_<std::string>().when(c(&T::a) > 1, "
+            "then(\"q\")).end())), select(as_optional(&U::y))));");
+    REQUIRE(lastCode("SELECT CASE WHEN a > 1 THEN 1 END, b FROM t UNION ALL SELECT x, y FROM u;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(cast<int64_t>(case_<int>().when(c(&T::a) "
+            "> 1, then(1)).end())), &T::b)), select(columns(as_optional(&U::x), &U::y))));");
+    REQUIRE(lastCode("SELECT CASE WHEN a > 1 THEN 1 ELSE 0 END FROM t UNION ALL SELECT x FROM u;") ==
+            "auto rows = storage.select(union_all(select(case_<int>().when(c(&T::a) > 1, then(1)).else_(0).end()), "
+            "select(&U::x)));");
+}
+
 // A FILTER is read back as the call it filters and a scalar subquery as its one result column, but
 // both arms went untyped, so the compound was left as written (card 733): `count(*) FILTER (...)
 // UNION ALL a > 1` and `(SELECT count(*) FROM u) UNION ALL a > 1` read the NULL of the comparison

@@ -136,8 +136,9 @@ namespace sqlite2orm {
                 this->resultColumnAliasExpression(columnName) || this->correlatedColumnNameScope(columnName)) {
                 return std::nullopt;
             }
-            cteKey = this->implicitSingleSourceCteTypedef ? this->implicitCteFromTableKeyNorm
-                                                          : this->implicitColumnSource(columnName).cteTableKey;
+            // The CTE of the FROM declaring the column, as the emitter writes it: `w` of
+            // `FROM c, d` is `column<cte_1>(…)`, not a column of the first CTE.
+            cteKey = this->implicitColumnSource(columnName).cteTableKey;
         }
         return cteKey ? std::optional{std::pair<std::string, std::string_view>{*cteKey, columnName}} : std::nullopt;
     }

@@ -1657,6 +1657,34 @@ TEST_CASE("runtime: a NOT NULL column of a CTE on the right side of a LEFT JOIN 
                                                                       "NULL|NULL,7|3"});
 }
 
+// A compound arm over a CTE beside an arm over the CTE on the right side of a LEFT JOIN read the NULL
+// of the second back as 0 or "" (card 739). Expected rows checked against sqlite3 3.51 over
+// `leftJoinSchema`.
+TEST_CASE("runtime: a compound arm over a CTE beside an arm over the CTE on the right side of a LEFT JOIN reads "
+          "the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT id, x FROM u) SELECT c.x FROM t LEFT JOIN c ON c.id = t.a UNION ALL SELECT x FROM "
+               "c;"),
+        lastOf("WITH c AS (SELECT id, x FROM u) SELECT x FROM c UNION ALL SELECT c.x FROM t LEFT JOIN c ON c.id = "
+               "t.a;"),
+        lastOf("WITH c AS (SELECT id, x FROM u) SELECT c.* FROM t LEFT JOIN c ON c.id = t.a UNION ALL SELECT * FROM "
+               "c;"),
+        lastOf("WITH c AS (SELECT id, y FROM u) SELECT z.y FROM t LEFT JOIN c AS z ON z.id = t.a UNION ALL SELECT "
+               "q.y FROM c AS q;"),
+        lastOf("WITH c AS (SELECT id, x + 1 AS x1 FROM u) SELECT c.x1 FROM t LEFT JOIN c ON c.id = t.a UNION ALL "
+               "SELECT x1 FROM c;"),
+        lastOf("WITH c AS (SELECT id, x FROM u), d AS (SELECT id, x FROM c) SELECT d.x FROM t LEFT JOIN d ON d.id = "
+               "t.a UNION ALL SELECT x FROM d;"),
+    };
+    REQUIRE(
+        leftJoinRowValues(statements) ==
+        std::vector<std::string>{"NULL,3,3", "3,NULL,3", "NULL|NULL,7|3,7|3", "NULL,yy,yy", "NULL,4,4", "NULL,3,3"});
+}
+
 // A NOT NULL column of a CTE whose driving SELECT is a star read a row with no match of a LEFT JOIN
 // back as 0 and "" through the field the star reads (card 740). Expected rows checked against
 // sqlite3 3.51 over `leftJoinSchema`.

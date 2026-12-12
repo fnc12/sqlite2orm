@@ -87,7 +87,9 @@ namespace sqlite2orm {
          *  is an `int` beside a `bool`. A call sqlite_orm types as an argument carries the type of
          *  that argument: `likely(a > 1)` is a `bool`, and so is `coalesce(a > 1, a < 0)`, whose
          *  arguments all come out as one type. A scalar subquery is read back as its one result
-         *  column: `(SELECT count(*) FROM u)` is an `int`.
+         *  column: `(SELECT count(*) FROM u)` is an `int`. A CASE is read back as the `R` of the
+         *  `case_<R>` it is generated as: `CASE WHEN a > 1 THEN 1 END` beside `u.x` is an `int` beside
+         *  an `int64_t`, and its NULL where no branch is taken was read back as 0 (card 756).
          */
         std::optional<std::string> armResultCppType(const AstNode& expression,
                                                     const ReferencedColumnResolver& resolveColumn,
@@ -141,6 +143,9 @@ namespace sqlite2orm {
                     return sameTypeEverywhere ? cppType : std::nullopt;
                 }
                 return std::nullopt;
+            }
+            if (auto* caseNode = dynamic_cast<const CaseNode*>(&generatedNode)) {
+                return caseResultCppType(*caseNode, context);
             }
             return literalResultCppType(expression);
         }

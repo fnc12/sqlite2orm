@@ -2570,9 +2570,9 @@ TEST_CASE("codegen: a coalesce column of a CTE on the right side of a LEFT JOIN 
 
 // A literal and a CASE column of a CTE are typed by the code they are generated as (card 751): `1
 // AS one` is the `int` constant, `'q' AS s` the `std::string` sqlite_orm reads it back as, and a CASE
-// the `R` of its `case_<R>`, so on the right side of a LEFT JOIN they read a row with no match back
-// as 0 or "". The literal column of a recursive CTE is typed by its driving arm. Read alone they
-// keep their type.
+// the `R` of its `case_<R>`, so a LEFT JOIN bringing the CTE in widens them with `as_optional`; a
+// row with no match read back as 0 or "" before. The literal column of a recursive CTE is typed by
+// its driving arm. Read alone they keep their type.
 TEST_CASE("codegen: a literal or a CASE column of a CTE on the right side of a LEFT JOIN is widened") {
     constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
                                         "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";

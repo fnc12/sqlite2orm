@@ -2568,6 +2568,55 @@ TEST_CASE("codegen: a coalesce column of a CTE on the right side of a LEFT JOIN 
             withCte("coalesce(&U::x, 0)", "select(column<cte_0>(c__x1))"));
 }
 
+// A literal and a CASE column of a CTE are typed by the code they are generated as (card 751): `1
+// AS one` is the `int` constant, `'q' AS s` the `std::string` sqlite_orm reads it back as, and a CASE
+// the `R` of its `case_<R>`, so on the right side of a LEFT JOIN they read a row with no match back
+// as 0 or "". The literal column of a recursive CTE is typed by its driving arm. Read alone they
+// keep their type.
+TEST_CASE("codegen: a literal or a CASE column of a CTE on the right side of a LEFT JOIN is widened") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const auto withCte = [](std::string_view column, std::string_view expression, std::string_view select) {
+        const std::string name(column);
+        return "using namespace sqlite_orm::literals;\n"
+               "using cte_0 = decltype(1_ctealias);\n"
+               "constexpr auto c__id = colalias_a{};\n"
+               "constexpr auto c__" +
+               name + " = colalias_b{};\n" + "auto rows = storage.with(cte<cte_0>(\"id\", \"" + name +
+               "\").as(select(columns(&U::id >>= c__id, " + std::string(expression) + " >>= c__" + name + "))), " +
+               std::string(select) + ");";
+    };
+    const std::string join = "left_join<cte_0>(on(column<cte_0>(c__id) == &T::a)), order_by(&T::id))";
+    REQUIRE(lastOf("WITH c AS (SELECT id, 1 AS one FROM u) SELECT c.one FROM t LEFT JOIN c ON c.id = t.a ORDER BY "
+                   "t.id;") == withCte("one", "1", "select(as_optional(column<cte_0>(c__one)), " + join));
+    REQUIRE(lastOf("WITH c AS (SELECT id, 'q' AS s FROM u) SELECT c.s FROM t LEFT JOIN c ON c.id = t.a ORDER BY "
+                   "t.id;") == withCte("s", "\"q\"", "select(as_optional(column<cte_0>(c__s)), " + join));
+    REQUIRE(lastOf("WITH c AS (SELECT id, 2.5 AS r FROM u) SELECT c.r FROM t LEFT JOIN c ON c.id = t.a ORDER BY "
+                   "t.id;") == withCte("r", "2.5", "select(as_optional(column<cte_0>(c__r)), " + join));
+    REQUIRE(lastOf("WITH c AS (SELECT id, CASE WHEN x > 1 THEN 'a' ELSE 'b' END AS k FROM u) SELECT c.k FROM t LEFT "
+                   "JOIN c ON c.id = t.a ORDER BY t.id;") ==
+            withCte("k",
+                    "case_<std::string>().when(c(&U::x) > 1, then(\"a\")).else_(\"b\").end()",
+                    "select(as_optional(column<cte_0>(c__k)), " + join));
+    REQUIRE(lastOf("WITH c AS (SELECT id, NULL AS n FROM u) SELECT c.n FROM t LEFT JOIN c ON c.id = t.a ORDER BY "
+                   "t.id;") == withCte("n", "nullptr", "select(column<cte_0>(c__n), " + join));
+    REQUIRE(lastOf("WITH c AS (SELECT id, 1 AS one FROM u) SELECT c.one FROM c ORDER BY c.id;") ==
+            withCte("one", "1", "select(column<cte_0>(c__one), order_by(column<cte_0>(c__id)))"));
+    REQUIRE(lastOf("WITH RECURSIVE c(id, n) AS (SELECT 7, 1 UNION ALL SELECT id + 1, n + 1 FROM c WHERE n < 2) "
+                   "SELECT c.n FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;") ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "constexpr auto c__id = colalias_a{};\n"
+            "constexpr auto c__n = colalias_b{};\n"
+            "auto rows = storage.with_recursive(cte<cte_0>(\"id\", \"n\").as(union_all(select(columns(7 >>= c__id, 1 "
+            ">>= c__n)), select(columns(column<cte_0>(c__id) + 1, column<cte_0>(c__n) + 1), where(column<cte_0>(c__n) "
+            "< 2)))), select(as_optional(column<cte_0>(c__n)), left_join<cte_0>(on(column<cte_0>(c__id) == &T::a)), "
+            "order_by(&T::id)));");
+}
+
 // A CTE reading a column of an earlier CTE reads the field that one does (card 731): `d.x` over
 // `d AS (SELECT id, x FROM c)` on the right side of a LEFT JOIN read a row with no match back as 0
 // through `column<cte_1>(&U::x)` — whether `d` names `c`'s column qualified, unqualified or through

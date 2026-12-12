@@ -1783,6 +1783,27 @@ TEST_CASE("runtime: an expression column of a CTE over a LEFT JOIN of its own re
             std::vector<std::string>{"NULL,4", "NULL,YY", "NULL,yyz", "NULL,4", "0,3", "NULL,3", "NULL,3"});
 }
 
+// A column the driving SELECT of a CTE computes over a column the schema leaves nullable read a NULL
+// of that column back as 0 or "" (card 754). Expected rows checked against sqlite3 3.51 over
+// `leftJoinSchema`.
+TEST_CASE("runtime: an expression column of a CTE over a nullable column reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT id, a > 1 AS v FROM t) SELECT v FROM c ORDER BY id;"),
+        lastOf("WITH c AS (SELECT id, a + 1 AS v FROM t) SELECT v FROM c ORDER BY id;"),
+        lastOf("WITH c(i, v) AS (SELECT id, b || 'x' FROM t) SELECT v FROM c ORDER BY i;"),
+        lastOf("WITH c AS (SELECT id, upper(b) AS v FROM t) SELECT c.v FROM c ORDER BY c.id;"),
+        lastOf("WITH c AS (SELECT id, a + 1 AS x FROM t), d AS (SELECT id, x * 2 AS w FROM c) SELECT w FROM d ORDER "
+               "BY id;"),
+        lastOf("WITH c AS (SELECT id, id + 1 AS v FROM t) SELECT v FROM c ORDER BY id;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) ==
+            std::vector<std::string>{"NULL,1", "NULL,8", "NULL,xyzx", "NULL,XYZ", "NULL,16", "2,3"});
+}
+
 // A literal or a CASE column of a CTE, and the literal column of a recursive CTE, read a row with no
 // match of a LEFT JOIN back as 0 or "" (card 751). Expected rows checked against sqlite3 3.51 over
 // `leftJoinSchema`.
@@ -4420,7 +4441,7 @@ TEST_CASE("runtime: a CTE column qualified with the alias of its source returns 
                 "using cte_0 = decltype(1_ctealias);\n"
                 "constexpr auto c__nm = colalias_a{};\n"
                 "auto rows = storage.with(cte<cte_0>(\"nm\").as(select(upper(&T::Name) >>= c__nm)), "
-                "select(column<cte_0>(c__nm), where(column<cte_0>(c__nm) != \"ORIG2\")));",
+                "select(as_optional(column<cte_0>(c__nm)), where(column<cte_0>(c__nm) != \"ORIG2\")));",
                 "using namespace sqlite_orm::literals;\n"
                 "using cte_0 = decltype(1_ctealias);\n"
                 "constexpr auto c__k = colalias_a{};\n"

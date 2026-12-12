@@ -108,6 +108,16 @@ namespace sqlite2orm {
          */
         const SourceTableColumn* nullExtendedCteSourceColumn(const AstNode& node) const;
 
+        /**
+         *  The field a reference to a column of any CTE this FROM reads is read through
+         *  (`CodeGeneratorContext::cteColumnFields`), LEFT JOIN or not, and `nullptr` for any other
+         *  node. `resolve` leaves a CTE column of a plain FROM unresolved — the emitter types
+         *  `column<cte_0>(&U::x)` by itself — while the widening of a compound has to name the type
+         *  of every arm: `c.x FROM t LEFT JOIN c UNION ALL x FROM c` reads the NULL of the first arm
+         *  through the `int64_t` field of the second (card 739).
+         */
+        const SourceTableColumn* cteSourceColumn(const AstNode& node) const;
+
         /** `readsNullExtendedRow` as a callable; this object has to outlive every call of the answer. */
         NullExtendedReference nullExtension() const;
 
@@ -136,6 +146,11 @@ namespace sqlite2orm {
          *  column of a CTE this scope knows the type of — and `nullptr` for any other.
          */
         const SourceTableColumn* nullExtendedCteColumn(std::string_view columnName) const;
+        /**
+         *  `cteSourceColumn`, and with `nullExtendedOnly` `nullExtendedCteSourceColumn`: a name
+         *  several CTEs of this FROM name, or one of a CTE no LEFT JOIN brings in, answers none.
+         */
+        const SourceTableColumn* cteSourceColumn(const AstNode& node, bool nullExtendedOnly) const;
 
         const CodeGeneratorContext& context;
         ReferencedColumnResolver enclosingResolver;

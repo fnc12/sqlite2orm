@@ -215,11 +215,22 @@ namespace sqlite2orm {
         if (this->nullExtendedCteSources.empty()) {
             return nullptr;
         }
+        return this->cteSourceColumn(node, true);
+    }
+
+    const SourceTableColumn* SelectScopeColumns::cteSourceColumn(const AstNode& node) const {
+        return this->cteSourceColumn(node, false);
+    }
+
+    const SourceTableColumn* SelectScopeColumns::cteSourceColumn(const AstNode& node, bool nullExtendedOnly) const {
+        if (this->cteSources.empty()) {
+            return nullptr;
+        }
         const AstNode& valueNode = generatedOperandNode(node);
         if (auto* qualifiedRef = dynamic_cast<const QualifiedColumnRefNode*>(&valueNode)) {
             const auto cteIterator = this->cteByQualifier.find(normalizeSqlIdentifier(qualifiedRef->tableName));
             if (cteIterator == this->cteByQualifier.end() ||
-                !this->nullExtendedCteSources.contains(cteIterator->second)) {
+                (nullExtendedOnly && !this->nullExtendedCteSources.contains(cteIterator->second))) {
                 return nullptr;
             }
             return this->context.cteColumnField(cteIterator->second, qualifiedRef->columnName);
@@ -235,7 +246,7 @@ namespace sqlite2orm {
             const SourceTableColumn* field = nullptr;
             for (const std::string& cteKey: this->cteSources) {
                 if (this->context.cteNamesColumn(cteKey, columnRef->columnName).value_or(false)) {
-                    if (field || !this->nullExtendedCteSources.contains(cteKey)) {
+                    if (field || (nullExtendedOnly && !this->nullExtendedCteSources.contains(cteKey))) {
                         return nullptr;
                     }
                     field = this->context.cteColumnField(cteKey, columnRef->columnName);

@@ -252,11 +252,12 @@ namespace sqlite2orm {
          *  Whether a column `reference` of a compound arm of a CTE body may read a NULL: a column
          *  of its FROM the schema leaves nullable — the rowid alias holds none — or one a LEFT JOIN
          *  of the arm null-extends, a column of an earlier CTE read through a nullable field, and a
-         *  reference nothing resolves. A column of the CTE itself, which a recursive arm reads, holds
-         *  a NULL only once another arm has brought one in: `n` of `SELECT n + 1 FROM c` over
-         *  `SELECT 1` holds none.
+         *  reference nothing resolves — a column of an earlier CTE with no field too. A column of the
+         *  CTE `cteKey` itself, which a recursive arm reads, holds a NULL only once another arm has
+         *  brought one in: `n` of `SELECT n + 1 FROM c` over `SELECT 1` holds none.
          */
         bool armReferenceMayBeNull(const CodeGeneratorContext& context,
+                                   const std::string& cteKey,
                                    const SelectNode& arm,
                                    const std::optional<SelectScopeColumns>& scope,
                                    const AstNode& reference) {
@@ -273,7 +274,12 @@ namespace sqlite2orm {
                     return true;
                 }
                 const SourceTableColumn* cteField = context.cteColumnField(cteColumn->first, cteColumn->second);
-                return cteField && cteField->nullable && !cteField->rowidAlias;
+                if (!cteField) {
+                    // Only the CTE being generated has no field yet; an earlier CTE writes none for a
+                    // column it gives a NULL: `w` of `d AS (SELECT NULL AS w)` holds one.
+                    return cteColumn->first != cteKey;
+                }
+                return cteField->nullable && !cteField->rowidAlias;
             }
             return true;
         }
@@ -359,8 +365,11 @@ namespace sqlite2orm {
                     // `CASE WHEN a > 1 THEN 1 END` — the driving arm itself too — answers NULL where
                     // it takes no branch, and read it back as 0 (card 756), and so did `a + 1` over a
                     // nullable `a` (card 759). An arm computing the column widens it only where
-                    // `resultNeedsAsOptional` answers so: `n + 1` of a recursive CTE over `SELECT 1`
-                    // computes no NULL.
+                    // `resultNeedsAsOptional` answers so. Under a literal of the driving arm only
+                    // what the arm computes counts, not how it is typed: `abs(a)` and `max(x)` are
+                    // typed `std::unique_ptr`, which holds the NULL `resultNeedsAsOptional` leaves
+                    // be, but the column is typed `int` by the literal and read it back as 0 (card
+                    // 759); `n + 1` of a recursive CTE over `SELECT 1` computes no NULL.
                     const bool nullArm = dynamic_cast<const NullLiteralNode*>(&armValue) != nullptr;
                     const bool columnArm = dynamic_cast<const ColumnRefNode*>(&armValue) ||
                                            dynamic_cast<const QualifiedColumnRefNode*>(&armValue);
@@ -377,12 +386,14 @@ namespace sqlite2orm {
                         continue;
                     }
                     if (!columnArm) {
-                        bool armMayBeNull =
-                            nullArm || resultNeedsAsOptional(armValue, context, resolveColumn, readsNullExtendedRow);
-                        if (armMayBeNull && drivingLiteral && !nullArm) {
+                        bool armMayBeNull = nullArm;
+                        if (!nullArm && drivingLiteral) {
                             armMayBeNull = expressionMayBeNull(armValue, [&](const AstNode& reference) {
-                                return armReferenceMayBeNull(context, *arm, scope, reference);
+                                return armReferenceMayBeNull(context, cteKey, *arm, scope, reference);
                             });
+                        } else if (!nullArm) {
+                            armMayBeNull =
+                                resultNeedsAsOptional(armValue, context, resolveColumn, readsNullExtendedRow);
                         }
                         if (armMayBeNull) {
                             context.nullExtendedCteColumns[columnKey] = *field;

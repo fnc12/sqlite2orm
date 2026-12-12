@@ -2540,6 +2540,41 @@ TEST_CASE("codegen: an expression column of a CTE over a LEFT JOIN of its own is
             "select(as_optional(column<cte_1>(c__x1)), order_by(column<cte_1>(c__id))));");
 }
 
+// An AND or an OR column of a CTE over the right side of a LEFT JOIN of its own, or over a column the
+// schema leaves nullable, is NULL where an operand is NULL and the other one does not settle it (card
+// 760): `u.x > 1 AND t.id > 0` read a row with no match back as false through the `bool` it is generated
+// as. The select reading the CTE widens it whichever operand reads the NULL; `u.x IS NULL OR t.id < 0`
+// answers the NULL itself and keeps its type.
+TEST_CASE("codegen: an AND or an OR column of a CTE over a LEFT JOIN of its own is widened") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const auto withCte = [](std::string_view expression, std::string_view from, std::string_view column) {
+        return "using namespace sqlite_orm::literals;\n"
+               "using cte_0 = decltype(1_ctealias);\n"
+               "constexpr auto c__id = colalias_a{};\n"
+               "constexpr auto c__w = colalias_b{};\n"
+               "auto rows = storage.with(cte<cte_0>(\"id\", \"w\").as(select(columns(&T::id >>= c__id, " +
+               std::string(expression) + " >>= c__w)" + std::string(from) + ")), select(" + std::string(column) +
+               ", order_by(column<cte_0>(c__id))));";
+    };
+    const std::string leftJoin = ", left_join<U>(on(c(&U::id) == &T::a))";
+    const std::string widened = "as_optional(column<cte_0>(c__w))";
+    REQUIRE(lastOf("WITH c AS (SELECT t.id, u.x > 1 AND t.id > 0 AS w FROM t LEFT JOIN u ON u.id = t.a) SELECT c.w "
+                   "FROM c ORDER BY c.id;") == withCte("c(&U::x) > 1 and c(&T::id) > 0", leftJoin, widened));
+    REQUIRE(lastOf("WITH c AS (SELECT t.id, u.x > 1 OR t.id < 0 AS w FROM t LEFT JOIN u ON u.id = t.a) SELECT c.w "
+                   "FROM c ORDER BY c.id;") == withCte("c(&U::x) > 1 or c(&T::id) < 0", leftJoin, widened));
+    REQUIRE(lastOf("WITH c AS (SELECT t.id, t.id > 0 AND u.y = 'yy' AS w FROM t LEFT JOIN u ON u.id = t.a) SELECT "
+                   "c.w FROM c ORDER BY c.id;") == withCte("c(&T::id) > 0 and c(&U::y) == \"yy\"", leftJoin, widened));
+    REQUIRE(lastOf("WITH c AS (SELECT t.id, u.x IS NULL OR t.id < 0 AS w FROM t LEFT JOIN u ON u.id = t.a) SELECT "
+                   "c.w FROM c ORDER BY c.id;") ==
+            withCte("is_null(&U::x) or c(&T::id) < 0", leftJoin, "column<cte_0>(c__w)"));
+    REQUIRE(lastOf("WITH c AS (SELECT id, a > 1 AND id > 0 AS w FROM t) SELECT w FROM c ORDER BY id;") ==
+            withCte("c(&T::a) > 1 and c(&T::id) > 0", "", widened));
+}
+
 // A COALESCE or an IFNULL sqlite_orm reduces to a type holding no NULL is typed that type (card
 // 750): `coalesce(x, 0) AS x1` over a NOT NULL INTEGER is an `int64_t`, so on the right side of a
 // LEFT JOIN `column<cte_0>(c__x1)` read a row with no match back as 0. Read alone it keeps its type.

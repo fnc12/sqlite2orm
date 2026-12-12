@@ -1144,6 +1144,12 @@ namespace sqlite2orm {
      */
     bool expressionMayBeNull(const AstNode& astNode);
     /**
+     *  `expressionMayBeNull` with `referenceMayBeNull` asked for a column reference instead of
+     *  taking every column for one that may hold a NULL: `id + 1` over a rowid alias and
+     *  `x + 1` over a NOT NULL `x` answer none of their own.
+     */
+    bool expressionMayBeNull(const AstNode& astNode, const NullExtendedReference& referenceMayBeNull);
+    /**
      *  Whether a SELECT result column has to be generated as `as_optional(...)` for a NULL row to
      *  survive the round trip. sqlite_orm types a binary operator by the operator alone — `double`
      *  for the arithmetic ones, `std::string` for `||`, `bool` for a comparison —, a BETWEEN, an

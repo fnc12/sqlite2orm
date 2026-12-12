@@ -128,9 +128,10 @@ namespace sqlite2orm {
         }
 
         /** Whether any of `nodes`, the absent ones skipped, may be NULL. */
-        bool anyOperandMayBeNull(std::initializer_list<const AstNode*> nodes) {
+        bool anyOperandMayBeNull(std::initializer_list<const AstNode*> nodes,
+                                 const NullExtendedReference& referenceMayBeNull) {
             for (const AstNode* node: nodes) {
-                if (node && expressionMayBeNull(*node)) {
+                if (node && expressionMayBeNull(*node, referenceMayBeNull)) {
                     return true;
                 }
             }
@@ -138,9 +139,10 @@ namespace sqlite2orm {
         }
 
         /** Whether any argument of `functionCall` may be NULL. */
-        bool anyFunctionArgumentMayBeNull(const FunctionCallNode& functionCall) {
+        bool anyFunctionArgumentMayBeNull(const FunctionCallNode& functionCall,
+                                          const NullExtendedReference& referenceMayBeNull) {
             for (const AstNodePointer& argument: functionCall.arguments) {
-                if (argument && expressionMayBeNull(*argument)) {
+                if (argument && expressionMayBeNull(*argument, referenceMayBeNull)) {
                     return true;
                 }
             }
@@ -156,9 +158,10 @@ namespace sqlite2orm {
          *  asked: a NOT NULL column of the right side of a LEFT JOIN is NULL in a row with no match.
          */
         std::optional<bool> selectingCallMayBeNull(const FunctionCallNode& functionCall,
-                                                   std::string_view functionLower) {
-            const auto argumentMayBeNull = [](const AstNodePointer& argument) {
-                return !argument || expressionMayBeNull(*argument);
+                                                   std::string_view functionLower,
+                                                   const NullExtendedReference& referenceMayBeNull) {
+            const auto argumentMayBeNull = [&referenceMayBeNull](const AstNodePointer& argument) {
+                return !argument || expressionMayBeNull(*argument, referenceMayBeNull);
             };
             const auto& arguments = functionCall.arguments;
             if (functionLower == "coalesce" || functionLower == "ifnull") {
@@ -177,7 +180,8 @@ namespace sqlite2orm {
          *  a call widened for nothing carries an `std::optional` that is always engaged, while a
          *  call left narrow hands the caller 0 or the empty string where the row held NULL.
          */
-        bool functionCallMayBeNull(const FunctionCallNode& functionCall) {
+        bool functionCallMayBeNull(const FunctionCallNode& functionCall,
+                                   const NullExtendedReference& referenceMayBeNull) {
             const std::string functionLower = toLowerAscii(functionCall.name);
             if (!isKnownSqlFunction(functionLower)) {
                 // A user-defined function is called through the generated struct's `operator()`,
@@ -193,10 +197,11 @@ namespace sqlite2orm {
             if (!sqliteFunctionOnlyPropagatesANullArgument(functionLower)) {
                 return true;
             }
-            if (const std::optional<bool> selecting = selectingCallMayBeNull(functionCall, functionLower)) {
+            if (const std::optional<bool> selecting =
+                    selectingCallMayBeNull(functionCall, functionLower, referenceMayBeNull)) {
                 return *selecting;
             }
-            return anyFunctionArgumentMayBeNull(functionCall);
+            return anyFunctionArgumentMayBeNull(functionCall, referenceMayBeNull);
         }
 
         bool generatedArgumentTypeHoldsNoNull(const AstNode& argument,
@@ -310,11 +315,20 @@ namespace sqlite2orm {
     }  // namespace
 
     bool expressionMayBeNull(const AstNode& astNode) {
+        return expressionMayBeNull(astNode, [](const AstNode&) {
+            return true;
+        });
+    }
+
+    bool expressionMayBeNull(const AstNode& astNode, const NullExtendedReference& referenceMayBeNull) {
         if (dynamic_cast<const IntegerLiteralNode*>(&astNode) || dynamic_cast<const RealLiteralNode*>(&astNode) ||
             dynamic_cast<const StringLiteralNode*>(&astNode) || dynamic_cast<const BoolLiteralNode*>(&astNode) ||
             dynamic_cast<const BlobLiteralNode*>(&astNode) ||
             dynamic_cast<const CurrentDatetimeLiteralNode*>(&astNode)) {
             return false;
+        }
+        if (dynamic_cast<const ColumnRefNode*>(&astNode) || dynamic_cast<const QualifiedColumnRefNode*>(&astNode)) {
+            return referenceMayBeNull(astNode);
         }
         if (dynamic_cast<const IsNullNode*>(&astNode) || dynamic_cast<const IsNotNullNode*>(&astNode) ||
             dynamic_cast<const ExistsNode*>(&astNode)) {
@@ -346,22 +360,25 @@ namespace sqlite2orm {
                     // A NaN is the one value SQLite has no storage class for, so it stores one as
                     // NULL: `1e300 * 1e300 - 1e300 * 1e300` and `0 * (1e300 * 1e300)` are NULL over
                     // operands that are none.
-                    return expressionMayBeNull(*binaryOp->lhs) || expressionMayBeNull(*binaryOp->rhs) ||
+                    return expressionMayBeNull(*binaryOp->lhs, referenceMayBeNull) ||
+                           expressionMayBeNull(*binaryOp->rhs, referenceMayBeNull) ||
                            arithmeticMayOverflowToNull(*binaryOp);
                 default:
-                    return expressionMayBeNull(*binaryOp->lhs) || expressionMayBeNull(*binaryOp->rhs);
+                    return expressionMayBeNull(*binaryOp->lhs, referenceMayBeNull) ||
+                           expressionMayBeNull(*binaryOp->rhs, referenceMayBeNull);
             }
         }
         if (auto* unaryOp = dynamic_cast<const UnaryOperatorNode*>(&astNode)) {
-            return expressionMayBeNull(*unaryOp->operand);
+            return expressionMayBeNull(*unaryOp->operand, referenceMayBeNull);
         }
         if (auto* collate = dynamic_cast<const CollateNode*>(&astNode)) {
-            return expressionMayBeNull(*collate->operand);
+            return expressionMayBeNull(*collate->operand, referenceMayBeNull);
         }
         if (auto* between = dynamic_cast<const BetweenNode*>(&astNode)) {
             // `1 BETWEEN NULL AND 9` is NULL and `1 BETWEEN NULL AND 0` is 0, so an operand that
             // can be NULL is what makes the whole test one. Negating it changes nothing.
-            return anyOperandMayBeNull({between->operand.get(), between->low.get(), between->high.get()});
+            return anyOperandMayBeNull({between->operand.get(), between->low.get(), between->high.get()},
+                                       referenceMayBeNull);
         }
         if (auto* in = dynamic_cast<const InNode*>(&astNode)) {
             if (!in->tableName.empty() || in->subquerySelect) {
@@ -374,11 +391,11 @@ namespace sqlite2orm {
                 // `NULL IN ()` is 0.
                 return false;
             }
-            if (expressionMayBeNull(*in->operand)) {
+            if (expressionMayBeNull(*in->operand, referenceMayBeNull)) {
                 return true;
             }
             for (const AstNodePointer& value: in->values) {
-                if (value && expressionMayBeNull(*value)) {
+                if (value && expressionMayBeNull(*value, referenceMayBeNull)) {
                     return true;
                 }
             }
@@ -386,14 +403,15 @@ namespace sqlite2orm {
         }
         if (auto* like = dynamic_cast<const LikeNode*>(&astNode)) {
             // The ESCAPE operand counts too: `'x' LIKE 'x' ESCAPE NULL` is NULL rather than an error.
-            return anyOperandMayBeNull({like->operand.get(), like->pattern.get(), like->escape.get()});
+            return anyOperandMayBeNull({like->operand.get(), like->pattern.get(), like->escape.get()},
+                                       referenceMayBeNull);
         }
         if (auto* glob = dynamic_cast<const GlobNode*>(&astNode)) {
-            return anyOperandMayBeNull({glob->operand.get(), glob->pattern.get()});
+            return anyOperandMayBeNull({glob->operand.get(), glob->pattern.get()}, referenceMayBeNull);
         }
         if (auto* cast = dynamic_cast<const CastNode*>(&astNode)) {
             // A CAST changes the type of a value, never whether it is one: `CAST(NULL AS TEXT)` is NULL.
-            return expressionMayBeNull(*cast->operand);
+            return expressionMayBeNull(*cast->operand, referenceMayBeNull);
         }
         if (auto* caseExpression = dynamic_cast<const CaseNode*>(&astNode)) {
             // A CASE answers the result of the branch it takes, the ELSE result where no branch
@@ -409,14 +427,14 @@ namespace sqlite2orm {
                 return true;
             }
             for (const CaseBranch& branch: caseExpression->branches) {
-                if (expressionMayBeNull(*branch.result)) {
+                if (expressionMayBeNull(*branch.result, referenceMayBeNull)) {
                     return true;
                 }
             }
-            return expressionMayBeNull(*caseExpression->elseResult);
+            return expressionMayBeNull(*caseExpression->elseResult, referenceMayBeNull);
         }
         if (auto* functionCall = dynamic_cast<const FunctionCallNode*>(&astNode)) {
-            return functionCallMayBeNull(*functionCall);
+            return functionCallMayBeNull(*functionCall, referenceMayBeNull);
         }
         return true;
     }

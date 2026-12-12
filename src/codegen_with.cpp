@@ -272,9 +272,9 @@ namespace sqlite2orm {
                 return;
             }
             const std::vector<std::string>& columnNames = namesIterator->second;
-            // The body writes no field for a column the driving arm gives a literal, though
-            // sqlite_orm types the column by that literal all the same: `'q' AS v` is read back as
-            // an `std::string`, and `1 AS v` as an `int` (card 736).
+            // A column the driving arm gives a literal or a CASE is typed by the code it is
+            // generated as: `'q' AS v` is read back as an `std::string`, `1 AS v` as an `int` (card
+            // 736), and a CASE as the `R` of its `case_<R>` (card 751).
             std::map<std::string, SourceTableColumn> drivingLiteralFields;
             if (const auto* drivingArm = compound.selects.empty()
                                              ? nullptr
@@ -283,10 +283,13 @@ namespace sqlite2orm {
                 if (drivingColumns && drivingColumns->size() == columnNames.size()) {
                     for (size_t columnIndex = 0; columnIndex < columnNames.size(); ++columnIndex) {
                         const std::string columnKey = cteKey + "|" + columnNames[columnIndex];
-                        if (context.cteColumnFields.contains(columnKey)) {
-                            continue;
+                        const AstNode& drivingColumn = *drivingColumns->at(columnIndex).expression;
+                        std::optional<std::string> cppType = literalArmCppType(drivingColumn);
+                        if (const auto* caseNode = dynamic_cast<const CaseNode*>(&generatedOperandNode(drivingColumn));
+                            !cppType && caseNode) {
+                            cppType = caseResultCppType(*caseNode, context);
                         }
-                        if (auto cppType = literalArmCppType(*drivingColumns->at(columnIndex).expression)) {
+                        if (cppType) {
                             drivingLiteralFields[columnKey] =
                                 SourceTableColumn{columnNames[columnIndex], std::move(*cppType)};
                         }
@@ -322,19 +325,21 @@ namespace sqlite2orm {
                     // A NULL arm is generated as `nullptr`, which a compound the caller reads takes
                     // as the `std::nullptr_t` it is, so the widening leaves it be; the column of the
                     // CTE is typed by the first arm all the same and read its NULL back as "" (card
-                    // 736). Only such an arm and a column read a literal of the driving arm as a
-                    // field: `x + 1` of a recursive CTE over `SELECT 1` computes no NULL it would
-                    // widen for.
+                    // 736). Only such an arm and a column read a literal or a CASE of the driving
+                    // arm as a field: `x + 1` of a recursive CTE over `SELECT 1` computes no NULL it
+                    // would widen for.
                     const bool nullArm = dynamic_cast<const NullLiteralNode*>(&armValue) != nullptr;
                     const bool columnArm = dynamic_cast<const ColumnRefNode*>(&armValue) ||
                                            dynamic_cast<const QualifiedColumnRefNode*>(&armValue);
                     const SourceTableColumn* field = nullptr;
-                    if (const auto fieldIterator = context.cteColumnFields.find(columnKey);
-                        fieldIterator != context.cteColumnFields.end()) {
+                    if (const auto literalIterator = drivingLiteralFields.find(columnKey);
+                        literalIterator != drivingLiteralFields.end()) {
+                        if (nullArm || columnArm) {
+                            field = &literalIterator->second;
+                        }
+                    } else if (const auto fieldIterator = context.cteColumnFields.find(columnKey);
+                               fieldIterator != context.cteColumnFields.end()) {
                         field = &fieldIterator->second;
-                    } else if (const auto literalIterator = drivingLiteralFields.find(columnKey);
-                               (nullArm || columnArm) && literalIterator != drivingLiteralFields.end()) {
-                        field = &literalIterator->second;
                     }
                     if (!field || field->nullable || context.nullExtendedCteColumns.contains(columnKey)) {
                         continue;

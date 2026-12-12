@@ -414,8 +414,19 @@ namespace sqlite2orm {
         };
         auto noteCteExpressionColumnField =
             [&](const SelectColumn& column, const std::string& columnKey, const std::string& columnName) {
-                const std::optional<std::string> cppType =
+                std::optional<std::string> cppType =
                     selectResultColumnCppType(*column.expression, selectNode, this->context);
+                // A literal and a CASE are typed by the code they are generated as: `1 AS one` is
+                // the `int` constant, `'q'` the `std::string` sqlite_orm reads it back as, and a
+                // CASE the `R` of its `case_<R>`. A LEFT JOIN bringing the CTE in read them back as
+                // 0 and "" in a row with no match (card 751).
+                if (!cppType) {
+                    cppType = literalArmCppType(*column.expression);
+                }
+                if (const auto* caseNode = dynamic_cast<const CaseNode*>(&generatedOperandNode(*column.expression));
+                    !cppType && caseNode) {
+                    cppType = caseResultCppType(*caseNode, this->context);
+                }
                 // An `std::optional`, an `std::unique_ptr` and a `std::nullptr_t` read a NULL back
                 // as one already and are not noted. Every other type, a `std::vector<char>` blob
                 // included, reads it back as an empty value: the driving SELECT widens none of its

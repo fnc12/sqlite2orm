@@ -261,7 +261,8 @@ namespace sqlite2orm {
          *  (`resultNeedsAsOptional` over the scope of the arm): the field the body writes for
          *  `a > 1` is the `bool` sqlite_orm types the comparison as, so
          *  `WITH c AS (SELECT a > 1 AS v FROM t UNION ALL SELECT 1 FROM t)` read the NULL of a
-         *  nullable `a` back as false (card 709).
+         *  nullable `a` back as false (card 709). So does a NULL arm: `SELECT 'q' AS v UNION ALL
+         *  SELECT NULL` read the NULL back as "" (card 736).
          */
         void noteCompoundArmNullableCteColumns(CodeGeneratorContext& context,
                                                const std::string& cteKey,
@@ -271,6 +272,27 @@ namespace sqlite2orm {
                 return;
             }
             const std::vector<std::string>& columnNames = namesIterator->second;
+            // The body writes no field for a column the driving arm gives a literal, though
+            // sqlite_orm types the column by that literal all the same: `'q' AS v` is read back as
+            // an `std::string`, and `1 AS v` as an `int` (card 736).
+            std::map<std::string, SourceTableColumn> drivingLiteralFields;
+            if (const auto* drivingArm = compound.selects.empty()
+                                             ? nullptr
+                                             : dynamic_cast<const SelectNode*>(compound.selects.front().get())) {
+                const auto drivingColumns = starSpelledOutResultColumns(context, *drivingArm);
+                if (drivingColumns && drivingColumns->size() == columnNames.size()) {
+                    for (size_t columnIndex = 0; columnIndex < columnNames.size(); ++columnIndex) {
+                        const std::string columnKey = cteKey + "|" + columnNames[columnIndex];
+                        if (context.cteColumnFields.contains(columnKey)) {
+                            continue;
+                        }
+                        if (auto cppType = literalArmCppType(*drivingColumns->at(columnIndex).expression)) {
+                            drivingLiteralFields[columnKey] =
+                                SourceTableColumn{columnNames[columnIndex], std::move(*cppType)};
+                        }
+                    }
+                }
+            }
             for (size_t armIndex = 0; armIndex < compound.selects.size(); ++armIndex) {
                 const auto* arm = dynamic_cast<const SelectNode*>(compound.selects[armIndex].get());
                 if (!arm) {
@@ -296,16 +318,30 @@ namespace sqlite2orm {
                 }
                 for (size_t columnIndex = 0; columnIndex < columnNames.size(); ++columnIndex) {
                     const std::string columnKey = cteKey + "|" + columnNames[columnIndex];
-                    const auto fieldIterator = context.cteColumnFields.find(columnKey);
-                    if (fieldIterator == context.cteColumnFields.end() || fieldIterator->second.nullable ||
-                        context.nullExtendedCteColumns.contains(columnKey)) {
+                    const AstNode& armValue = generatedOperandNode(*armColumns->at(columnIndex).expression);
+                    // A NULL arm is generated as `nullptr`, which a compound the caller reads takes
+                    // as the `std::nullptr_t` it is, so the widening leaves it be; the column of the
+                    // CTE is typed by the first arm all the same and read its NULL back as "" (card
+                    // 736). Only such an arm and a column read a literal of the driving arm as a
+                    // field: `x + 1` of a recursive CTE over `SELECT 1` computes no NULL it would
+                    // widen for.
+                    const bool nullArm = dynamic_cast<const NullLiteralNode*>(&armValue) != nullptr;
+                    const bool columnArm = dynamic_cast<const ColumnRefNode*>(&armValue) ||
+                                           dynamic_cast<const QualifiedColumnRefNode*>(&armValue);
+                    const SourceTableColumn* field = nullptr;
+                    if (const auto fieldIterator = context.cteColumnFields.find(columnKey);
+                        fieldIterator != context.cteColumnFields.end()) {
+                        field = &fieldIterator->second;
+                    } else if (const auto literalIterator = drivingLiteralFields.find(columnKey);
+                               (nullArm || columnArm) && literalIterator != drivingLiteralFields.end()) {
+                        field = &literalIterator->second;
+                    }
+                    if (!field || field->nullable || context.nullExtendedCteColumns.contains(columnKey)) {
                         continue;
                     }
-                    const AstNode& armValue = generatedOperandNode(*armColumns->at(columnIndex).expression);
-                    if (!dynamic_cast<const ColumnRefNode*>(&armValue) &&
-                        !dynamic_cast<const QualifiedColumnRefNode*>(&armValue)) {
-                        if (resultNeedsAsOptional(armValue, context, resolveColumn, readsNullExtendedRow)) {
-                            context.nullExtendedCteColumns[columnKey] = fieldIterator->second;
+                    if (!columnArm) {
+                        if (nullArm || resultNeedsAsOptional(armValue, context, resolveColumn, readsNullExtendedRow)) {
+                            context.nullExtendedCteColumns[columnKey] = *field;
                         }
                         continue;
                     }
@@ -327,7 +363,7 @@ namespace sqlite2orm {
                                               scope->nullExtendedCteSourceColumn(armValue) ||
                                               (armField && armField->nullable && !armField->rowidAlias);
                     if (armHoldsNull) {
-                        context.nullExtendedCteColumns[columnKey] = fieldIterator->second;
+                        context.nullExtendedCteColumns[columnKey] = *field;
                     }
                 }
             }

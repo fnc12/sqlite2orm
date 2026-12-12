@@ -1785,6 +1785,33 @@ TEST_CASE("runtime: a column of a compound CTE reads back the NULL an arm comput
                                                                       "3,1,0"});
 }
 
+// A column of a compound CTE a NULL arm reads into read the NULL back as "" or 0 through the type of
+// the first arm (card 736). Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a column of a compound CTE reads back the NULL a NULL arm gives it") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT 'q' AS v UNION ALL SELECT NULL) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT NULL) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT 1 AS p, 'q' AS v UNION ALL SELECT NULL, NULL) SELECT p, v FROM c;"),
+        lastOf("WITH c AS (SELECT 'q' AS v UNION ALL SELECT b FROM t) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT y FROM u UNION ALL SELECT NULL FROM t) SELECT y FROM c;"),
+        lastOf("WITH c AS (SELECT id, x FROM u UNION ALL SELECT id, NULL FROM t) SELECT id, x FROM c;"),
+        lastOf("WITH c AS (SELECT y FROM u UNION ALL SELECT NULL), d AS (SELECT y FROM c) SELECT y FROM d;"),
+        lastOf("WITH c AS (SELECT 'q' AS v UNION ALL SELECT 'r') SELECT v FROM c;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"q,NULL",
+                                                                      "1,NULL",
+                                                                      "1|q,NULL|NULL",
+                                                                      "q,NULL,xyz",
+                                                                      "yy,NULL,NULL",
+                                                                      "7|3,1|NULL,2|NULL",
+                                                                      "yy,NULL",
+                                                                      "q,r"});
+}
+
 // A bare `*` over a CTE joined to a table read the columns of the table alone, `asterisk<Orders>()`, on
 // either side of the join (card 726). Expected rows checked against sqlite3 3.51 over the same rows.
 TEST_CASE("runtime: a bare star over a CTE joined to a table returns the columns of every source") {

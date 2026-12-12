@@ -16,6 +16,37 @@ namespace sqlite2orm {
     namespace {
 
         /**
+         *  Renames each repeated name of `names` the way SQLite names the columns of a result: the
+         *  second `id` is `id:1`, the third `id:2`, a name already ending in `:N` counted from the
+         *  name before it, until the name is one no column before it has (sqlite3ColumnsFromExprList).
+         *  The names it gives.
+         */
+        std::set<std::string> renameRepeatedColumnNames(std::vector<std::string>& names) {
+            std::set<std::string> renamedNames;
+            std::set<std::string> takenNames;
+            for (std::string& name: names) {
+                unsigned count = 0;
+                while (takenNames.contains(name)) {
+                    size_t baseLength = name.size();
+                    while (baseLength > 0 && name[baseLength - 1] >= '0' && name[baseLength - 1] <= '9') {
+                        --baseLength;
+                    }
+                    if (baseLength == 0 || name[baseLength - 1] != ':') {
+                        baseLength = name.size();
+                    } else {
+                        --baseLength;
+                    }
+                    name = name.substr(0, baseLength) + ":" + std::to_string(++count);
+                }
+                if (count > 0) {
+                    renamedNames.insert(name);
+                }
+                takenNames.insert(name);
+            }
+            return renamedNames;
+        }
+
+        /**
          *  The column list a CTE is generated with: the list it is written with, or else the names
          *  of the result columns of its driving SELECT when one of them is an expression named by
          *  `AS`. Such a column is read through no member, so sqlite_orm can refer to it only by an
@@ -84,6 +115,8 @@ namespace sqlite2orm {
                                                                 const QualifiedAsteriskNode* qualifier) {
             std::vector<std::string> names;
             bool readsSource = false;
+            // The columns of the sources before the current one, for a NATURAL join to match.
+            std::set<std::string> leftColumnKeys;
             for (const FromClauseItem& item: select.fromClause) {
                 const FromTableClause& source = item.table;
                 if (qualifier && normalizeSqlIdentifier(source.alias ? *source.alias : source.tableName) !=
@@ -95,20 +128,39 @@ namespace sqlite2orm {
                     return std::nullopt;
                 }
                 const std::string sourceKey = normalizeSqlIdentifier(source.tableName);
+                std::vector<std::string> sourceNames;
                 if (context.activeCteTypedefByTableKey.contains(sourceKey)) {
                     if (!context.cteKeysNamingEveryColumn.contains(sourceKey)) {
                         return std::nullopt;
                     }
-                    const std::vector<std::string>& cteNames = context.cteResultColumnNamesByTableKey.at(sourceKey);
-                    names.insert(names.end(), cteNames.begin(), cteNames.end());
-                    continue;
+                    sourceNames = context.cteResultColumnNamesByTableKey.at(sourceKey);
+                } else {
+                    const auto tableIterator = context.sourceTableColumnsByNormalizedName.find(sourceKey);
+                    if (tableIterator == context.sourceTableColumnsByNormalizedName.end()) {
+                        return std::nullopt;
+                    }
+                    for (const SourceTableColumn& column: tableIterator->second) {
+                        sourceNames.push_back(normalizeSqlIdentifier(column.sqlName));
+                    }
                 }
-                const auto tableIterator = context.sourceTableColumnsByNormalizedName.find(sourceKey);
-                if (tableIterator == context.sourceTableColumnsByNormalizedName.end()) {
-                    return std::nullopt;
+                // A bare `*` leaves out the columns a source joined `USING (…)` names, and the ones a
+                // NATURAL one shares with the sources before it, as SQLite expands it; a `t.*` keeps them.
+                std::set<std::string> mergedColumnKeys;
+                if (!qualifier) {
+                    if (item.leadingJoin == JoinKind::naturalInnerJoin ||
+                        item.leadingJoin == JoinKind::naturalLeftJoin) {
+                        mergedColumnKeys = leftColumnKeys;
+                    }
+                    for (const std::string& name: item.usingColumnNames) {
+                        mergedColumnKeys.insert(normalizeSqlIdentifier(name));
+                    }
                 }
-                for (const SourceTableColumn& column: tableIterator->second) {
-                    names.push_back(normalizeSqlIdentifier(column.sqlName));
+                for (std::string& name: sourceNames) {
+                    if (mergedColumnKeys.contains(name)) {
+                        continue;
+                    }
+                    leftColumnKeys.insert(name);
+                    names.push_back(std::move(name));
                 }
             }
             if (!readsSource) {
@@ -293,6 +345,8 @@ namespace sqlite2orm {
         for (const auto& cte: ctes) {
             cteColumnLists.push_back(cteColumnList(cte));
         }
+        // The names SQLite gives the repeated columns of each CTE with no column list (`id:1`).
+        std::vector<std::set<std::string>> renamedColumnNames(ctes.size());
 
         std::string withStyle = "indexed_typedef";
         if (policyEquals(this->context.codeGenPolicy, "with_cte_style", "legacy_colalias")) {
@@ -469,12 +523,17 @@ namespace sqlite2orm {
                     }
                 }
             }
-            // SQLite renames a repeated column name — the second `v` is `v:1` — so a CTE repeating
-            // one names a column its list does not say.
-            std::vector<std::string> sortedNames = resultColumnNames;
-            std::sort(sortedNames.begin(), sortedNames.end());
-            if (std::adjacent_find(sortedNames.begin(), sortedNames.end()) != sortedNames.end()) {
-                namesEveryColumn = false;
+            // SQLite renames a repeated column name — the second `v` is `v:1` — so a CTE with no
+            // column list reading `t.id` and `c.id` carries `id` and `id:1`, and a `*` over it reads
+            // both (card 742). A column list repeating a name is left as it is written.
+            if (cteColumnLists[cteIndex].names.empty() && namesEveryColumn) {
+                renamedColumnNames[cteIndex] = renameRepeatedColumnNames(resultColumnNames);
+            } else {
+                std::vector<std::string> sortedNames = resultColumnNames;
+                std::sort(sortedNames.begin(), sortedNames.end());
+                if (std::adjacent_find(sortedNames.begin(), sortedNames.end()) != sortedNames.end()) {
+                    namesEveryColumn = false;
+                }
             }
             if (namesEveryColumn) {
                 this->context.cteKeysNamingEveryColumn.insert(cteKey);
@@ -526,7 +585,10 @@ namespace sqlite2orm {
                 beforeBody = this->context;
             }
             auto part = generateBody();
-            if (beforeBody && this->context.anchorCteRepeatsMember) {
+            // sqlite_orm finds `column<c>(&U::id)` by the name of the column the member maps, so a CTE
+            // reading `t.id` and `c.id` hands out `t.id` for both, and the names SQLite gives them,
+            // `id` and `id:1`, have to be its column list as well (card 742).
+            if (beforeBody && (this->context.anchorCteRepeatsMember || !renamedColumnNames[cteIndex].empty())) {
                 const std::string cteKey = normalizeSqlIdentifier(cte.cteName);
                 CteColumnList list = cteColumnList(cte, /*namesEveryColumn=*/true);
                 std::set<std::string> distinctNames;
@@ -602,13 +664,16 @@ namespace sqlite2orm {
                 const SourceSpan nameSpan = columnNameIndex < cteColumnLists[cteIndex].spans.size()
                                                 ? cteColumnLists[cteIndex].spans.at(columnNameIndex)
                                                 : SourceSpan{};
-                if (auto warning =
-                        recordMemberName(owner,
-                                         stripIdentifierQuotes(cteColumnLists[cteIndex].names[columnNameIndex]),
-                                         columnNameParts[cteIndex][columnNameIndex],
-                                         nameSpan,
-                                         aliasesByName,
-                                         MemberDeclaration::cteColumnAlias)) {
+                const std::string& columnName = cteColumnLists[cteIndex].names[columnNameIndex];
+                const MemberDeclaration declaration = renamedColumnNames[cteIndex].contains(columnName)
+                                                          ? MemberDeclaration::renamedCteColumnAlias
+                                                          : MemberDeclaration::cteColumnAlias;
+                if (auto warning = recordMemberName(owner,
+                                                    stripIdentifierQuotes(columnName),
+                                                    columnNameParts[cteIndex][columnNameIndex],
+                                                    nameSpan,
+                                                    aliasesByName,
+                                                    declaration)) {
                     warnings.push_back(std::move(*warning));
                 }
             }

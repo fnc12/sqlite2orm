@@ -1813,6 +1813,24 @@ TEST_CASE("codegen: a bare star over a join in a CTE is spelled out source by so
                                     "and `using namespace sqlite_orm::literals` scope for `_ctealias`";
     const std::string prefix = "using namespace sqlite_orm::literals;\n"
                                "using cte_0 = decltype(1_ctealias);\n";
+    // SQLite names the second `name` column `name:1`, which the CTE declares as its column list (card 742).
+    const std::string renamedPrefix = prefix + "constexpr auto c__id = colalias_a{};\n"
+                                               "constexpr auto c__name = colalias_b{};\n"
+                                               "constexpr auto c__tag = colalias_c{};\n"
+                                               "constexpr auto c__oid = colalias_d{};\n"
+                                               "constexpr auto c__uid = colalias_e{};\n"
+                                               "constexpr auto c__name_1 = colalias_f{};\n"
+                                               "constexpr auto c__amount = colalias_g{};\n";
+    const std::string renamedCte = "cte<cte_0>(\"id\", \"name\", \"tag\", \"oid\", \"uid\", \"name:1\", \"amount\")";
+    const std::string renamedOrdersColumns =
+        "&Orders::oid >>= c__oid, &Orders::uid >>= c__uid, &Orders::name >>= c__name_1, &Orders::amount >>= c__amount)";
+    const std::string renamedColumns =
+        "select(columns(&Users::id >>= c__id, &Users::name >>= c__name, &Users::tag >>= c__tag, " +
+        renamedOrdersColumns;
+    const std::string renamedAliasColumns =
+        "select(columns(alias_column<alias_a<Users>>(&Users::id) >>= c__id, alias_column<alias_a<Users>>(&Users::name) "
+        ">>= c__name, alias_column<alias_a<Users>>(&Users::tag) >>= c__tag, " +
+        renamedOrdersColumns;
     const auto usingJoin =
         generateLastOfBatch(schema + "WITH c AS (SELECT * FROM users LEFT JOIN orders USING(name)) SELECT * FROM c;");
     REQUIRE(usingJoin.code ==
@@ -1822,21 +1840,15 @@ TEST_CASE("codegen: a bare star over a join in a CTE is spelled out source by so
     REQUIRE(usingJoin.warnings == std::vector<CodegenWarning>{{withWarning}});
     const auto onJoin = generateLastOfBatch(
         schema + "WITH c AS (SELECT * FROM users JOIN orders ON orders.uid = users.id) SELECT * FROM c;");
-    REQUIRE(onJoin.code ==
-            prefix + "auto rows = storage.with(cte<cte_0>().as(select(columns(&Users::id, &Users::name, &Users::tag, "
-                     "&Orders::oid, &Orders::uid, &Orders::name, &Orders::amount), "
-                     "join<Orders>(on(c(&Orders::uid) == &Users::id)))), select(asterisk<cte_0>()));");
+    REQUIRE(onJoin.code == renamedPrefix + "auto rows = storage.with(" + renamedCte + ".as(" + renamedColumns +
+                               ", join<Orders>(on(c(&Orders::uid) == &Users::id)))), select(asterisk<cte_0>()));");
     REQUIRE(onJoin.warnings == std::vector<CodegenWarning>{{withWarning}});
     // An alias no column reads through used to fall out of the FROM along with the joined columns.
     const auto aliased = generateLastOfBatch(
         schema + "WITH c AS (SELECT * FROM users AS x LEFT JOIN orders ON orders.uid = x.id) SELECT * FROM c;");
     REQUIRE(aliased.code ==
-            prefix +
-                "auto rows = storage.with(cte<cte_0>(&Users::id, &Users::name, &Users::tag, std::ignore, "
-                "std::ignore, std::ignore, std::ignore).as(select(columns(alias_column<alias_a<Users>>(&Users::id), "
-                "alias_column<alias_a<Users>>(&Users::name), alias_column<alias_a<Users>>(&Users::tag), "
-                "&Orders::oid, &Orders::uid, &Orders::name, &Orders::amount), "
-                "left_join<Orders>(on(c(&Orders::uid) == alias_column<alias_a<Users>>(&Users::id))))), "
+            renamedPrefix + "auto rows = storage.with(" + renamedCte + ".as(" + renamedAliasColumns +
+                ", left_join<Orders>(on(c(&Orders::uid) == alias_column<alias_a<Users>>(&Users::id))))), "
                 "select(asterisk<cte_0>()));");
     const auto natural =
         generateLastOfBatch(schema + "WITH c AS (SELECT * FROM users NATURAL JOIN orders) SELECT * FROM c;");
@@ -1846,10 +1858,9 @@ TEST_CASE("codegen: a bare star over a join in a CTE is spelled out source by so
                      "select(asterisk<cte_0>()));");
     const auto comma = generateLastOfBatch(
         schema + "WITH c AS (SELECT * FROM users, orders WHERE orders.uid = users.id) SELECT * FROM c;");
-    REQUIRE(comma.code ==
-            prefix + "auto rows = storage.with(cte<cte_0>().as(select(columns(&Users::id, &Users::name, &Users::tag, "
-                     "&Orders::oid, &Orders::uid, &Orders::name, &Orders::amount), cross_join<Orders>(), "
-                     "where(c(&Orders::uid) == &Users::id))), select(asterisk<cte_0>()));");
+    REQUIRE(comma.code == renamedPrefix + "auto rows = storage.with(" + renamedCte + ".as(" + renamedColumns +
+                              ", cross_join<Orders>(), where(c(&Orders::uid) == &Users::id))), "
+                              "select(asterisk<cte_0>()));");
     // One source alone keeps its asterisk.
     REQUIRE(generateLastOfBatch(schema + "WITH c AS (SELECT * FROM users) SELECT * FROM c;").code ==
             prefix +
@@ -1944,18 +1955,37 @@ TEST_CASE("codegen: a bare star over a join in every arm of a compound CTE is sp
                                     "and `using namespace sqlite_orm::literals` scope for `_ctealias`";
     const std::string prefix = "using namespace sqlite_orm::literals;\n"
                                "using cte_0 = decltype(1_ctealias);\n";
+    // SQLite names the second `name` column `name:1`, which the CTE declares as its column list (card 742).
+    const std::string renamedPrefix = prefix + "constexpr auto c__id = colalias_a{};\n"
+                                               "constexpr auto c__name = colalias_b{};\n"
+                                               "constexpr auto c__tag = colalias_c{};\n"
+                                               "constexpr auto c__oid = colalias_d{};\n"
+                                               "constexpr auto c__uid = colalias_e{};\n"
+                                               "constexpr auto c__name_1 = colalias_f{};\n"
+                                               "constexpr auto c__amount = colalias_g{};\n";
+    const std::string renamedCte = "cte<cte_0>(\"id\", \"name\", \"tag\", \"oid\", \"uid\", \"name:1\", \"amount\")";
+    const std::string renamedOrdersColumns =
+        "&Orders::oid >>= c__oid, &Orders::uid >>= c__uid, &Orders::name >>= c__name_1, &Orders::amount >>= c__amount)";
+    const std::string renamedColumns =
+        "select(columns(&Users::id >>= c__id, &Users::name >>= c__name, &Users::tag >>= c__tag, " +
+        renamedOrdersColumns;
+    const std::string renamedAliasColumns =
+        "select(columns(alias_column<alias_a<Users>>(&Users::id) >>= c__id, alias_column<alias_a<Users>>(&Users::name) "
+        ">>= c__name, alias_column<alias_a<Users>>(&Users::tag) >>= c__tag, " +
+        renamedOrdersColumns;
     const std::string arm = "SELECT * FROM users JOIN orders ON orders.uid = users.id";
     const std::string armCode = "select(columns(&Users::id, &Users::name, &Users::tag, &Orders::oid, &Orders::uid, "
                                 "&Orders::name, &Orders::amount), join<Orders>(on(c(&Orders::uid) == &Users::id)))";
+    const std::string drivingArmCode = renamedColumns + ", join<Orders>(on(c(&Orders::uid) == &Users::id)))";
     const auto unionAll =
         generateLastOfBatch(schema + "WITH c AS (" + arm + " UNION ALL " + arm + ") SELECT * FROM c;");
-    REQUIRE(unionAll.code == prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(" + armCode + ", " + armCode +
-                                 ")), select(asterisk<cte_0>()));");
+    REQUIRE(unionAll.code == renamedPrefix + "auto rows = storage.with(" + renamedCte + ".as(union_all(" +
+                                 drivingArmCode + ", " + armCode + ")), select(asterisk<cte_0>()));");
     REQUIRE(unionAll.warnings == std::vector<CodegenWarning>{{withWarning}});
     const auto unionDistinct =
         generateLastOfBatch(schema + "WITH c AS (" + arm + " UNION " + arm + ") SELECT * FROM c;");
-    REQUIRE(unionDistinct.code == prefix + "auto rows = storage.with(cte<cte_0>().as(union_(" + armCode + ", " +
-                                      armCode + ")), select(asterisk<cte_0>()));");
+    REQUIRE(unionDistinct.code == renamedPrefix + "auto rows = storage.with(" + renamedCte + ".as(union_(" +
+                                      drivingArmCode + ", " + armCode + ")), select(asterisk<cte_0>()));");
     REQUIRE(unionDistinct.warnings == std::vector<CodegenWarning>{{withWarning}});
     // The aliased form of card 640 failed the same way: the arm after the driving SELECT kept
     // `asterisk<Users>()`.
@@ -1965,10 +1995,18 @@ TEST_CASE("codegen: a bare star over a join in every arm of a compound CTE is sp
     const std::string aliasArmCode =
         "select(columns(alias_column<alias_a<Users>>(&Users::id), alias_column<alias_a<Users>>(&Users::name), "
         "alias_column<alias_a<Users>>(&Users::tag), &Users::name, &Users::tag), join<Users>(using_(&Users::id)))";
-    REQUIRE(aliased.code == prefix +
-                                "auto rows = storage.with(cte<cte_0>(&Users::id, &Users::name, &Users::tag, "
-                                "std::ignore, std::ignore).as(union_all(" +
-                                aliasArmCode + ", " + aliasArmCode + ")), select(asterisk<cte_0>()));");
+    REQUIRE(aliased.code ==
+            prefix +
+                "constexpr auto c__id = colalias_a{};\n"
+                "constexpr auto c__name = colalias_b{};\n"
+                "constexpr auto c__tag = colalias_c{};\n"
+                "constexpr auto c__name_1 = colalias_d{};\n"
+                "constexpr auto c__tag_1 = colalias_e{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"id\", \"name\", \"tag\", \"name:1\", \"tag:1\").as(union_all("
+                "select(columns(alias_column<alias_a<Users>>(&Users::id) >>= c__id, "
+                "alias_column<alias_a<Users>>(&Users::name) >>= c__name, alias_column<alias_a<Users>>(&Users::tag) >>= "
+                "c__tag, &Users::name >>= c__name_1, &Users::tag >>= c__tag_1), join<Users>(using_(&Users::id))), " +
+                aliasArmCode + ")), select(asterisk<cte_0>()));");
     REQUIRE(aliased.warnings == std::vector<CodegenWarning>{{withWarning}});
     // An arm over a single source keeps its asterisk, as the driving SELECT does.
     REQUIRE(generateLastOfBatch(schema + "WITH c AS (SELECT * FROM users UNION ALL SELECT * FROM users) SELECT * "
@@ -2011,14 +2049,30 @@ TEST_CASE("codegen: a table star beside other columns in a CTE is spelled out") 
                                     "and `using namespace sqlite_orm::literals` scope for `_ctealias`";
     const std::string prefix = "using namespace sqlite_orm::literals;\n"
                                "using cte_0 = decltype(1_ctealias);\n";
+    // SQLite names the second `name` column `name:1`, which the CTE declares as its column list (card 742).
+    const std::string renamedPrefix = prefix + "constexpr auto c__id = colalias_a{};\n"
+                                               "constexpr auto c__name = colalias_b{};\n"
+                                               "constexpr auto c__tag = colalias_c{};\n"
+                                               "constexpr auto c__oid = colalias_d{};\n"
+                                               "constexpr auto c__uid = colalias_e{};\n"
+                                               "constexpr auto c__name_1 = colalias_f{};\n"
+                                               "constexpr auto c__amount = colalias_g{};\n";
+    const std::string renamedCte = "cte<cte_0>(\"id\", \"name\", \"tag\", \"oid\", \"uid\", \"name:1\", \"amount\")";
+    const std::string renamedOrdersColumns =
+        "&Orders::oid >>= c__oid, &Orders::uid >>= c__uid, &Orders::name >>= c__name_1, &Orders::amount >>= c__amount)";
+    const std::string renamedColumns =
+        "select(columns(&Users::id >>= c__id, &Users::name >>= c__name, &Users::tag >>= c__tag, " +
+        renamedOrdersColumns;
+    const std::string renamedAliasColumns =
+        "select(columns(alias_column<alias_a<Users>>(&Users::id) >>= c__id, alias_column<alias_a<Users>>(&Users::name) "
+        ">>= c__name, alias_column<alias_a<Users>>(&Users::tag) >>= c__tag, " +
+        renamedOrdersColumns;
     const std::string onJoin = "join<Orders>(on(c(&Orders::uid) == &Users::id))";
     const auto both = generateLastOfBatch(
         schema + "WITH c AS (SELECT users.*, orders.* FROM users JOIN orders ON orders.uid = users.id) SELECT * "
                  "FROM c ORDER BY oid;");
-    REQUIRE(both.code == prefix +
-                             "auto rows = storage.with(cte<cte_0>().as(select(columns(&Users::id, &Users::name, "
-                             "&Users::tag, &Orders::oid, &Orders::uid, &Orders::name, &Orders::amount), " +
-                             onJoin + ")), select(asterisk<cte_0>(), order_by(column<cte_0>(&Orders::oid))));");
+    REQUIRE(both.code == renamedPrefix + "auto rows = storage.with(" + renamedCte + ".as(" + renamedColumns + ", " +
+                             onJoin + ")), select(asterisk<cte_0>(), order_by(column<cte_0>(c__oid))));");
     REQUIRE(both.warnings == std::vector<CodegenWarning>{{withWarning}});
     const auto beside = generateLastOfBatch(
         schema + "WITH c AS (SELECT orders.oid, users.* FROM users JOIN orders ON orders.uid = users.id) SELECT * "
@@ -2042,21 +2096,17 @@ TEST_CASE("codegen: a table star beside other columns in a CTE is spelled out") 
     // Beside the star of an aliased table, which card 640 already spelled out.
     REQUIRE(generateLastOfBatch(schema + "WITH c AS (SELECT x.*, orders.* FROM users AS x JOIN orders ON "
                                          "orders.uid = x.id) SELECT * FROM c;")
-                .code == prefix +
-                             "auto rows = storage.with(cte<cte_0>(&Users::id, &Users::name, &Users::tag, std::ignore, "
-                             "std::ignore, std::ignore, std::ignore).as(select(columns("
-                             "alias_column<alias_a<Users>>(&Users::id), alias_column<alias_a<Users>>(&Users::name), "
-                             "alias_column<alias_a<Users>>(&Users::tag), &Orders::oid, &Orders::uid, &Orders::name, "
-                             "&Orders::amount), join<Orders>(on(c(&Orders::uid) == "
-                             "alias_column<alias_a<Users>>(&Users::id))))), select(asterisk<cte_0>()));");
+                .code == renamedPrefix + "auto rows = storage.with(" + renamedCte + ".as(" + renamedAliasColumns +
+                             ", join<Orders>(on(c(&Orders::uid) == alias_column<alias_a<Users>>(&Users::id))))), "
+                             "select(asterisk<cte_0>()));");
     // Every arm of a compound body, as the driving SELECT.
     const std::string arm = "SELECT users.*, orders.* FROM users JOIN orders ON orders.uid = users.id";
     const std::string armCode = "select(columns(&Users::id, &Users::name, &Users::tag, &Orders::oid, &Orders::uid, "
                                 "&Orders::name, &Orders::amount), " +
                                 onJoin + ")";
     REQUIRE(generateLastOfBatch(schema + "WITH c AS (" + arm + " UNION ALL " + arm + ") SELECT * FROM c;").code ==
-            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(" + armCode + ", " + armCode +
-                ")), select(asterisk<cte_0>()));");
+            renamedPrefix + "auto rows = storage.with(" + renamedCte + ".as(union_all(" + renamedColumns + ", " +
+                onJoin + "), " + armCode + ")), select(asterisk<cte_0>()));");
     // The one result column over the leading source keeps its asterisk.
     REQUIRE(generateLastOfBatch(
                 schema + "WITH c AS (SELECT users.* FROM users JOIN orders ON orders.uid = users.id) SELECT * FROM c;")
@@ -2402,6 +2452,71 @@ TEST_CASE("codegen: a NOT NULL column of a CTE over a CTE on the right side of a
                    "t.a ORDER BY t.id;") ==
             prefix + ctes +
                 "select(column<cte_1>(&U::x), join<cte_1>(on(column<cte_1>(&U::id) == &T::a)), order_by(&T::id)));");
+}
+
+// A CTE reading `t.id` and `c.id` carries the columns `id` and `id:1`, as SQLite renames the second
+// (card 742): its names did not say every column, so a star over it stayed `asterisk<cte_1>()` and
+// read a row with no match of the LEFT JOIN in its body back as 0 through the NOT NULL `&U::x`, and
+// the field of `c.id` was noted as the one of `id`. The CTE declares the renamed names as its column
+// list — sqlite_orm finds `column<cte_1>(&U::id)` by the name `id` the member maps, the first column
+// — and a star over it, written out or written `t.*, c.*` or `*` in its body, reads each column; a
+// CTE over it alike. An inner join keeps the star.
+TEST_CASE("codegen: a NOT NULL column of a CTE repeating a column name beside a LEFT JOIN is widened") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "using cte_1 = decltype(2_ctealias);\n";
+    const std::string fourColumns =
+        prefix +
+        "constexpr auto d__id = colalias_a{};\n"
+        "constexpr auto d__a = colalias_b{};\n"
+        "constexpr auto d__id_1 = colalias_c{};\n"
+        "constexpr auto d__x = colalias_d{};\n"
+        "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(columns(&U::id, &U::x))), "
+        "cte<cte_1>(\"id\", \"a\", \"id:1\", \"x\").as(select(columns(&T::id >>= d__id, &T::a >>= d__a, "
+        "column<cte_0>(&U::id) >>= d__id_1, column<cte_0>(&U::x) >>= d__x), left_join<cte_0>(on(column<cte_0>(&U::id) "
+        "== &T::a))))), select(columns(column<cte_1>(d__id), column<cte_1>(d__a), column<cte_1>(d__id_1), "
+        "as_optional(column<cte_1>(d__x)))));";
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u), d AS (SELECT t.id, t.a, c.id, c.x FROM t LEFT JOIN c ON c.id = "
+                   "t.a) SELECT * FROM d;") == fourColumns);
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u), d AS (SELECT t.*, c.* FROM t LEFT JOIN c ON c.id = t.a) SELECT * "
+                   "FROM d;") == fourColumns);
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u), d AS (SELECT * FROM t LEFT JOIN c ON c.id = t.a) SELECT * FROM "
+                   "d;") == fourColumns);
+    const std::string threeColumns = "constexpr auto d__id = colalias_a{};\n"
+                                     "constexpr auto d__id_1 = colalias_b{};\n"
+                                     "constexpr auto d__x = colalias_c{};\n";
+    const std::string ctes = "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(columns(&U::id, "
+                             "&U::x))), cte<cte_1>(\"id\", \"id:1\", \"x\").as(select(columns(&T::id >>= d__id, "
+                             "column<cte_0>(&U::id) >>= d__id_1, column<cte_0>(&U::x) >>= d__x), ";
+    const std::string leftJoin = "left_join<cte_0>(on(column<cte_0>(&U::id) == &T::a))))";
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u), d AS (SELECT t.id, c.id, c.x FROM t LEFT JOIN c ON c.id = t.a) "
+                   "SELECT id FROM d;") ==
+            prefix + threeColumns + ctes + leftJoin + "), select(column<cte_1>(d__id)));");
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u), d AS (SELECT t.id, c.id, c.x FROM t LEFT JOIN c ON c.id = t.a) "
+                   "SELECT \"id:1\" FROM d;") ==
+            prefix + threeColumns + ctes + leftJoin + "), select(column<cte_1>(d__id_1)));");
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u), d AS (SELECT t.id, c.id, c.x FROM t LEFT JOIN c ON c.id = t.a), "
+                   "e AS (SELECT * FROM d) SELECT * FROM e;") ==
+            prefix + "using cte_2 = decltype(3_ctealias);\n" + threeColumns + ctes + leftJoin +
+                ", cte<cte_2>().as(select(columns(column<cte_1>(d__id), column<cte_1>(d__id_1), "
+                "column<cte_1>(d__x))))), select(columns(column<cte_2>(d__id), column<cte_2>(d__id_1), "
+                "as_optional(column<cte_2>(d__x)))));");
+    REQUIRE(lastOf("WITH d AS (SELECT t.id, u.id, u.x FROM t LEFT JOIN u ON u.id = t.a) SELECT * FROM d;") ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n" +
+                threeColumns +
+                "auto rows = storage.with(cte<cte_0>(\"id\", \"id:1\", \"x\").as(select(columns(&T::id >>= d__id, "
+                "&U::id >>= d__id_1, &U::x >>= d__x), left_join<U>(on(c(&U::id) == &T::a)))), "
+                "select(columns(column<cte_0>(d__id), column<cte_0>(d__id_1), as_optional(column<cte_0>(d__x)))));");
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u), d AS (SELECT t.id, c.id, c.x FROM t JOIN c ON c.id = t.a) SELECT "
+                   "* FROM d;") ==
+            prefix + threeColumns + ctes +
+                "join<cte_0>(on(column<cte_0>(&U::id) == &T::a))))), select(asterisk<cte_1>()));");
 }
 
 // sqlite_orm types a column of a compound CTE by the field of its first arm, so `x` of

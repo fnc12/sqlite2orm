@@ -5926,23 +5926,29 @@ TEST_CASE("codegen: SELECT - a double-quoted name no CTE source declares is a st
                 "auto rows = storage.with(cte<cte_0>().as(select(&T::v)), select(rowid<T>(), from<cte_0, T>()));");
 }
 
-// SQLite renames a repeated column name of a CTE — the second `v` is `v:1`, the second of `x, X`
-// is `X:1` — and sqlite3 3.51.0 answers 10, the column, to `SELECT "v:1"` and `SELECT "x:1"` over
-// such a CTE. Its names do not say every column then, so a double-quoted name stays a column
-// rather than becoming the string 'v:1' (card 608 review).
+// SQLite renames a repeated column name of a CTE — the second `v` is `v:1`, the second of `a, A`
+// is `A:1` — and sqlite3 3.51.0 answers 10, the column, to `SELECT "v:1"` and `SELECT "a:1"` over
+// such a CTE, and the string 'abc' to a name it carries no column of. The CTE names its columns
+// that way (card 742), so `"v:1"` reads the second column through the alias it declares, where
+// `&T::v_1` named no member (card 608 review). A column list repeating a name is left as written.
 TEST_CASE("codegen: SELECT - a double-quoted name over a CTE repeating a column name stays a column") {
     constexpr std::string_view schema = "CREATE TABLE t (v INTEGER); ";
     constexpr std::string_view prefix = "using namespace sqlite_orm::literals;\n"
                                         "using cte_0 = decltype(1_ctealias);\n";
+    const std::string renamedV = std::string(prefix) + "constexpr auto c__v = colalias_a{};\n"
+                                                       "constexpr auto c__v_1 = colalias_b{};\n"
+                                                       "auto rows = storage.with(cte<cte_0>(\"v\", \"v:1\").as("
+                                                       "select(columns(&T::v >>= c__v, &T::v >>= c__v_1))), ";
     REQUIRE(generateLastOfBatch(std::string(schema) + "WITH c AS (SELECT v, v FROM t) SELECT \"v:1\" FROM c;").code ==
-            std::string(prefix) + "auto rows = storage.with(cte<cte_0>().as(select(columns(&T::v, &T::v))), "
-                                  "select(column<cte_0>(&T::v_1)));");
+            renamedV + "select(column<cte_0>(c__v_1)));");
     REQUIRE(generateLastOfBatch(std::string(schema) + "WITH c AS (SELECT v, v FROM t) SELECT \"abc\" FROM c;").code ==
-            std::string(prefix) + "auto rows = storage.with(cte<cte_0>().as(select(columns(&T::v, &T::v))), "
-                                  "select(column<cte_0>(&T::abc)));");
+            renamedV + "select(\"abc\", from<cte_0>()));");
     REQUIRE(generateLastOfBatch(std::string(schema) + "WITH c AS (SELECT v AS a, v AS A FROM t) SELECT \"A:1\" FROM c;")
-                .code == std::string(prefix) + "auto rows = storage.with(cte<cte_0>().as(select(columns(&T::v, "
-                                               "&T::v))), select(column<cte_0>(&T::A_1)));");
+                .code == std::string(prefix) + "constexpr auto c__a = colalias_a{};\n"
+                                               "constexpr auto c__a_1 = colalias_b{};\n"
+                                               "auto rows = storage.with(cte<cte_0>(\"a\", \"a:1\").as(select("
+                                               "columns(&T::v >>= c__a, &T::v >>= c__a_1))), "
+                                               "select(column<cte_0>(c__a_1)));");
     REQUIRE(
         generateLastOfBatch(std::string(schema) + "WITH c(x, X) AS (SELECT v, v FROM t) SELECT \"x:1\" FROM c;").code ==
         std::string(prefix) + "constexpr auto c__x = colalias_a{};\n"

@@ -1228,10 +1228,14 @@ namespace sqlite2orm {
                 case BinaryOperator::isDistinctFrom:
                 case BinaryOperator::isNotDistinctFrom:
                     // `NULL IS 1` is 0: the IS family compares a NULL rather than propagates it.
+                    return false;
                 case BinaryOperator::logicalAnd:
                 case BinaryOperator::logicalOr:
-                    // `NULL AND 0` is 0 and `NULL OR 1` is 1.
-                    return false;
+                    // `NULL AND 1` and `NULL OR 0` are NULL, while `NULL AND 0` is 0 and `NULL OR 1` is 1:
+                    // which of them a row with no match reads depends on the other operand, which is not
+                    // asked. Taking it for NULL widens the column for nothing at worst, an `std::optional`
+                    // that is engaged, where `false` read `u.x > 1 AND t.id > 0` back as 0 (card 760).
+                    return carries(binaryOp->lhs) || carries(binaryOp->rhs);
                 default:
                     return carries(binaryOp->lhs) || carries(binaryOp->rhs);
             }

@@ -1174,7 +1174,8 @@ namespace sqlite2orm {
      *  answers for — a column of the right side of a LEFT JOIN — is NULL: that reference is
      *  reached only through operators, CASTs and built-ins that propagate a NULL operand. `u.x + 1`
      *  over `FROM t LEFT JOIN u` is NULL in a row with no match; `coalesce(u.x, 0)`, `u.x IS NULL`
-     *  and a call this does not know are not taken for such an expression. Unlike
+     *  and a call this does not know are not taken for such an expression. An AND and an OR, NULL or
+     *  not by what the other operand holds in that row, are taken for one where either operand is. Unlike
      *  `resultNeedsAsOptional` it asks nothing about the NULL an expression answers on its own (a
      *  NaN, a division by zero), only about the one a LEFT JOIN brings in.
      */

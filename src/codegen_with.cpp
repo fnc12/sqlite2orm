@@ -256,7 +256,12 @@ namespace sqlite2orm {
          *  nullable `t.a` back as 0 (card 743); a select reading such a column widens it the way it
          *  widens one a LEFT JOIN null-extends. A later arm answers over its own FROM: a column the
          *  schema leaves nullable — the rowid alias holds no NULL — or one a LEFT JOIN of that arm
-         *  null-extends, or a column of an earlier CTE read through a nullable field.
+         *  null-extends, or a column of an earlier CTE read through a nullable field. An arm computing
+         *  the column — the driving one too — answers the way a compound the caller reads widens it
+         *  (`resultNeedsAsOptional` over the scope of the arm): the field the body writes for
+         *  `a > 1` is the `bool` sqlite_orm types the comparison as, so
+         *  `WITH c AS (SELECT a > 1 AS v FROM t UNION ALL SELECT 1 FROM t)` read the NULL of a
+         *  nullable `a` back as false (card 709).
          */
         void noteCompoundArmNullableCteColumns(CodeGeneratorContext& context,
                                                const std::string& cteKey,
@@ -266,16 +271,29 @@ namespace sqlite2orm {
                 return;
             }
             const std::vector<std::string>& columnNames = namesIterator->second;
-            for (size_t armIndex = 1; armIndex < compound.selects.size(); ++armIndex) {
+            for (size_t armIndex = 0; armIndex < compound.selects.size(); ++armIndex) {
                 const auto* arm = dynamic_cast<const SelectNode*>(compound.selects[armIndex].get());
-                if (!arm || arm->fromClause.empty()) {
+                if (!arm) {
                     continue;
                 }
                 const auto armColumns = starSpelledOutResultColumns(context, *arm);
                 if (!armColumns || armColumns->size() != columnNames.size()) {
                     continue;
                 }
-                const SelectScopeColumns scope(*arm, context);
+                // An arm with no FROM names no scope, and its references are read over the one the
+                // context stands in, as the widening of a compound reads them.
+                std::optional<SelectScopeColumns> scope;
+                ReferencedColumnResolver resolveColumn = [&context](const AstNode& argument) {
+                    return context.findReferencedColumn(argument);
+                };
+                NullExtendedReference readsNullExtendedRow = [](const AstNode&) {
+                    return false;
+                };
+                if (!arm->fromClause.empty()) {
+                    scope.emplace(*arm, context);
+                    resolveColumn = scope->resolver();
+                    readsNullExtendedRow = scope->nullExtension();
+                }
                 for (size_t columnIndex = 0; columnIndex < columnNames.size(); ++columnIndex) {
                     const std::string columnKey = cteKey + "|" + columnNames[columnIndex];
                     const auto fieldIterator = context.cteColumnFields.find(columnKey);
@@ -286,9 +304,17 @@ namespace sqlite2orm {
                     const AstNode& armValue = generatedOperandNode(*armColumns->at(columnIndex).expression);
                     if (!dynamic_cast<const ColumnRefNode*>(&armValue) &&
                         !dynamic_cast<const QualifiedColumnRefNode*>(&armValue)) {
+                        if (resultNeedsAsOptional(armValue, context, resolveColumn, readsNullExtendedRow)) {
+                            context.nullExtendedCteColumns[columnKey] = fieldIterator->second;
+                        }
                         continue;
                     }
-                    const SourceTableColumn* armField = scope.resolve(armValue);
+                    // The driving arm reads its column through the field the body writes for it,
+                    // which carries the NULL of the column itself.
+                    if (armIndex == 0 || !scope) {
+                        continue;
+                    }
+                    const SourceTableColumn* armField = scope->resolve(armValue);
                     bool armReadsNullExtendedCteColumn = false;
                     if (!armField) {
                         if (const auto cteColumn = armCteColumnReference(context, *arm, armValue)) {
@@ -297,8 +323,8 @@ namespace sqlite2orm {
                                 context.nullExtendedCteColumn(cteColumn->first, cteColumn->second) != nullptr;
                         }
                     }
-                    const bool armHoldsNull = scope.readsNullExtendedRow(armValue) || armReadsNullExtendedCteColumn ||
-                                              scope.nullExtendedCteSourceColumn(armValue) ||
+                    const bool armHoldsNull = scope->readsNullExtendedRow(armValue) || armReadsNullExtendedCteColumn ||
+                                              scope->nullExtendedCteSourceColumn(armValue) ||
                                               (armField && armField->nullable && !armField->rowidAlias);
                     if (armHoldsNull) {
                         context.nullExtendedCteColumns[columnKey] = fieldIterator->second;

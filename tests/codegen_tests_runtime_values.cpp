@@ -1955,9 +1955,22 @@ TEST_CASE("runtime: a literal column of a compound CTE reads back the NULL an ar
         lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT id / 0 FROM t) SELECT v FROM c;"),
         lastOf("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 3) SELECT n FROM c;"),
         lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT id + 1 FROM t) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT abs(a) FROM t) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT max(x) FROM u WHERE 0) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT abs(x) FROM u) SELECT v FROM c;"),
+        lastOf("WITH d AS (SELECT NULL AS w), c AS (SELECT 1 AS v UNION ALL SELECT w + 1 FROM d) SELECT v FROM c;"),
     };
-    REQUIRE(leftJoinRowValues(statements) ==
-            std::vector<std::string>{"1,NULL,8", "q,NULL", "q,NULL,XYZ", "1,NULL,4", "1,NULL,NULL", "1,2,3", "1,2,3"});
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"1,NULL,8",
+                                                                      "q,NULL",
+                                                                      "q,NULL,XYZ",
+                                                                      "1,NULL,4",
+                                                                      "1,NULL,NULL",
+                                                                      "1,2,3",
+                                                                      "1,2,3",
+                                                                      "1,NULL,7",
+                                                                      "1,NULL",
+                                                                      "1,3",
+                                                                      "1,NULL"});
 }
 
 // An unqualified column of a later CTE of a FROM of CTEs alone a NULL arm reads into read the NULL back

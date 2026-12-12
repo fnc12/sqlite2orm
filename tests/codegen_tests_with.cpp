@@ -2962,3 +2962,48 @@ TEST_CASE("codegen: a column of a compound CTE a NULL arm reads into is widened"
                 "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(\"q\" >>= c__v), select(\"r\"))), "
                 "select(column<cte_0>(c__v)));");
 }
+
+// A column that names no CTE was looked up in the first CTE of a FROM of CTEs alone, so a column of a
+// later one a NULL arm reads into was not widened: `w` of `FROM c, d` read the NULL back as 0, and `v`
+// of `FROM d, c` as "" (card 758). It is resolved in the CTE of the FROM declaring it.
+TEST_CASE("codegen: an unqualified column of a later CTE of the FROM a NULL arm reads into is widened") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "using cte_1 = decltype(2_ctealias);\n"
+                               "constexpr auto c__v = colalias_a{};\n";
+    const std::string aliasW = "constexpr auto d__w = colalias_b{};\n";
+    const std::string bothNullArms =
+        "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"v\").as(union_all(select(\"q\" >>= c__v), "
+        "select(nullptr))), cte<cte_1>(\"w\").as(union_all(select(1 >>= d__w), select(nullptr)))), "
+        "select(columns(as_optional(column<cte_0>(c__v)), as_optional(column<cte_1>(d__w)))));";
+    REQUIRE(lastOf("WITH c AS (SELECT 'q' AS v UNION ALL SELECT NULL), d AS (SELECT 1 AS w UNION ALL SELECT NULL) "
+                   "SELECT v, w FROM c, d;") == prefix + aliasW + bothNullArms);
+    REQUIRE(lastOf("WITH c AS (SELECT 'q' AS v UNION ALL SELECT NULL), d AS (SELECT 1 AS w UNION ALL SELECT NULL) "
+                   "SELECT v, w FROM d, c;") == prefix + aliasW + bothNullArms);
+    REQUIRE(lastOf("WITH c AS (SELECT 'q' AS v), d AS (SELECT 1 AS w UNION ALL SELECT NULL) SELECT v, w FROM c, d;") ==
+            prefix + aliasW +
+                "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"v\").as(select(\"q\" >>= c__v)), "
+                "cte<cte_1>(\"w\").as(union_all(select(1 >>= d__w), select(nullptr)))), "
+                "select(columns(column<cte_0>(c__v), as_optional(column<cte_1>(d__w)))));");
+    REQUIRE(lastOf("WITH c AS (SELECT 'q' AS v UNION ALL SELECT NULL), d AS (SELECT 1 AS w) SELECT w, v FROM d, c;") ==
+            prefix + aliasW +
+                "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"v\").as(union_all(select(\"q\" >>= c__v), "
+                "select(nullptr))), cte<cte_1>(\"w\").as(select(1 >>= d__w))), "
+                "select(columns(column<cte_1>(d__w), as_optional(column<cte_0>(c__v)))));");
+    REQUIRE(lastOf("WITH c AS (SELECT 1 AS v), d AS (SELECT a > 1 AS w FROM t UNION ALL SELECT 1) "
+                   "SELECT v, w FROM c, d;") ==
+            prefix + aliasW +
+                "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"v\").as(select(1 >>= c__v)), "
+                "cte<cte_1>(\"w\").as(union_all(select(c(&T::a) > 1 >>= d__w), select(1)))), "
+                "select(columns(column<cte_0>(c__v), as_optional(column<cte_1>(d__w)))));");
+    REQUIRE(lastOf("WITH c AS (SELECT 1 AS v), d AS (SELECT y AS w FROM u UNION ALL SELECT NULL) "
+                   "SELECT w FROM c, d;") ==
+            prefix + "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"v\").as(select(1 >>= c__v)), "
+                     "cte<cte_1>().as(union_all(select(&U::y), select(nullptr)))), "
+                     "select(as_optional(column<cte_1>(&U::y)), from<cte_0, cte_1>()));");
+}

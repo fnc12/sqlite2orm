@@ -1783,6 +1783,25 @@ TEST_CASE("runtime: an expression column of a CTE over a LEFT JOIN of its own re
             std::vector<std::string>{"NULL,4", "NULL,YY", "NULL,yyz", "NULL,4", "0,3", "NULL,3", "NULL,3"});
 }
 
+// An AND or an OR column of a CTE over a LEFT JOIN of its own or over a nullable column read the NULL
+// back as false (card 760). Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: an AND or an OR column of a CTE over a LEFT JOIN of its own reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT t.id, u.x > 1 AND t.id > 0 AS w FROM t LEFT JOIN u ON u.id = t.a) SELECT c.w FROM "
+               "c ORDER BY c.id;"),
+        lastOf("WITH c AS (SELECT t.id, u.x > 1 OR t.id < 0 AS w FROM t LEFT JOIN u ON u.id = t.a) SELECT c.w FROM c "
+               "ORDER BY c.id;"),
+        lastOf("WITH c AS (SELECT t.id, u.x IS NULL OR t.id < 0 AS w FROM t LEFT JOIN u ON u.id = t.a) SELECT c.w "
+               "FROM c ORDER BY c.id;"),
+        lastOf("WITH c AS (SELECT id, a > 1 AND id > 0 AS v FROM t) SELECT v FROM c ORDER BY id;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,1", "NULL,1", "1,0", "NULL,1"});
+}
+
 // A column the driving SELECT of a CTE computes over a column the schema leaves nullable read a NULL
 // of that column back as 0 or "" (card 754). Expected rows checked against sqlite3 3.51 over
 // `leftJoinSchema`.

@@ -2633,3 +2633,53 @@ TEST_CASE("codegen: a column of a compound CTE an arm computes a NULL into is wi
             prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(&U::x), select(is_null(&T::a)))), "
                      "select(column<cte_0>(&U::x)));");
 }
+
+// A NULL arm is generated as `nullptr`, which the widening of a compound the caller reads leaves be,
+// while sqlite_orm types a column of a compound CTE by the first arm alone, so `'q' AS v UNION ALL NULL`
+// read the NULL back as "" (card 736). Such a column is widened where it is read, a column the driving
+// arm gives a literal too; two literals leave it as it is.
+TEST_CASE("codegen: a column of a compound CTE a NULL arm reads into is widened") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const std::string aliasV = "constexpr auto c__v = colalias_a{};\n";
+    REQUIRE(lastOf("WITH c AS (SELECT 'q' AS v UNION ALL SELECT NULL) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(\"q\" >>= c__v), select(nullptr))), "
+                "select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT NULL) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(1 >>= c__v), select(nullptr))), "
+                "select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT 1 AS p, 'q' AS v UNION ALL SELECT NULL, NULL) SELECT p, v FROM c;") ==
+            prefix +
+                "constexpr auto c__p = colalias_a{};\n"
+                "constexpr auto c__v = colalias_b{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"p\", \"v\").as(union_all(select(columns(1 >>= c__p, \"q\" "
+                ">>= c__v)), select(columns(nullptr, nullptr)))), select(columns(as_optional(column<cte_0>(c__p)), "
+                "as_optional(column<cte_0>(c__v)))));");
+    REQUIRE(lastOf("WITH c AS (SELECT 'q' AS v UNION ALL SELECT b FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(\"q\" >>= c__v), select(&T::b))), "
+                "select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT y FROM u UNION ALL SELECT NULL FROM t) SELECT y FROM c;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(&U::y), select(nullptr, "
+                     "from<T>()))), select(as_optional(column<cte_0>(&U::y))));");
+    REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u UNION ALL SELECT id, NULL FROM t) SELECT id, x FROM c;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(columns(&U::id, &U::x)), "
+                     "select(columns(&T::id, nullptr)))), select(columns(column<cte_0>(&U::id), "
+                     "as_optional(column<cte_0>(&U::x)))));");
+    REQUIRE(lastOf("WITH c AS (SELECT y FROM u UNION ALL SELECT NULL), d AS (SELECT y FROM c) SELECT y FROM d;") ==
+            prefix + "using cte_1 = decltype(2_ctealias);\n"
+                     "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(union_all(select(&U::y), "
+                     "select(nullptr))), cte<cte_1>().as(select(column<cte_0>(&U::y)))), "
+                     "select(as_optional(column<cte_1>(&U::y))));");
+    REQUIRE(lastOf("WITH c AS (SELECT 'q' AS v UNION ALL SELECT 'r') SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(\"q\" >>= c__v), select(\"r\"))), "
+                "select(column<cte_0>(c__v)));");
+}

@@ -221,11 +221,10 @@ namespace sqlite2orm {
             if (std::optional<std::string> cppType = armResultCppType(expression, resolveColumn, context)) {
                 return cppType;
             }
-            const AstNode& generatedNode = generatedOperandNode(expression);
-            if (dynamic_cast<const StringLiteralNode*>(&generatedNode)) {
-                return "std::string";
+            if (std::optional<std::string> cppType = literalArmCppType(expression)) {
+                return cppType;
             }
-            if (dynamic_cast<const NullLiteralNode*>(&generatedNode)) {
+            if (dynamic_cast<const NullLiteralNode*>(&generatedOperandNode(expression))) {
                 return std::string(kNullCppType);
             }
             return std::nullopt;
@@ -328,6 +327,16 @@ namespace sqlite2orm {
         }
 
     }  // namespace
+
+    std::optional<std::string> literalArmCppType(const AstNode& expression) {
+        if (std::optional<std::string> cppType = literalResultCppType(expression)) {
+            return cppType;
+        }
+        if (dynamic_cast<const StringLiteralNode*>(&generatedOperandNode(expression))) {
+            return "std::string";
+        }
+        return std::nullopt;
+    }
 
     std::vector<ResultColumnWidening> compoundSelectResultWidening(const CompoundSelectNode& compoundNode,
                                                                    const CodeGeneratorContext& context) {

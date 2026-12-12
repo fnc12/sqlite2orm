@@ -1202,6 +1202,12 @@ namespace sqlite2orm {
      */
     std::optional<std::string> declaredFunctionCallCppType(const FunctionCallNode& functionCall);
     /**
+     *  The type a compound reads a literal arm back through: the C++ constant an `int`, a 64-bit
+     *  integer, a REAL or TRUE and FALSE is generated as, and the `std::string` sqlite_orm reads a
+     *  string literal back as; `std::nullopt` for every other arm, a NULL one included.
+     */
+    std::optional<std::string> literalArmCppType(const AstNode& expression);
+    /**
      *  How the result columns of a compound SELECT are widened — `cast<int64_t>(...)`,
      *  `as_optional(...)` — the single home of that rule. One entry per result column position,
      *  each widening applied in the arms it names, an entry that widens nothing included:

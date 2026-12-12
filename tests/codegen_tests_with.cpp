@@ -2880,6 +2880,39 @@ TEST_CASE("codegen: a column of a compound CTE an arm computes a NULL into is wi
                      "select(column<cte_0>(&U::x)));");
 }
 
+// A CASE with no ELSE answers NULL where it takes no branch, but the field the body of a CTE writes
+// for it is the `R` of its `case_<R>`, so `CASE WHEN a > 1 THEN 1 END AS v` read that NULL back as 0
+// (card 756): as the driving arm of a compound, as an arm beside a driving literal, and as the column
+// of a single SELECT. Such a column is widened where it is read; a CASE with an ELSE that holds no NULL
+// leaves it as it is.
+TEST_CASE("codegen: a CASE column of a CTE that may answer NULL is widened") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "constexpr auto c__v = colalias_a{};\n";
+    REQUIRE(lastOf("WITH c AS (SELECT CASE WHEN a > 1 THEN 1 END AS v FROM t UNION ALL SELECT x FROM u) SELECT v FROM "
+                   "c;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(case_<int>().when(c(&T::a) > 1, "
+                     "then(1)).end() >>= c__v), select(&U::x))), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT CASE WHEN a > 1 THEN 2 END FROM t) SELECT v FROM c;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(1 >>= c__v), "
+                     "select(case_<int>().when(c(&T::a) > 1, then(2)).end()))), "
+                     "select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT CASE WHEN a > 1 THEN 1 END AS v FROM t) SELECT v FROM c;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>(\"v\").as(select(case_<int>().when(c(&T::a) > 1, "
+                     "then(1)).end() >>= c__v)), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT CASE WHEN a > 1 THEN 'q' END AS v FROM t) SELECT v FROM c;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>(\"v\").as(select(case_<std::string>().when(c(&T::a) > 1, "
+                     "then(\"q\")).end() >>= c__v)), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT CASE WHEN a > 1 THEN 1 ELSE 0 END AS v FROM t) SELECT v FROM c;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>(\"v\").as(select(case_<int>().when(c(&T::a) > 1, "
+                     "then(1)).else_(0).end() >>= c__v)), select(column<cte_0>(c__v)));");
+}
+
 // A NULL arm is generated as `nullptr`, which the widening of a compound the caller reads leaves be,
 // while sqlite_orm types a column of a compound CTE by the first arm alone, so `'q' AS v UNION ALL NULL`
 // read the NULL back as "" (card 736). Such a column is widened where it is read, a column the driving

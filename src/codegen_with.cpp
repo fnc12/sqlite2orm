@@ -325,16 +325,19 @@ namespace sqlite2orm {
                     // A NULL arm is generated as `nullptr`, which a compound the caller reads takes
                     // as the `std::nullptr_t` it is, so the widening leaves it be; the column of the
                     // CTE is typed by the first arm all the same and read its NULL back as "" (card
-                    // 736). Only such an arm and a column read a literal or a CASE of the driving
-                    // arm as a field: `x + 1` of a recursive CTE over `SELECT 1` computes no NULL it
-                    // would widen for.
+                    // 736). Only such an arm, a column and a CASE read a literal or a CASE of the
+                    // driving arm as a field: `x + 1` of a recursive CTE over `SELECT 1` computes no
+                    // NULL it would widen for, while `CASE WHEN a > 1 THEN 1 END` — the driving arm
+                    // itself too — answers NULL where it takes no branch, and read it back as 0
+                    // (card 756).
                     const bool nullArm = dynamic_cast<const NullLiteralNode*>(&armValue) != nullptr;
                     const bool columnArm = dynamic_cast<const ColumnRefNode*>(&armValue) ||
                                            dynamic_cast<const QualifiedColumnRefNode*>(&armValue);
+                    const bool caseArm = dynamic_cast<const CaseNode*>(&armValue) != nullptr;
                     const SourceTableColumn* field = nullptr;
                     if (const auto literalIterator = drivingLiteralFields.find(columnKey);
                         literalIterator != drivingLiteralFields.end()) {
-                        if (nullArm || columnArm) {
+                        if (nullArm || columnArm || caseArm) {
                             field = &literalIterator->second;
                         }
                     } else if (const auto fieldIterator = context.cteColumnFields.find(columnKey);

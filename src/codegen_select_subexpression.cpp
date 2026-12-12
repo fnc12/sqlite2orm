@@ -454,7 +454,13 @@ namespace sqlite2orm {
                     }
                     return field && field->nullable && !field->rowidAlias;
                 };
-                if (carriesNullExtendedRow(*column.expression, readsNull)) {
+                // A CASE answers a NULL of its own where it takes no branch and has no ELSE, or where
+                // the branch it takes is NULL: `CASE WHEN a > 1 THEN 1 END AS v` read that row back
+                // as 0 (card 756). It is measured the way a plain SELECT widens it.
+                const bool caseMayBeNull =
+                    dynamic_cast<const CaseNode*>(&generatedOperandNode(*column.expression)) &&
+                    resultNeedsAsOptional(*column.expression, this->context, scope.resolver(), readsNullExtendedRow);
+                if (caseMayBeNull || carriesNullExtendedRow(*column.expression, readsNull)) {
                     this->context.nullExtendedCteColumns[columnKey] = SourceTableColumn{columnName, *cppType};
                 }
             };

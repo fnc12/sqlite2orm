@@ -1783,6 +1783,26 @@ TEST_CASE("runtime: an expression column of a CTE over a LEFT JOIN of its own re
             std::vector<std::string>{"NULL,4", "NULL,YY", "NULL,yyz", "NULL,4", "0,3", "NULL,3", "NULL,3"});
 }
 
+// A literal or a CASE column of a CTE, and the literal column of a recursive CTE, read a row with no
+// match of a LEFT JOIN back as 0 or "" (card 751). Expected rows checked against sqlite3 3.51 over
+// `leftJoinSchema`.
+TEST_CASE("runtime: a literal or a CASE column of a CTE on the right side of a LEFT JOIN reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT id, 1 AS one FROM u) SELECT c.one FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, 'q' AS s FROM u) SELECT c.s FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, CASE WHEN x > 1 THEN 'a' ELSE 'b' END AS k FROM u) SELECT c.k FROM t LEFT JOIN "
+               "c ON c.id = t.a ORDER BY t.id;"),
+        lastOf("WITH RECURSIVE c(id, n) AS (SELECT 7, 1 UNION ALL SELECT id + 1, n + 1 FROM c WHERE n < 2) SELECT c.n "
+               "FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;"),
+        lastOf("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 3) SELECT n FROM c;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,1", "NULL,q", "NULL,a", "NULL,1", "1,2,3"});
+}
+
 // A NOT NULL column of a compound CTE read the NULL a later arm reads into it back as 0 or "" through
 // the field of the first arm (card 743). Expected rows checked against sqlite3 3.51 over
 // `leftJoinSchema`.

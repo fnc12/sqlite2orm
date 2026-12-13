@@ -2161,7 +2161,7 @@ TEST_CASE("runtime: a bare star over a CTE joined to a table returns the columns
 
 // A CTE renaming a column by `AS` joined to a table by that name - `USING (uid)`, `NATURAL` - failed to
 // prepare or answered every pair of rows: the SQL sqlite_orm writes named the column by its member
-// (card 741). Expected rows checked against sqlite3 3.51 over the same rows.
+// (card 741), in a subquery or through a later CTE reading it as well. Expected rows checked against sqlite3 3.51 over the same rows.
 TEST_CASE("runtime: a CTE renaming a column joined to a table by that name returns SQLite's rows") {
     const std::string schema(usersOrdersSchema);
     const auto lastOf = [&schema](std::string_view sql) {
@@ -2177,11 +2177,23 @@ TEST_CASE("runtime: a CTE renaming a column joined to a table by that name retur
         lastOf("WITH c AS (SELECT id AS uid, tag FROM users) SELECT * FROM c NATURAL JOIN orders ORDER BY oid;"),
         lastOf("WITH c AS (SELECT id AS uid, tag FROM users), d AS (SELECT c.tag, orders.oid FROM c JOIN orders "
                "USING (uid)) SELECT * FROM d ORDER BY oid;"),
+        lastOf("WITH c AS (SELECT id AS uid, tag FROM users) SELECT users.id FROM users WHERE users.tag IN (SELECT "
+               "c.tag FROM c NATURAL JOIN orders WHERE orders.oid = 11) ORDER BY users.id;"),
+        lastOf("WITH c AS (SELECT id AS uid, tag FROM users) SELECT users.id, (SELECT orders.oid FROM c JOIN orders "
+               "USING (uid) WHERE c.tag = 't2') FROM users ORDER BY users.id;"),
+        lastOf("WITH c AS (SELECT id AS uid, tag FROM users), d AS (SELECT uid, tag FROM c) SELECT d.tag, orders.oid "
+               "FROM d JOIN orders USING (uid) ORDER BY orders.oid;"),
+        lastOf("WITH c AS (SELECT id AS uid, tag FROM users), d AS (SELECT uid, tag FROM c) SELECT d.tag, orders.oid "
+               "FROM d NATURAL JOIN orders ORDER BY orders.oid;"),
     };
     REQUIRE(usersOrdersRowValues(statements) == std::vector<std::string>{"1|t1|10,2|t2|11,1|t1|12",
                                                                          "10|1|a|5|t1,11|2|b|7|t2,12|1|a|9|t1",
                                                                          "10|t1,11|t2,12|t1",
                                                                          "1|t1|10|a|5,2|t2|11|b|7,1|t1|12|a|9",
+                                                                         "t1|10,t2|11,t1|12",
+                                                                         "2",
+                                                                         "1|11,2|11,3|11",
+                                                                         "t1|10,t2|11,t1|12",
                                                                          "t1|10,t2|11,t1|12"});
 }
 

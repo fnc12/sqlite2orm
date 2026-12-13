@@ -2031,6 +2031,22 @@ TEST_CASE("runtime: a literal column of a compound CTE reads back the NULL an ar
                                                                       "1,NULL"});
 }
 
+// A literal column of a compound CTE an arm reads a NULL column of an earlier CTE into read the NULL back
+// as 0 or "" (card 762). Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a literal column of a compound CTE reads back the NULL of an earlier CTE an arm reads") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH d AS (SELECT NULL AS w), c AS (SELECT 1 AS v UNION ALL SELECT w FROM d) SELECT v FROM c;"),
+        lastOf("WITH d AS (SELECT NULL AS w), c AS (SELECT 'q' AS v UNION ALL SELECT w FROM d) SELECT v FROM c;"),
+        lastOf("WITH d AS (SELECT NULL AS w), c AS (SELECT 1 AS v UNION ALL SELECT z.w FROM d z) SELECT v FROM c;"),
+        lastOf("WITH d AS (SELECT 2 AS w), c AS (SELECT 1 AS v UNION ALL SELECT w FROM d) SELECT v FROM c;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"1,NULL", "q,NULL", "1,NULL", "1,2"});
+}
+
 // An unqualified column of a later CTE of a FROM of CTEs alone a NULL arm reads into read the NULL back
 // as 0, false or "" (card 758). Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.
 TEST_CASE("runtime: an unqualified column of a later CTE of the FROM reads back the NULL a NULL arm gives it") {

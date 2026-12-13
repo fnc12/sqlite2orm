@@ -4,6 +4,7 @@
 #include "codegen_select_from.h"
 #include "codegen_utils.h"
 #include "cte_column_name_reads.h"
+#include "cte_name_joins.h"
 #include "select_scope_columns.h"
 #include <sqlite2orm/codegen.h>
 #include <sqlite2orm/utils.h>
@@ -452,6 +453,48 @@ namespace sqlite2orm {
             return selects;
         }
 
+        /** The SELECT naming the columns of CTE `cte`: its body, or the first arm of a compound one. */
+        const SelectNode* cteAnchorSelect(const CommonTableExpression& cte) {
+            if (const auto* compound = dynamic_cast<const CompoundSelectNode*>(cte.query.get())) {
+                return compound->selects.empty() ? nullptr
+                                                 : dynamic_cast<const SelectNode*>(compound->selects[0].get());
+            }
+            return dynamic_cast<const SelectNode*>(cte.query.get());
+        }
+
+        /**
+         *  Whether CTE `cte`, with no column list, renames a column it reads by `AS`: `id AS k` of
+         *  `SELECT id AS k, x FROM u`. sqlite_orm names such a column by the member it reads, `id`,
+         *  where SQLite names it `k`.
+         */
+        bool cteRenamesColumnReference(const CommonTableExpression& cte) {
+            if (!cte.columnNames.empty()) {
+                return false;
+            }
+            const SelectNode* anchorSelect = cteAnchorSelect(cte);
+            if (!anchorSelect) {
+                return false;
+            }
+            return std::any_of(
+                anchorSelect->columns.begin(),
+                anchorSelect->columns.end(),
+                [](const SelectColumn& column) {
+                    if (column.alias.empty()) {
+                        return false;
+                    }
+                    std::string columnName;
+                    if (const auto* columnRef = dynamic_cast<const ColumnRefNode*>(column.expression.get())) {
+                        columnName = columnRef->columnName;
+                    } else if (const auto* qualifiedRef =
+                                   dynamic_cast<const QualifiedColumnRefNode*>(column.expression.get())) {
+                        columnName = qualifiedRef->columnName;
+                    } else {
+                        return false;
+                    }
+                    return normalizeSqlIdentifier(columnName) != normalizeSqlIdentifier(column.alias);
+                });
+        }
+
         /**
          *  The names SQLite gives the result columns of CTE `cte` that are expressions with no
          *  alias, normalized: `x + 1` of `SELECT id, x + 1 FROM u`. `list` is the column list
@@ -542,6 +585,8 @@ namespace sqlite2orm {
         }
         // The names SQLite gives the repeated columns of each CTE with no column list (`id:1`).
         std::vector<std::set<std::string>> renamedColumnNames(ctes.size());
+        // Whether a CTE names a column in the SQL sqlite_orm writes other than SQLite does (card 741).
+        std::vector<bool> renamesColumns(ctes.size());
 
         std::string withStyle = "indexed_typedef";
         if (policyEquals(this->context.codeGenPolicy, "with_cte_style", "legacy_colalias")) {
@@ -793,8 +838,38 @@ namespace sqlite2orm {
             auto part = generateBody();
             // sqlite_orm finds `column<c>(&U::id)` by the name of the column the member maps, so a CTE
             // reading `t.id` and `c.id` hands out `t.id` for both, and the names SQLite gives them,
-            // `id` and `id:1`, have to be its column list as well (card 742).
-            if (beforeBody && (this->context.anchorCteRepeatsMember || !renamedColumnNames[cteIndex].empty())) {
+            // `id` and `id:1`, have to be its column list as well (card 742). A CTE renaming a column
+            // by `AS` - `id AS k` - names it `id` in the SQL sqlite_orm writes, so a join matching
+            // columns by name, `USING (k)` or `NATURAL`, failed to prepare or matched no column and
+            // answered every pair of rows (card 741): there its names are its column list too.
+            // A CTE reading such a CTE with no column list, `d AS (SELECT k, x FROM c)`, names its
+            // column `id` the same way, so it is taken to rename as well.
+            renamesColumns[cteIndex] = cteRenamesColumnReference(cte);
+            if (const SelectNode* anchorSelect = cteAnchorSelect(cte);
+                !renamesColumns[cteIndex] && cte.columnNames.empty() && anchorSelect) {
+                for (const auto& item: anchorSelect->fromClause) {
+                    const std::string sourceKey = normalizeSqlIdentifier(item.table.tableName);
+                    for (size_t earlierIndex = 0; !item.table.derivedSelect && earlierIndex < cteIndex;
+                         ++earlierIndex) {
+                        renamesColumns[cteIndex] =
+                            renamesColumns[cteIndex] ||
+                            (renamesColumns[earlierIndex] && cteColumnLists[earlierIndex].names.empty() &&
+                             normalizeSqlIdentifier(ctes[earlierIndex].cteName) == sourceKey);
+                    }
+                }
+            }
+            const bool joinsRenamedColumnsByName = [&]() {
+                if (!renamesColumns[cteIndex]) {
+                    return false;
+                }
+                bool joins = statementJoinsCteByColumnNames(withQueryNode.statement.get(), cte.cteName);
+                for (size_t laterIndex = cteIndex + 1; !joins && laterIndex < ctes.size(); ++laterIndex) {
+                    joins = statementJoinsCteByColumnNames(ctes[laterIndex].query.get(), cte.cteName);
+                }
+                return joins;
+            }();
+            if (beforeBody && (this->context.anchorCteRepeatsMember || !renamedColumnNames[cteIndex].empty() ||
+                               joinsRenamedColumnsByName)) {
                 const std::string cteKey = normalizeSqlIdentifier(cte.cteName);
                 CteColumnList list = cteColumnList(cte, /*namesEveryColumn=*/true);
                 std::set<std::string> distinctNames;

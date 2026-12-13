@@ -1943,6 +1943,147 @@ TEST_CASE("codegen: a bare star over a CTE with an unnamed column joined to a ta
     REQUIRE(result.warnings == std::vector<CodegenWarning>{joinStarWarning(SourceLocation{1, 47}, 48), {withWarning}});
 }
 
+// A CTE renaming a column it reads by `AS` names it by the member in the SQL sqlite_orm writes,
+// `id` for `id AS uid`, so a join matching columns by name - `USING (uid)`, `NATURAL` - failed to
+// prepare or matched no column and answered every pair of rows (card 741, runtime rows in
+// codegen_tests_runtime_values.cpp). Such a CTE declares the names SQLite gives its columns as its
+// column list; joined `ON`, it keeps its code.
+TEST_CASE("codegen: a CTE renaming a column joined by column names declares its column list") {
+    const std::string schema =
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, tag TEXT); "
+        "CREATE TABLE orders (oid INTEGER PRIMARY KEY, uid INTEGER, name TEXT, amount INTEGER); ";
+    const std::string withWarning = "WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, "
+                                    "and `using namespace sqlite_orm::literals` scope for `_ctealias`";
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const std::string listed = "constexpr auto c__uid = colalias_a{};\n"
+                               "constexpr auto c__tag = colalias_b{};\n";
+    const std::string listedCte =
+        "cte<cte_0>(\"uid\", \"tag\").as(select(columns(&Users::id >>= c__uid, &Users::tag >>= c__tag)))";
+    const auto leading = generateLastOfBatch(
+        schema + "WITH c AS (SELECT id AS uid, tag FROM users) SELECT c.uid, c.tag, orders.oid FROM c JOIN orders "
+                 "USING (uid);");
+    REQUIRE(leading.code == prefix + listed + "auto rows = storage.with(" + listedCte +
+                                ", select(columns(column<cte_0>(c__uid), column<cte_0>(c__tag), &Orders::oid), "
+                                "join<Orders>(using_(&Orders::uid))));");
+    REQUIRE(leading.warnings == std::vector<CodegenWarning>{{withWarning}});
+    const auto joined =
+        generateLastOfBatch(schema + "WITH c AS (SELECT id AS uid, tag FROM users) SELECT * FROM orders JOIN c USING "
+                                     "(uid);");
+    REQUIRE(joined.code == prefix + listed + "auto rows = storage.with(" + listedCte +
+                               ", select(columns(&Orders::oid, &Orders::uid, &Orders::name, &Orders::amount, "
+                               "column<cte_0>(c__tag)), join<cte_0>(using_(&Orders::uid))));");
+    REQUIRE(joined.warnings == std::vector<CodegenWarning>{{withWarning}});
+    const auto natural = generateLastOfBatch(
+        schema + "WITH c AS (SELECT id AS uid, tag FROM users) SELECT * FROM c NATURAL JOIN orders;");
+    REQUIRE(natural.code == prefix + listed + "auto rows = storage.with(" + listedCte +
+                                ", select(columns(column<cte_0>(c__uid), column<cte_0>(c__tag), &Orders::oid, "
+                                "&Orders::name, &Orders::amount), natural_join<Orders>()));");
+    REQUIRE(natural.warnings == std::vector<CodegenWarning>{{withWarning}});
+    // The body of a later CTE joining it by name asks for the list as well.
+    const auto body =
+        generateLastOfBatch(schema + "WITH c AS (SELECT id AS uid, tag FROM users), d AS (SELECT "
+                                     "c.tag, orders.oid FROM c JOIN orders USING (uid)) SELECT * FROM d;");
+    REQUIRE(body.code == prefix + "using cte_1 = decltype(2_ctealias);\n" + listed +
+                             "auto rows = storage.with(std::make_tuple(" + listedCte +
+                             ", cte<cte_1>().as(select(columns(column<cte_0>(c__tag), &Orders::oid), "
+                             "join<Orders>(using_(&Orders::uid))))), select(asterisk<cte_1>()));");
+    REQUIRE(body.warnings == std::vector<CodegenWarning>{{withWarning}});
+    const auto on = generateLastOfBatch(schema + "WITH c AS (SELECT id AS uid, tag FROM users) SELECT c.tag FROM c "
+                                                 "JOIN orders ON orders.uid = c.uid;");
+    REQUIRE(on.code == prefix + "auto rows = storage.with(cte<cte_0>().as(select(columns(&Users::id, &Users::tag))), "
+                                "select(column<cte_0>(&Users::tag), join<Orders>(on(c(&Orders::uid) == "
+                                "column<cte_0>(&Users::id)))));");
+    REQUIRE(on.warnings == std::vector<CodegenWarning>{{withWarning}});
+}
+
+// The join by name may stand in a subquery - `IN (…)`, a scalar one - and the CTE it joins may only
+// read the renaming one, `d AS (SELECT uid, tag FROM c)`, which names its column `id` as well: the
+// list is declared there too (card 741, runtime rows in codegen_tests_runtime_values.cpp).
+TEST_CASE("codegen: a CTE renaming a column joined by column names in a subquery or a later CTE declares its list") {
+    const std::string schema =
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, tag TEXT); "
+        "CREATE TABLE orders (oid INTEGER PRIMARY KEY, uid INTEGER, name TEXT, amount INTEGER); ";
+    const std::string withWarning = "WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, "
+                                    "and `using namespace sqlite_orm::literals` scope for `_ctealias`";
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const std::string listed = "constexpr auto c__uid = colalias_a{};\n"
+                               "constexpr auto c__tag = colalias_b{};\n";
+    const std::string listedCte =
+        "cte<cte_0>(\"uid\", \"tag\").as(select(columns(&Users::id >>= c__uid, &Users::tag >>= c__tag)))";
+    const auto in = generateLastOfBatch(
+        schema + "WITH c AS (SELECT id AS uid, tag FROM users) SELECT users.id FROM users WHERE users.tag IN (SELECT "
+                 "c.tag FROM c NATURAL JOIN orders WHERE orders.oid = 11);");
+    REQUIRE(in.code == prefix + listed + "auto rows = storage.with(" + listedCte +
+                           ", select(&Users::id, from<Users>(), where(in(&Users::tag, select(column<cte_0>(c__tag), "
+                           "natural_join<Orders>(), where(c(&Orders::oid) == 11))))));");
+    REQUIRE(in.warnings == std::vector<CodegenWarning>{{withWarning}});
+    const auto scalar = generateLastOfBatch(
+        schema + "WITH c AS (SELECT id AS uid, tag FROM users) SELECT users.id, (SELECT orders.oid FROM c JOIN orders "
+                 "USING (uid) WHERE c.tag = 't2') FROM users;");
+    REQUIRE(scalar.code == prefix + listed + "auto rows = storage.with(" + listedCte +
+                               ", select(columns(&Users::id, select(&Orders::oid, join<Orders>(using_(&Orders::uid)), "
+                               "where(column<cte_0>(c__tag) == \"t2\"))), from<Users>()));");
+    REQUIRE(scalar.warnings == std::vector<CodegenWarning>{{withWarning}});
+    const std::string chained = prefix + "using cte_1 = decltype(2_ctealias);\n"
+                                         "constexpr auto d__uid = colalias_a{};\n"
+                                         "constexpr auto d__tag = colalias_b{};\n"
+                                         "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(columns("
+                                         "&Users::id, &Users::tag))), cte<cte_1>(\"uid\", \"tag\").as(select("
+                                         "columns(column<cte_0>(&Users::id) >>= d__uid, column<cte_0>(&Users::tag) "
+                                         ">>= d__tag)))), select(columns(column<cte_1>(d__tag), &Orders::oid), ";
+    const auto chainUsing =
+        generateLastOfBatch(schema + "WITH c AS (SELECT id AS uid, tag FROM users), d AS (SELECT uid, tag FROM c) "
+                                     "SELECT d.tag, orders.oid FROM d JOIN orders USING (uid);");
+    REQUIRE(chainUsing.code == chained + "join<Orders>(using_(&Orders::uid))));");
+    REQUIRE(chainUsing.warnings == std::vector<CodegenWarning>{{withWarning}});
+    const auto chainNatural =
+        generateLastOfBatch(schema + "WITH c AS (SELECT id AS uid, tag FROM users), d AS (SELECT uid, tag FROM c) "
+                                     "SELECT d.tag, orders.oid FROM d NATURAL JOIN orders;");
+    REQUIRE(chainNatural.code == chained + "natural_join<Orders>()));");
+    REQUIRE(chainNatural.warnings == std::vector<CodegenWarning>{{withWarning}});
+}
+
+// The join by name may stand in a subquery of an INSERT, an UPDATE or a DELETE under WITH as well: the
+// CTE without its list left the DELETE to remove every row and the UPDATE to fail to prepare (card 741,
+// runtime rows in codegen_tests_runtime_values.cpp).
+TEST_CASE("codegen: a CTE renaming a column joined by column names in a DML statement declares its list") {
+    const std::string schema =
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, tag TEXT); "
+        "CREATE TABLE orders (oid INTEGER PRIMARY KEY, uid INTEGER, name TEXT, amount INTEGER); ";
+    const std::vector<CodegenWarning> warnings{
+        {"WITH … DML: second argument omits the `storage.` prefix (sqlite_orm::with / with_recursive)"},
+        {"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using namespace "
+         "sqlite_orm::literals` scope for `_ctealias`"}};
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "constexpr auto c__uid = colalias_a{};\n"
+                               "constexpr auto c__tag = colalias_b{};\n"
+                               "storage.with(cte<cte_0>(\"uid\", \"tag\").as(select(columns(&Users::id >>= c__uid, "
+                               "&Users::tag >>= c__tag))), ";
+    const auto deleted = generateLastOfBatch(
+        schema + "WITH c AS (SELECT id AS uid, tag FROM users) DELETE FROM orders WHERE orders.oid IN (SELECT "
+                 "orders.oid FROM c NATURAL JOIN orders WHERE c.tag = 't1');");
+    REQUIRE(deleted.code == prefix + "remove_all<Orders>(where(in(&Orders::oid, select(&Orders::oid, "
+                                     "natural_join<Orders>(), where(column<cte_0>(c__tag) == \"t1\"))))));");
+    REQUIRE(deleted.warnings == warnings);
+    const auto updated = generateLastOfBatch(
+        schema + "WITH c AS (SELECT id AS uid, tag FROM users) UPDATE orders SET amount = 0 WHERE orders.oid IN "
+                 "(SELECT orders.oid FROM c JOIN orders USING (uid) WHERE c.tag = 't2');");
+    REQUIRE(updated.code == prefix + "update_all(set(c(&Orders::amount) = 0), where(in(&Orders::oid, select("
+                                     "&Orders::oid, join<Orders>(using_(&Orders::uid)), where(column<cte_0>(c__tag) "
+                                     "== \"t2\"))))));");
+    REQUIRE(updated.warnings == warnings);
+    const auto inserted = generateLastOfBatch(
+        schema + "WITH c AS (SELECT id AS uid, tag FROM users) INSERT INTO orders (uid, name, amount) SELECT c.uid, "
+                 "c.tag, orders.amount + 100 FROM c JOIN orders USING (uid) WHERE orders.oid = 11;");
+    REQUIRE(inserted.code == prefix + "insert(into<Orders>(), columns(&Orders::uid, &Orders::name, &Orders::amount), "
+                                      "select(columns(column<cte_0>(c__uid), column<cte_0>(c__tag), c(&Orders::amount) "
+                                      "+ 100), join<Orders>(using_(&Orders::uid)), where(c(&Orders::oid) == 11))));");
+    REQUIRE(inserted.warnings == warnings);
+}
+
 // Every arm of a compound body spells a bare `*` over a join out the way its driving SELECT does
 // (card 649, runtime rows in codegen_tests_runtime_values.cpp): sqlite_orm reads the CTE's columns
 // off the driving SELECT alone, and an arm left with `asterisk<Users>()` gave the compound three

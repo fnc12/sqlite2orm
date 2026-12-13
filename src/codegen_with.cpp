@@ -2,6 +2,7 @@
 #include "codegen_context.h"
 #include "codegen_select_from.h"
 #include "codegen_utils.h"
+#include "cte_column_name_reads.h"
 #include "select_scope_columns.h"
 #include <sqlite2orm/codegen.h>
 #include <sqlite2orm/utils.h>
@@ -424,6 +425,74 @@ namespace sqlite2orm {
             }
         }
 
+        /**
+         *  The SELECTs a statement reads its rows from: the statement itself, or each arm of a
+         *  compound one. None for any other statement.
+         */
+        std::vector<const SelectNode*> statementSelects(const AstNode* statement) {
+            std::vector<const SelectNode*> selects;
+            if (const auto* select = dynamic_cast<const SelectNode*>(statement)) {
+                selects.push_back(select);
+            } else if (const auto* compound = dynamic_cast<const CompoundSelectNode*>(statement)) {
+                for (const auto& arm: compound->selects) {
+                    if (const auto* armSelect = dynamic_cast<const SelectNode*>(arm.get())) {
+                        selects.push_back(armSelect);
+                    }
+                }
+            }
+            return selects;
+        }
+
+        /**
+         *  The names SQLite gives the result columns of CTE `cte` that are expressions with no
+         *  alias, normalized: `x + 1` of `SELECT id, x + 1 FROM u`. `list` is the column list
+         *  `cteColumnList` names every column of the CTE with.
+         */
+        std::set<std::string> cteExpressionColumnNames(const CommonTableExpression& cte, const CteColumnList& list) {
+            const SelectNode* anchorSelect = dynamic_cast<const SelectNode*>(cte.query.get());
+            if (auto* compound = dynamic_cast<const CompoundSelectNode*>(cte.query.get())) {
+                anchorSelect =
+                    compound->selects.empty() ? nullptr : dynamic_cast<const SelectNode*>(compound->selects[0].get());
+            }
+            std::set<std::string> names;
+            if (!anchorSelect || anchorSelect->columns.size() != list.names.size()) {
+                return names;
+            }
+            for (size_t columnIndex = 0; columnIndex < anchorSelect->columns.size(); ++columnIndex) {
+                const SelectColumn& column = anchorSelect->columns[columnIndex];
+                const AstNode* expression = column.expression.get();
+                if (column.alias.empty() && !dynamic_cast<const ColumnRefNode*>(expression) &&
+                    !dynamic_cast<const QualifiedColumnRefNode*>(expression)) {
+                    names.insert(normalizeSqlIdentifier(list.names[columnIndex]));
+                }
+            }
+            return names;
+        }
+
+        /**
+         *  Whether `select` reads CTE `cteKey` through a star only a column list of the CTE lets the
+         *  code spell out: one `selectResultColumns` spells out under `listed`, the CTE named by that
+         *  list, and not under `unlisted`.
+         */
+        bool selectReadsCteThroughListedStar(const CodeGeneratorContext& unlisted,
+                                             const CodeGeneratorContext& listed,
+                                             const SelectNode& select,
+                                             const std::string& cteKey) {
+            std::set<std::string> cteQualifiers;
+            for (const FromClauseItem& item: select.fromClause) {
+                if (!item.table.derivedSelect && normalizeSqlIdentifier(item.table.tableName) == cteKey) {
+                    cteQualifiers.insert(
+                        normalizeSqlIdentifier(item.table.alias ? *item.table.alias : item.table.tableName));
+                }
+            }
+            if (cteQualifiers.empty()) {
+                return false;
+            }
+            std::vector<CodegenWarning> ignoredWarnings;
+            return selectResultColumns(listed, select, ignoredWarnings).size() !=
+                   selectResultColumns(unlisted, select, ignoredWarnings).size();
+        }
+
     }
 
     WithCodeGenerator::WithCodeGenerator(CodeGenerator& coordinator, CodeGeneratorContext& context) :
@@ -730,6 +799,53 @@ namespace sqlite2orm {
                     cteColumnLists[cteIndex] = std::move(list);
                     declareColumnVariables(cteIndex);
                     part = generateBody();
+                }
+            }
+            // An expression with no alias is named by its text alone, so a CTE reading `x + 1` names
+            // no column list and not every column: `c.*` over a LEFT JOIN bringing it in stayed
+            // `asterisk<cte_0>()` and read a row with no match back as `NULL, 0`, and `c."x + 1"` -
+            // in any clause, subquery or later CTE body - read a member `x___1` no struct has
+            // (card 761). Where the statement reads the CTE so, its body is generated again with the
+            // names SQLite gives its columns as its column list, as one beside an expression named by
+            // `AS` is. Every other such CTE keeps its code.
+            const std::string cteKey = normalizeSqlIdentifier(cte.cteName);
+            if (beforeBody && cteColumnLists[cteIndex].names.empty() &&
+                !this->context.cteKeysNamingEveryColumn.contains(cteKey)) {
+                CteColumnList list = cteColumnList(cte, /*namesEveryColumn=*/true);
+                std::vector<std::string> listedNames;
+                for (const auto& columnName: list.names) {
+                    listedNames.push_back(normalizeSqlIdentifier(columnName));
+                }
+                const std::set<std::string> expressionNames = cteExpressionColumnNames(cte, list);
+                const std::set<std::string> distinctNames(listedNames.begin(), listedNames.end());
+                const std::vector<const SelectNode*> readers = statementSelects(withQueryNode.statement.get());
+                bool readsByName =
+                    statementReadsCteColumnByName(withQueryNode.statement.get(), cteKey, expressionNames);
+                for (size_t laterIndex = cteIndex + 1; !readsByName && laterIndex < ctes.size(); ++laterIndex) {
+                    readsByName = statementReadsCteColumnByName(ctes[laterIndex].query.get(), cteKey, expressionNames);
+                }
+                if (!expressionNames.empty() && distinctNames.size() == listedNames.size() &&
+                    (readsByName || !readers.empty())) {
+                    CodeGeneratorContext unlisted = this->context;
+                    CodeGenResult unlistedPart = part;
+                    this->context = *beforeBody;
+                    this->context.cteColumnNamesByTableKey[cteKey] = list.names;
+                    this->context.cteResultColumnNamesByTableKey[cteKey] = listedNames;
+                    this->context.cteKeysNamingEveryColumn.insert(cteKey);
+                    cteColumnLists[cteIndex] = std::move(list);
+                    declareColumnVariables(cteIndex);
+                    part = generateBody();
+                    const bool readsByListedNames =
+                        readsByName || std::any_of(readers.begin(), readers.end(), [&](const SelectNode* reader) {
+                            return selectReadsCteThroughListedStar(unlisted, this->context, *reader, cteKey);
+                        });
+                    if (!readsByListedNames) {
+                        this->context = std::move(unlisted);
+                        part = std::move(unlistedPart);
+                        cteColumnLists[cteIndex] = {};
+                        columnVariables[cteIndex].clear();
+                        columnNameParts[cteIndex].clear();
+                    }
                 }
             }
             if (const auto* compound = dynamic_cast<const CompoundSelectNode*>(cte.query.get())) {

@@ -537,11 +537,13 @@ namespace sqlite2orm {
         for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
             // A column the driving arm reads is named by its member, which no widening keeps, and
             // a NULL it gives is typed by the arms after it already (`cteDrivingNullColumnCppTypes`).
+            // A CAST gives the column of the CTE the affinity of its type, which IFNULL would drop:
+            // `CAST(a AS INTEGER) UNION ALL SELECT 2.5` answers `v = '7'` for the 7 only with it.
             const AstNode& drivingValue = generatedOperandNode(*armColumns.front().at(columnIndex).expression);
             const std::optional<std::string>& drivingCppType = drivingCppTypes[columnIndex];
             if (!drivingCppType || dynamic_cast<const ColumnRefNode*>(&drivingValue) ||
                 dynamic_cast<const QualifiedColumnRefNode*>(&drivingValue) ||
-                dynamic_cast<const NullLiteralNode*>(&drivingValue)) {
+                dynamic_cast<const CastNode*>(&drivingValue) || dynamic_cast<const NullLiteralNode*>(&drivingValue)) {
                 continue;
             }
             // The arms after it are typed by the values SQLite computes for them over their own

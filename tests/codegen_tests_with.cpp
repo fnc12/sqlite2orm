@@ -3257,6 +3257,10 @@ TEST_CASE("codegen: a column of a compound CTE is widened to the widest arithmet
             prefix + aliasN +
                 "auto rows = storage.with_recursive(cte<cte_0>(\"n\").as(union_all(select(1 >>= c__n), "
                 "select(column<cte_0>(c__n) + 1, where(column<cte_0>(c__n) < 3)))), select(column<cte_0>(c__n)));");
+    REQUIRE(lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT 2.5) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(cast<int64_t>(&T::a) >>= c__v), "
+                "select(2.5))), select(as_optional(column<cte_0>(c__v))));");
     REQUIRE(lastOf("WITH c AS (SELECT a + 1 AS v FROM t UNION ALL SELECT 0.5 FROM t) SELECT v FROM c;") ==
             prefix + aliasV +
                 "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(c(&T::a) + 1 >>= c__v), "
@@ -3279,9 +3283,10 @@ TEST_CASE("codegen: a column of a compound CTE is widened to the widest arithmet
                 "The driving arm of a compound CTE body gives this column as `ifnull<T>(expr, nullptr)`, T the "
                 "widest arithmetic type the arms of the column come out as: sqlite_orm types a column of a CTE by "
                 "its driving arm alone, which read the values of the other arms back narrowed (`a > 1 UNION "
-                "SELECT 2` read the 2 back as `true`). IFNULL with a NULL fallback answers its argument "
-                "unchanged, its type and its NULL included, where a CAST to REAL would turn the integer 1 into "
-                "1.0 for whatever reads the CTE.",
+                "SELECT 2` read the 2 back as `true`). IFNULL with a NULL fallback answers an expression of no "
+                "affinity unchanged, its type and its NULL included, where a CAST to REAL would turn the integer "
+                "1 into 1.0 for whatever reads the CTE; a column or a CAST, which give the column of the CTE an "
+                "affinity, is left as written.",
                 SourceLocation{1, 19},
                 1}});
 }

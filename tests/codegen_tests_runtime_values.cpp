@@ -2048,6 +2048,8 @@ TEST_CASE("runtime: a column of a compound CTE reads back the values of arms wid
         lastOf("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 0.5 FROM c WHERE n < 3) SELECT n FROM c;"),
         lastOf("WITH c AS (SELECT 1 AS v FROM t UNION ALL SELECT a + 0.5 FROM t) SELECT v / 2 FROM c;"),
         lastOf("WITH c AS (SELECT a > 1 AS v FROM t UNION ALL SELECT 2 FROM t) SELECT count(*) FROM c WHERE v = 2;"),
+        lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT 2.5) "
+               "SELECT count(*) FROM c WHERE v = '7';"),
     };
     REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,1,2",
                                                                       "NULL,1,7.5",
@@ -2058,7 +2060,8 @@ TEST_CASE("runtime: a column of a compound CTE reads back the values of arms wid
                                                                       "NULL,1,2.5,2.5",
                                                                       "1,1.5,2,2.5,3",
                                                                       "0,0,NULL,3.75",
-                                                                      "2"});
+                                                                      "2",
+                                                                      "1"});
 }
 
 // A literal column of a compound CTE an arm computing a NULL reads into read the NULL back as 0 or ""

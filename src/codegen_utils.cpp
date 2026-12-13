@@ -606,8 +606,9 @@ namespace sqlite2orm {
         "The driving arm of a compound CTE body gives this column as `ifnull<T>(expr, nullptr)`, T the widest "
         "arithmetic type the arms of the column come out as: sqlite_orm types a column of a CTE by its driving "
         "arm alone, which read the values of the other arms back narrowed (`a > 1 UNION SELECT 2` read the 2 "
-        "back as `true`). IFNULL with a NULL fallback answers its argument unchanged, its type and its "
-        "NULL included, where a CAST to REAL would turn the integer 1 into 1.0 for whatever reads the CTE.";
+        "back as `true`). IFNULL with a NULL fallback answers an expression of no affinity unchanged, its "
+        "type and its NULL included, where a CAST to REAL would turn the integer 1 into 1.0 for whatever "
+        "reads the CTE; a column or a CAST, which give the column of the CTE an affinity, is left as written.";
 
     const std::string kCommentExistsResultCast =
         "An EXISTS result column is generated as `cast<bool>(exists(…))`: sqlite_orm declares no "

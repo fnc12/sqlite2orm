@@ -911,16 +911,30 @@ namespace sqlite2orm {
                 for (const auto& columnName: list.names) {
                     listedNames.push_back(normalizeSqlIdentifier(columnName));
                 }
+                // Two columns of one text, `x + 1, x + 1`, are `x + 1` and `x + 1:1` to SQLite, which
+                // the list names them as too: a list repeating a name would read the first for both,
+                // and a CTE given none read `NULL, NULL` of a row with no match back as `0, 0` (card 765).
+                const std::vector<std::string> spelledNames = listedNames;
+                std::set<std::string> renamedNames;
+                renameRepeatedColumnNames(listedNames);
+                for (size_t columnIndex = 0; columnIndex < listedNames.size(); ++columnIndex) {
+                    if (listedNames[columnIndex] != spelledNames[columnIndex]) {
+                        // The renamed name keeps the spelling of the name it was made from up to its `:N`.
+                        const size_t suffixStart = listedNames[columnIndex].rfind(':');
+                        list.names[columnIndex] =
+                            "\"" + stripIdentifierQuotes(list.names[columnIndex]).substr(0, suffixStart) +
+                            listedNames[columnIndex].substr(suffixStart) + "\"";
+                        renamedNames.insert(list.names[columnIndex]);
+                    }
+                }
                 const std::set<std::string> expressionNames = cteExpressionColumnNames(cte, list);
-                const std::set<std::string> distinctNames(listedNames.begin(), listedNames.end());
                 const std::vector<const SelectNode*> readers = statementSelects(withQueryNode.statement.get());
                 bool readsByName =
                     statementReadsCteColumnByName(withQueryNode.statement.get(), cteKey, expressionNames);
                 for (size_t laterIndex = cteIndex + 1; !readsByName && laterIndex < ctes.size(); ++laterIndex) {
                     readsByName = statementReadsCteColumnByName(ctes[laterIndex].query.get(), cteKey, expressionNames);
                 }
-                if (!expressionNames.empty() && distinctNames.size() == listedNames.size() &&
-                    (readsByName || !readers.empty())) {
+                if (!expressionNames.empty() && (readsByName || !readers.empty())) {
                     CodeGeneratorContext unlisted = this->context;
                     CodeGenResult unlistedPart = part;
                     this->context = *beforeBody;
@@ -928,6 +942,7 @@ namespace sqlite2orm {
                     this->context.cteResultColumnNamesByTableKey[cteKey] = listedNames;
                     this->context.cteKeysNamingEveryColumn.insert(cteKey);
                     cteColumnLists[cteIndex] = std::move(list);
+                    renamedColumnNames[cteIndex] = renamedNames;
                     declareColumnVariables(cteIndex);
                     part = generateBody();
                     const bool readsByListedNames =
@@ -938,6 +953,7 @@ namespace sqlite2orm {
                         this->context = std::move(unlisted);
                         part = std::move(unlistedPart);
                         cteColumnLists[cteIndex] = {};
+                        renamedColumnNames[cteIndex].clear();
                         columnVariables[cteIndex].clear();
                         columnNameParts[cteIndex].clear();
                     }

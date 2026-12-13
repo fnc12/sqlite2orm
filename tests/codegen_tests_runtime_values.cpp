@@ -1841,6 +1841,27 @@ TEST_CASE("runtime: a CTE read through a star or by the name of an expression co
                                                                       "NULL|NULL,7|4"});
 }
 
+// A CTE repeating the text of an expression column with no alias, `x + 1, x + 1`, read through a star
+// over a LEFT JOIN bringing it in read a row with no match back as `NULL, 0, 0` (card 765). Expected rows
+// checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a CTE repeating the text of an expression column with no alias reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT id, x + 1, x + 1 FROM u) SELECT c.* FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, x + 1, X + 1 FROM u) SELECT * FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, x + 1, x + 1 FROM u) SELECT c.\"x + 1:1\" FROM t LEFT JOIN c ON c.id = t.a ORDER "
+               "BY t.id;"),
+        lastOf("WITH c AS (SELECT id, id, upper(y) FROM u) SELECT c.* FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL|NULL|NULL,7|4|4",
+                                                                      "1|NULL|NULL|NULL|NULL|NULL,2|7|xyz|7|4|4",
+                                                                      "NULL,4",
+                                                                      "NULL|NULL|NULL,7|7|YY"});
+}
+
 // A column the driving SELECT of a CTE computes over a column the schema leaves nullable read a NULL
 // of that column back as 0 or "" (card 754). Expected rows checked against sqlite3 3.51 over
 // `leftJoinSchema`.

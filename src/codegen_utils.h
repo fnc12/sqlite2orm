@@ -1280,6 +1280,17 @@ namespace sqlite2orm {
     std::vector<ResultColumnWidening> compoundSelectResultWidening(const CompoundSelectNode& compoundNode,
                                                                    const CodeGeneratorContext& context);
     /**
+     *  The value type each column of a compound CTE body is read back as where its driving arm is
+     *  a NULL, nullopt for every other column. sqlite_orm types a column of a CTE by the driving
+     *  arm alone, so `WITH c AS (SELECT NULL AS v UNION ALL SELECT 'q')` read `nullptr` for
+     *  the `std::nullptr_t` of `select(nullptr >>= c__v)` and lost the 'q' (card 757). The type is
+     *  the one the arms after it share, an `std::optional` taken by its value, or the widest of
+     *  their arithmetic types; the driving arm reads the NULL as the `std::optional` of it. Empty
+     *  where no column is so typed: an arm with no type named, arms of no common type.
+     */
+    std::vector<std::optional<std::string>> cteDrivingNullColumnCppTypes(const CompoundSelectNode& compoundNode,
+                                                                         const CodeGeneratorContext& context);
+    /**
      *  Whether a SELECT result column has to be generated as `cast<int64_t>(...)` for the integer
      *  SQLite computes to reach the caller whole. sqlite_orm types the bitwise operators `int`, so
      *  a result outside the int32 range is truncated — `9223372036854775807 & -1` reads back as -1.

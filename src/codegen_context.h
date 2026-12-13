@@ -420,6 +420,12 @@ namespace sqlite2orm {
          */
         bool pendingCteDrivingSelect = false;
         /**
+         *  Set by the WITH generator with the driving SELECT of a compound CTE body and taken by
+         *  that select: the value type of each of its NULL columns the CTE reads back as the
+         *  `std::optional` of, nullopt for the rest (`cteDrivingNullColumnCppTypes`).
+         */
+        std::vector<std::optional<std::string>> pendingCteDrivingNullColumnCppTypes;
+        /**
          *  Set by the WITH generator before it generates the body of a CTE with no column list:
          *  the driving SELECT of that body, the one sqlite_orm takes the CTE's columns from, fills
          *  `anchorCteAliasColumnMembers` and clears it, so the arms after it leave the list alone.

@@ -3123,6 +3123,72 @@ TEST_CASE("codegen: a column of a compound CTE a NULL arm reads into is widened"
                 "select(column<cte_0>(c__v)));");
 }
 
+// sqlite_orm types a column of a compound CTE by the driving arm alone, so a NULL there typed it as the
+// `std::nullptr_t` of `nullptr` and read every row back as `nullptr` (card 757). The driving arm reads
+// such a NULL as the `std::optional` of the type the other arms share, or of the widest of their
+// arithmetic types; arms of no common type, and a body of one SELECT, leave the `nullptr` as written.
+TEST_CASE("codegen: a NULL the driving arm of a compound CTE gives a column is typed by the other arms") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const std::string aliasV = "constexpr auto c__v = colalias_a{};\n";
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT 'q') SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(std::optional<std::string>() >>= "
+                "c__v), select(\"q\"))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c(v) AS (SELECT NULL UNION ALL SELECT y FROM u) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(std::optional<std::string>() >>= "
+                "c__v), select(&U::y))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT b FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(std::optional<std::string>() >>= "
+                "c__v), select(&T::b))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT 1 AS p, NULL AS v UNION ALL SELECT 2, 'q') SELECT p, v FROM c;") ==
+            prefix + "constexpr auto c__p = colalias_a{};\n"
+                     "constexpr auto c__v = colalias_b{};\n"
+                     "auto rows = storage.with(cte<cte_0>(\"p\", \"v\").as(union_all(select(columns(1 >>= c__p, "
+                     "std::optional<std::string>() >>= c__v)), select(columns(2, \"q\")))), "
+                     "select(columns(column<cte_0>(c__p), column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT x FROM u) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(std::optional<int64_t>() >>= c__v), "
+                "select(&U::x))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT rowid FROM u) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(std::optional<int64_t>() >>= c__v), "
+                "select(rowid<U>()))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT x FROM u UNION ALL SELECT 2.5) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(std::optional<double>() >>= c__v), "
+                "select(&U::x), select(2.5))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT a > 1 FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(std::optional<bool>() >>= c__v), "
+                "select(c(&T::a) > 1))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT NULL UNION ALL SELECT 'q') SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(std::optional<std::string>() >>= "
+                "c__v), select(nullptr), select(\"q\"))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH RECURSIVE c(n) AS (SELECT NULL UNION ALL SELECT 1 FROM c WHERE n IS NULL) SELECT n FROM c;") ==
+            prefix +
+                "constexpr auto c__n = colalias_a{};\n"
+                "auto rows = storage.with_recursive(cte<cte_0>(\"n\").as(union_all(select(std::optional<int>() >>= "
+                "c__n), select(1, where(is_null(column<cte_0>(c__n)))))), select(column<cte_0>(c__n)));");
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT 1 UNION ALL SELECT 'q') SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(nullptr >>= c__v), select(1), "
+                "select(\"q\"))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(select(nullptr >>= c__v)), "
+                "select(column<cte_0>(c__v)));");
+}
+
 // An arm computing a column the driving arm gives a literal read the literal as no field, so `a + 1`
 // over a nullable `a` read its NULL back as 0 and `CAST(NULL AS TEXT)` as "" (card 759). Such a column
 // is widened where the arm may compute a NULL over its own scope; `n + 1` of a recursive CTE over

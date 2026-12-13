@@ -41,6 +41,8 @@ namespace sqlite2orm {
         const std::vector<std::string> anchorCteBindings =
             std::exchange(this->context.pendingAnchorCteBindings, std::vector<std::string>{});
         const bool drivesCte = std::exchange(this->context.pendingCteDrivingSelect, false);
+        const std::vector<std::optional<std::string>> drivingNullColumnCppTypes =
+            std::exchange(this->context.pendingCteDrivingNullColumnCppTypes, {});
         struct SubselectAliasRestore {
             CodeGeneratorContext* ctx;
             SqlNameMap<std::string> savedAliases;
@@ -520,7 +522,16 @@ namespace sqlite2orm {
             if (drivesCte && !resultKeepsStar) {
                 noteCteColumnField(resultColumns.at(colIndex), colIndex, resultColumns.size());
             }
-            const std::string code = cteColumnOrPlaceholder(columnExpression, expressionCode(columnExpression));
+            // A NULL the driving SELECT of a compound CTE gives a column is read as the
+            // `std::optional` of the type the other arms give it: sqlite_orm types the column of
+            // the CTE by this select alone, and `nullptr` read every row of it back as `nullptr`
+            // (card 757).
+            const bool typedNull = drivesCte && colIndex < drivingNullColumnCppTypes.size() &&
+                                   drivingNullColumnCppTypes[colIndex] &&
+                                   dynamic_cast<const NullLiteralNode*>(&generatedOperandNode(columnExpression));
+            const std::string code = typedNull
+                                         ? "std::optional<" + *drivingNullColumnCppTypes[colIndex] + ">()"
+                                         : cteColumnOrPlaceholder(columnExpression, expressionCode(columnExpression));
             const std::string resultColumn = colExprAsResultColumn(colIndex, code);
             if (collectsAliasColumnMembers && resultColumn == code &&
                 this->context.emittedAliasColumnNode == &columnExpression) {

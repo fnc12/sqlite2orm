@@ -4,6 +4,7 @@
 
 #include <initializer_list>
 #include <string>
+#include <vector>
 
 namespace sqlite2orm {
 
@@ -19,7 +20,7 @@ namespace sqlite2orm {
                     return false;
                 }
                 if (const auto* select = dynamic_cast<const SelectNode*>(node)) {
-                    return this->joinsByNames(*select) || this->inClauses(*select);
+                    return this->joinsByNames(select->fromClause) || this->inClauses(*select);
                 }
                 if (const auto* compound = dynamic_cast<const CompoundSelectNode*>(node)) {
                     for (const auto& arm: compound->selects) {
@@ -37,17 +38,29 @@ namespace sqlite2orm {
                     }
                     return this->inStatement(with->statement.get());
                 }
+                if (const auto* insert = dynamic_cast<const InsertNode*>(node)) {
+                    return this->inInsert(*insert);
+                }
+                if (const auto* update = dynamic_cast<const UpdateNode*>(node)) {
+                    return this->joinsByNames(update->fromClause) || this->inFrom(update->fromClause) ||
+                           this->inAssignments(update->assignments) || this->inExpression(update->whereClause.get()) ||
+                           this->inReturning(update->returning);
+                }
+                if (const auto* deleteNode = dynamic_cast<const DeleteNode*>(node)) {
+                    return this->inExpression(deleteNode->whereClause.get()) ||
+                           this->inReturning(deleteNode->returning);
+                }
                 return false;
             }
 
           private:
             std::string cteKey;
 
-            /** Whether the FROM of `select` reads the CTE beside a join matching columns by name. */
-            bool joinsByNames(const SelectNode& select) const {
+            /** Whether the FROM `items` read the CTE beside a join matching columns by name. */
+            bool joinsByNames(const std::vector<FromClauseItem>& items) const {
                 bool readsCte = false;
                 bool matchesNames = false;
-                for (const auto& item: select.fromClause) {
+                for (const auto& item: items) {
                     readsCte = readsCte || (!item.table.derivedSelect &&
                                             normalizeSqlIdentifier(item.table.tableName) == this->cteKey);
                     matchesNames = matchesNames || !item.usingColumnNames.empty() ||
@@ -63,16 +76,8 @@ namespace sqlite2orm {
                         return true;
                     }
                 }
-                for (const auto& item: select.fromClause) {
-                    if (this->inExpression(item.onExpression.get()) ||
-                        this->inStatement(item.table.derivedSelect.get())) {
-                        return true;
-                    }
-                    for (const auto& argument: item.table.tableFunctionArgs) {
-                        if (this->inExpression(argument.get())) {
-                            return true;
-                        }
-                    }
+                if (this->inFrom(select.fromClause)) {
+                    return true;
                 }
                 if (this->inAny({select.whereClause.get(),
                                  select.having.get(),
@@ -90,6 +95,52 @@ namespace sqlite2orm {
                 }
                 for (const auto& window: select.namedWindows) {
                     if (this->inOver(window.definition.get())) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            bool inFrom(const std::vector<FromClauseItem>& items) const {
+                for (const auto& item: items) {
+                    if (this->inExpression(item.onExpression.get()) ||
+                        this->inStatement(item.table.derivedSelect.get())) {
+                        return true;
+                    }
+                    for (const auto& argument: item.table.tableFunctionArgs) {
+                        if (this->inExpression(argument.get())) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+
+            bool inInsert(const InsertNode& insert) const {
+                for (const auto& row: insert.valueRows) {
+                    for (const auto& value: row) {
+                        if (this->inExpression(value.get())) {
+                            return true;
+                        }
+                    }
+                }
+                return this->inStatement(insert.selectStatement.get()) ||
+                       this->inAny({insert.upsertConflictWhere.get(), insert.upsertUpdateWhere.get()}) ||
+                       this->inAssignments(insert.upsertUpdateAssignments) || this->inReturning(insert.returning);
+            }
+
+            bool inAssignments(const std::vector<UpdateAssignment>& assignments) const {
+                for (const auto& assignment: assignments) {
+                    if (this->inExpression(assignment.value.get())) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            bool inReturning(const std::vector<ReturningColumn>& returning) const {
+                for (const auto& column: returning) {
+                    if (this->inExpression(column.expression.get())) {
                         return true;
                     }
                 }

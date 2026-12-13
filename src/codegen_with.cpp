@@ -799,6 +799,9 @@ namespace sqlite2orm {
             // The types the driving SELECT of a compound body widens its columns to, which the
             // fields of those columns carry (`cteDrivingWidenedColumnCppTypes`).
             std::vector<std::optional<std::string>> drivingWidenedColumnCppTypes;
+            // The NULLs of the driving SELECT of a compound body no type is named for
+            // (`CteDrivingNullColumns::untypedNulls`).
+            std::vector<const AstNode*> untypedDrivingNulls;
             // sqlite_orm reads `column<c>(&T::x)` off the first column of `c` named by that member,
             // so a CTE with no column list whose driving SELECT reads two of its columns through one
             // member — both sides of a self-join, a CTE beside the table it reads — would hand out
@@ -818,8 +821,9 @@ namespace sqlite2orm {
                 this->context.anchorCteKey = normalizeSqlIdentifier(cte.cteName);
                 this->context.pendingCteDrivingSelect = true;
                 if (const auto* compound = dynamic_cast<const CompoundSelectNode*>(cte.query.get())) {
-                    this->context.pendingCteDrivingNullColumnCppTypes =
-                        cteDrivingNullColumnCppTypes(*compound, this->context);
+                    CteDrivingNullColumns drivingNullColumns = cteDrivingNullColumns(*compound, this->context);
+                    this->context.pendingCteDrivingNullColumnCppTypes = std::move(drivingNullColumns.cppTypes);
+                    untypedDrivingNulls = std::move(drivingNullColumns.untypedNulls);
                     drivingWidenedColumnCppTypes = cteDrivingWidenedColumnCppTypes(*compound, this->context);
                     this->context.pendingCteDrivingWidenedColumnCppTypes = drivingWidenedColumnCppTypes;
                 }
@@ -980,6 +984,17 @@ namespace sqlite2orm {
             warnings.insert(warnings.end(),
                             std::make_move_iterator(part.warnings.begin()),
                             std::make_move_iterator(part.warnings.end()));
+            // sqlite_orm types a column of the CTE by its driving SELECT alone, so a NULL there no
+            // type is named for reads the values the other arms give it back as `nullptr` (card 769).
+            for (const AstNode* untypedNull: part.code.empty() ? std::vector<const AstNode*>{} : untypedDrivingNulls) {
+                warnings.push_back(CodegenWarning{
+                    "the NULL the first SELECT of CTE `" + cte.cteName +
+                        "` gives this column is generated as `nullptr`: the values the other SELECTs give it share "
+                        "no C++ type known here, and sqlite_orm types a column of a CTE by its first SELECT alone, "
+                        "so every row reads it back as `nullptr`",
+                    untypedNull->location,
+                    4});
+            }
             if (part.code.empty()) {
                 // Without storage.with() nothing declares the CTE, so the outer statement would read
                 // the CTE's name as a table: a struct no schema declares, or a table of the same name

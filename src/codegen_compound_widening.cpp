@@ -1,3 +1,4 @@
+#include "codegen_compound_widening.h"
 #include "codegen_utils.h"
 #include "codegen_context.h"
 #include "codegen_literal_digits.h"

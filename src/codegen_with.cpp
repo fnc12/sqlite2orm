@@ -1,4 +1,5 @@
 #include "codegen_with.h"
+#include "codegen_compound_widening.h"
 #include "codegen_context.h"
 #include "codegen_select_from.h"
 #include "codegen_utils.h"

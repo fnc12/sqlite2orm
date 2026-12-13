@@ -2048,7 +2048,9 @@ TEST_CASE("runtime: a column of a compound CTE reads back the values of arms wid
         lastOf("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 0.5 FROM c WHERE n < 3) SELECT n FROM c;"),
         lastOf("WITH c AS (SELECT 1 AS v FROM t UNION ALL SELECT a + 0.5 FROM t) SELECT v / 2 FROM c;"),
         lastOf("WITH c AS (SELECT a > 1 AS v FROM t UNION ALL SELECT 2 FROM t) SELECT count(*) FROM c WHERE v = 2;"),
-        lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT 2.5) "
+        // The later arm is an expression: sqlite_orm binds a literal arm, and a bare bound parameter
+        // there drops the INTEGER affinity of the CAST in sqlite3 3.45 and later all the same.
+        lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT a + 0.5 FROM t) "
                "SELECT count(*) FROM c WHERE v = '7';"),
     };
     REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,1,2",

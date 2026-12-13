@@ -2787,8 +2787,8 @@ TEST_CASE("codegen: a CTE read through a star or by the name of an expression co
             listed("x + 1",
                    "c__x___1",
                    xPlusOne,
-                   "columns(&T::id, select(column<cte_0>(c__x___1), from<cte_0>(), where(column<cte_0>(c__id) == "
-                   "&T::a))), from<T>(), order_by(&T::id)"));
+                   "columns(&T::id, as_optional(select(column<cte_0>(c__x___1), from<cte_0>(), "
+                   "where(column<cte_0>(c__id) == &T::a)))), from<T>(), order_by(&T::id)"));
     REQUIRE(lastOf("WITH c AS (SELECT id, x + 1 FROM u), d AS (SELECT id, \"x + 1\" FROM c) SELECT d.* FROM t LEFT "
                    "JOIN d ON d.id = t.a ORDER BY t.id;") ==
             "using namespace sqlite_orm::literals;\n"

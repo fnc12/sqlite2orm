@@ -387,12 +387,7 @@ namespace sqlite2orm {
             };
             if (!arm.fromClause.empty()) {
                 scope.emplace(arm, context);
-                resolveColumn = [&scope](const AstNode& argument) {
-                    if (const SourceTableColumn* column = scope->resolve(argument)) {
-                        return column;
-                    }
-                    return scope->cteSourceColumn(argument);
-                };
+                resolveColumn = scope->fieldResolver();
             }
             return armRowCppType(expression, resolveColumn, context);
         }
@@ -655,12 +650,7 @@ namespace sqlite2orm {
                 // which the resolver of the scope answers only for a CTE a LEFT JOIN brings in
                 // (card 739).
                 armScopes.push_back(std::make_unique<SelectScopeColumns>(*arm, context));
-                armResolvers.emplace_back([scope = armScopes.back().get()](const AstNode& argument) {
-                    if (const SourceTableColumn* column = scope->resolve(argument)) {
-                        return column;
-                    }
-                    return scope->cteSourceColumn(argument);
-                });
+                armResolvers.push_back(armScopes.back()->fieldResolver());
                 armNullExtensions.push_back(armScopes.back()->nullExtension());
             }
         }

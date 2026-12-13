@@ -1151,15 +1151,9 @@ namespace sqlite2orm {
             // by the field the body writes for it, which the resolver of the scope answers only for
             // a CTE a LEFT JOIN brings in: over a plain `FROM c` the NOT NULL `c.x` went unresolved,
             // so the NULL of a subquery with no row was read back as 0 (card 766).
-            const ReferencedColumnResolver nestedFieldResolver = [&nestedScope](const AstNode& argument) {
-                if (const SourceTableColumn* column = nestedScope.resolve(argument)) {
-                    return column;
-                }
-                return nestedScope.cteSourceColumn(argument);
-            };
             return nestedResultNeedsAsOptional(nestedScope.resolver(),
                                                nestedScope.nullExtension(),
-                                               nestedFieldResolver);
+                                               nestedScope.fieldResolver());
         }
         if (auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedNode)) {
             if (functionCall->over) {

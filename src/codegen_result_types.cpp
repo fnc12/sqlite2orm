@@ -895,8 +895,9 @@ namespace sqlite2orm {
                     // Every reference of a select with no FROM is correlated, read over the scope around it.
                     return generatedArgumentTypeHoldsNoNull(nestedColumn, resolveColumn, context);
                 }
+                // A column of a CTE the subquery reads is typed by the field the body writes for it.
                 const SelectScopeColumns nestedScope(*nestedSelect, *context, resolveColumn);
-                return generatedArgumentTypeHoldsNoNull(nestedColumn, nestedScope.resolver(), context);
+                return generatedArgumentTypeHoldsNoNull(nestedColumn, nestedScope.fieldResolver(), context);
             }
             return false;
         }

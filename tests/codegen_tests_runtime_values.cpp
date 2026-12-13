@@ -2161,7 +2161,8 @@ TEST_CASE("runtime: a bare star over a CTE joined to a table returns the columns
 
 // A CTE renaming a column by `AS` joined to a table by that name - `USING (uid)`, `NATURAL` - failed to
 // prepare or answered every pair of rows: the SQL sqlite_orm writes named the column by its member
-// (card 741), in a subquery or through a later CTE reading it as well. Expected rows checked against sqlite3 3.51 over the same rows.
+// (card 741), in a subquery or through a later CTE reading it as well. Expected rows checked against
+// sqlite3 3.51 over the same rows.
 TEST_CASE("runtime: a CTE renaming a column joined to a table by that name returns SQLite's rows") {
     const std::string schema(usersOrdersSchema);
     const auto lastOf = [&schema](std::string_view sql) {
@@ -2195,6 +2196,29 @@ TEST_CASE("runtime: a CTE renaming a column joined to a table by that name retur
                                                                          "1|11,2|11,3|11",
                                                                          "t1|10,t2|11,t1|12",
                                                                          "t1|10,t2|11,t1|12"});
+}
+
+// The same join in a subquery of a DELETE, an UPDATE or an INSERT under WITH (card 741): the CTE without
+// its list matched no column, and the DELETE removed every order. Expected `orders` after each statement
+// checked against sqlite3 3.51 over the same rows.
+TEST_CASE("runtime: a CTE renaming a column joined by that name in a DML statement changes SQLite's rows") {
+    const std::string schema(usersOrdersSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::string orders = lastOf("SELECT oid, uid, name, amount FROM orders ORDER BY oid;");
+    REQUIRE(usersOrdersRowValues({lastOf("WITH c AS (SELECT id AS uid, tag FROM users) DELETE FROM orders WHERE "
+                                         "orders.oid IN (SELECT orders.oid FROM c NATURAL JOIN orders WHERE c.tag = "
+                                         "'t1');") +
+                                  " " + orders}) == std::vector<std::string>{"11|2|b|7"});
+    REQUIRE(usersOrdersRowValues({lastOf("WITH c AS (SELECT id AS uid, tag FROM users) UPDATE orders SET amount = 0 "
+                                         "WHERE orders.oid IN (SELECT orders.oid FROM c JOIN orders USING (uid) WHERE "
+                                         "c.tag = 't2');") +
+                                  " " + orders}) == std::vector<std::string>{"10|1|a|5,11|2|b|0,12|1|a|9"});
+    REQUIRE(usersOrdersRowValues({lastOf("WITH c AS (SELECT id AS uid, tag FROM users) INSERT INTO orders (uid, name, "
+                                         "amount) SELECT c.uid, c.tag, orders.amount + 100 FROM c JOIN orders USING "
+                                         "(uid) WHERE orders.oid = 11;") +
+                                  " " + orders}) == std::vector<std::string>{"10|1|a|5,11|2|b|7,12|1|a|9,13|2|t2|107"});
 }
 
 // A star in an arm of a compound beside the right side of a LEFT JOIN read a row with no match back as

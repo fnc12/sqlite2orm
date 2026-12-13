@@ -1,4 +1,5 @@
 #include "codegen_select.h"
+#include "codegen_compound_widening.h"
 #include "codegen_context.h"
 #include "codegen_select_from.h"
 #include "codegen_utils.h"
@@ -43,6 +44,14 @@ namespace sqlite2orm {
         const bool drivesCte = std::exchange(this->context.pendingCteDrivingSelect, false);
         const std::vector<std::optional<std::string>> drivingNullColumnCppTypes =
             std::exchange(this->context.pendingCteDrivingNullColumnCppTypes, {});
+        const std::vector<std::optional<std::string>> drivingWidenedColumnCppTypes =
+            std::exchange(this->context.pendingCteDrivingWidenedColumnCppTypes, {});
+        const auto drivingWidenedColumnCppType = [&](size_t colIndex) -> std::optional<std::string> {
+            if (!drivesCte || colIndex >= drivingWidenedColumnCppTypes.size()) {
+                return std::nullopt;
+            }
+            return drivingWidenedColumnCppTypes[colIndex];
+        };
         struct SubselectAliasRestore {
             CodeGeneratorContext* ctx;
             SqlNameMap<std::string> savedAliases;
@@ -489,6 +498,14 @@ namespace sqlite2orm {
             const std::string columnKey = this->context.anchorCteKey + "|" + columnName;
             if (!readsColumn) {
                 noteCteExpressionColumnField(column, columnKey, columnName);
+                // A column the arms after this select widen is read back as the type it is widened to.
+                if (const auto widenedCppType = drivingWidenedColumnCppType(colIndex)) {
+                    for (auto* fields: {&this->context.cteColumnFields, &this->context.nullExtendedCteColumns}) {
+                        if (const auto fieldIterator = fields->find(columnKey); fieldIterator != fields->end()) {
+                            fieldIterator->second.cppType = *widenedCppType;
+                        }
+                    }
+                }
                 return;
             }
             const SourceTableColumn* field = this->context.findReferencedColumn(*column.expression);
@@ -529,9 +546,16 @@ namespace sqlite2orm {
             const bool typedNull = drivesCte && colIndex < drivingNullColumnCppTypes.size() &&
                                    drivingNullColumnCppTypes[colIndex] &&
                                    dynamic_cast<const NullLiteralNode*>(&generatedOperandNode(columnExpression));
-            const std::string code = typedNull
-                                         ? "std::optional<" + *drivingNullColumnCppTypes[colIndex] + ">()"
+            std::string code = typedNull ? "std::optional<" + *drivingNullColumnCppTypes[colIndex] + ">()"
                                          : cteColumnOrPlaceholder(columnExpression, expressionCode(columnExpression));
+            // An arm after the driving SELECT of a compound CTE that computes a wider arithmetic
+            // type is read back through the type of this select all the same: `a > 1 UNION SELECT
+            // 2` read the 2 back as `true` (card 753). The column is widened in C++ alone, so that
+            // the CTE holds the very values SQLite computes for whatever reads it.
+            if (const auto widenedCppType = drivingWidenedColumnCppType(colIndex); widenedCppType && !code.empty()) {
+                code = "ifnull<" + *widenedCppType + ">(" + code + ", nullptr)";
+                this->context.recordComment(sourceSpanComment(kCommentCteCompoundWidenedColumn, columnExpression));
+            }
             const std::string resultColumn = colExprAsResultColumn(colIndex, code);
             if (collectsAliasColumnMembers && resultColumn == code &&
                 this->context.emittedAliasColumnNode == &columnExpression) {

@@ -1,4 +1,5 @@
 #include "codegen_with.h"
+#include "codegen_compound_widening.h"
 #include "codegen_context.h"
 #include "codegen_select_from.h"
 #include "codegen_utils.h"
@@ -303,7 +304,8 @@ namespace sqlite2orm {
          */
         void noteCompoundArmNullableCteColumns(CodeGeneratorContext& context,
                                                const std::string& cteKey,
-                                               const CompoundSelectNode& compound) {
+                                               const CompoundSelectNode& compound,
+                                               const std::vector<std::optional<std::string>>& widenedCppTypes) {
             const auto namesIterator = context.cteResultColumnNamesByTableKey.find(cteKey);
             if (namesIterator == context.cteResultColumnNamesByTableKey.end()) {
                 return;
@@ -311,7 +313,8 @@ namespace sqlite2orm {
             const std::vector<std::string>& columnNames = namesIterator->second;
             // A column the driving arm gives a literal or a CASE is typed by the code it is
             // generated as: `'q' AS v` is read back as an `std::string`, `1 AS v` as an `int` (card
-            // 736), and a CASE as the `R` of its `case_<R>` (card 751).
+            // 736), and a CASE as the `R` of its `case_<R>` (card 751) — or as the type a later arm
+            // widens it to: `1 AS v UNION SELECT a + 0.5` is a `double` (card 753).
             std::map<std::string, SourceTableColumn> drivingLiteralFields;
             if (const auto* drivingArm = compound.selects.empty()
                                              ? nullptr
@@ -325,6 +328,9 @@ namespace sqlite2orm {
                         if (const auto* caseNode = dynamic_cast<const CaseNode*>(&generatedOperandNode(drivingColumn));
                             !cppType && caseNode) {
                             cppType = caseResultCppType(*caseNode, context);
+                        }
+                        if (cppType && columnIndex < widenedCppTypes.size() && widenedCppTypes[columnIndex]) {
+                            cppType = widenedCppTypes[columnIndex];
                         }
                         if (cppType) {
                             drivingLiteralFields[columnKey] =
@@ -745,6 +751,9 @@ namespace sqlite2orm {
         std::vector<std::vector<std::string>> aliasColumnMemberLists(ctes.size());
         for (size_t cteIndex = 0; cteIndex < ctes.size(); ++cteIndex) {
             const auto& cte = ctes[cteIndex];
+            // The types the driving SELECT of a compound body widens its columns to, which the
+            // fields of those columns carry (`cteDrivingWidenedColumnCppTypes`).
+            std::vector<std::optional<std::string>> drivingWidenedColumnCppTypes;
             // sqlite_orm reads `column<c>(&T::x)` off the first column of `c` named by that member,
             // so a CTE with no column list whose driving SELECT reads two of its columns through one
             // member — both sides of a self-join, a CTE beside the table it reads — would hand out
@@ -766,11 +775,14 @@ namespace sqlite2orm {
                 if (const auto* compound = dynamic_cast<const CompoundSelectNode*>(cte.query.get())) {
                     this->context.pendingCteDrivingNullColumnCppTypes =
                         cteDrivingNullColumnCppTypes(*compound, this->context);
+                    drivingWidenedColumnCppTypes = cteDrivingWidenedColumnCppTypes(*compound, this->context);
+                    this->context.pendingCteDrivingWidenedColumnCppTypes = drivingWidenedColumnCppTypes;
                 }
                 auto generated = this->coordinator.tryCodegenSelectLikeSubquery(*cte.query, /*cteBodySelect=*/true);
                 this->context.pendingAnchorCteBindings.clear();
                 this->context.pendingCteDrivingSelect = false;
                 this->context.pendingCteDrivingNullColumnCppTypes.clear();
+                this->context.pendingCteDrivingWidenedColumnCppTypes.clear();
                 this->context.collectingAnchorCteAliasColumnMembers = false;
                 return generated;
             };
@@ -857,7 +869,10 @@ namespace sqlite2orm {
                 }
             }
             if (const auto* compound = dynamic_cast<const CompoundSelectNode*>(cte.query.get())) {
-                noteCompoundArmNullableCteColumns(this->context, normalizeSqlIdentifier(cte.cteName), *compound);
+                noteCompoundArmNullableCteColumns(this->context,
+                                                  normalizeSqlIdentifier(cte.cteName),
+                                                  *compound,
+                                                  drivingWidenedColumnCppTypes);
             }
             const auto& members = this->context.anchorCteAliasColumnMembers;
             if (std::any_of(members.begin(), members.end(), [](const std::string& m) {

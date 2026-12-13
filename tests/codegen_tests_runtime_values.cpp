@@ -2028,6 +2028,44 @@ TEST_CASE("runtime: a column of a compound CTE reads back the rows of the arms a
                                                                       "NULL,1"});
 }
 
+// A column of a compound CTE read an arm of a wider arithmetic type than the driving arm back narrowed,
+// through the type of the driving arm: `a > 1 UNION SELECT 2` read the 2 as `true` (card 753). Expected
+// rows checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a column of a compound CTE reads back the values of arms wider than the driving arm") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT a > 1 AS v FROM t UNION SELECT 2 FROM t) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT 1 AS v FROM t UNION SELECT a + 0.5 FROM t) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT 2.5) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT a > 1 AS v, id FROM t UNION ALL SELECT 5, id FROM t) SELECT v, id FROM c;"),
+        lastOf("WITH c AS (SELECT a > 1 AS v FROM t UNION ALL SELECT id FROM t) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT a & 1 AS v FROM t UNION ALL SELECT 3000000000 FROM t) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT CASE WHEN a > 1 THEN 1 END AS v FROM t UNION ALL SELECT 2.5 FROM t) "
+               "SELECT v FROM c;"),
+        lastOf("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 0.5 FROM c WHERE n < 3) SELECT n FROM c;"),
+        lastOf("WITH c AS (SELECT 1 AS v FROM t UNION ALL SELECT a + 0.5 FROM t) SELECT v / 2 FROM c;"),
+        lastOf("WITH c AS (SELECT a > 1 AS v FROM t UNION ALL SELECT 2 FROM t) SELECT count(*) FROM c WHERE v = 2;"),
+        // The later arm is an expression: sqlite_orm binds a literal arm, and a bare bound parameter
+        // there drops the INTEGER affinity of the CAST in sqlite3 3.45 and later all the same.
+        lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT a + 0.5 FROM t) "
+               "SELECT count(*) FROM c WHERE v = '7';"),
+    };
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,1,2",
+                                                                      "NULL,1,7.5",
+                                                                      "1,2.5",
+                                                                      "NULL|1,1|2,5|1,5|2",
+                                                                      "NULL,1,1,2",
+                                                                      "NULL,1,3000000000,3000000000",
+                                                                      "NULL,1,2.5,2.5",
+                                                                      "1,1.5,2,2.5,3",
+                                                                      "0,0,NULL,3.75",
+                                                                      "2",
+                                                                      "1"});
+}
+
 // A literal column of a compound CTE an arm computing a NULL reads into read the NULL back as 0 or ""
 // through the type of the first arm (card 759). Expected rows checked against sqlite3 3.51 over
 // `leftJoinSchema`.

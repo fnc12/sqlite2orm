@@ -343,6 +343,79 @@ namespace sqlite2orm {
         return std::nullopt;
     }
 
+    std::vector<std::optional<std::string>> cteDrivingNullColumnCppTypes(const CompoundSelectNode& compoundNode,
+                                                                         const CodeGeneratorContext& context) {
+        std::vector<const SelectNode*> arms;
+        for (const auto& select: compoundNode.selects) {
+            auto* armSelect = dynamic_cast<const SelectNode*>(select.get());
+            if (!armSelect) {
+                return {};
+            }
+            arms.push_back(armSelect);
+        }
+        if (arms.size() < 2u) {
+            return {};
+        }
+        std::vector<std::vector<SelectColumn>> armColumns;
+        for (const auto* arm: arms) {
+            auto columns = starSpelledOutResultColumns(context, *arm);
+            if (!columns || (!armColumns.empty() && columns->size() != armColumns.front().size())) {
+                return {};
+            }
+            armColumns.push_back(std::move(*columns));
+        }
+        const size_t columnCount = armColumns.front().size();
+        std::vector<std::optional<std::string>> nullColumnCppTypes(columnCount);
+        bool typesSomeColumn = false;
+        for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
+            if (!dynamic_cast<const NullLiteralNode*>(
+                    &generatedOperandNode(*armColumns.front().at(columnIndex).expression))) {
+                continue;
+            }
+            // The arms after the driving one are typed over their own FROM, as the widening of a
+            // compound the caller reads types them; a NULL arm takes any type, and an arm with no
+            // type named leaves the `nullptr` as written.
+            std::vector<std::optional<std::string>> valueCppTypes;
+            bool everyArmTyped = true;
+            for (size_t armIndex = 1; armIndex < arms.size() && everyArmTyped; ++armIndex) {
+                const SelectNode& arm = *arms[armIndex];
+                std::optional<SelectScopeColumns> scope;
+                ReferencedColumnResolver resolveColumn = [&context](const AstNode& argument) {
+                    return context.findReferencedColumn(argument);
+                };
+                if (!arm.fromClause.empty()) {
+                    scope.emplace(arm, context);
+                    resolveColumn = [&scope](const AstNode& argument) {
+                        if (const SourceTableColumn* column = scope->resolve(argument)) {
+                            return column;
+                        }
+                        return scope->cteSourceColumn(argument);
+                    };
+                }
+                const std::optional<std::string> cppType =
+                    armRowCppType(*armColumns[armIndex].at(columnIndex).expression, resolveColumn, context);
+                everyArmTyped = cppType.has_value();
+                if (cppType && *cppType != kNullCppType) {
+                    valueCppTypes.emplace_back(optionalValueCppType(*cppType).value_or(*cppType));
+                }
+            }
+            if (!everyArmTyped || valueCppTypes.empty()) {
+                continue;
+            }
+            const bool sameTypeEverywhere =
+                std::all_of(valueCppTypes.begin(), valueCppTypes.end(), [&](const auto& cppType) {
+                    return cppType == valueCppTypes.front();
+                });
+            nullColumnCppTypes[columnIndex] =
+                sameTypeEverywhere ? valueCppTypes.front() : commonArithmeticCppType(valueCppTypes);
+            typesSomeColumn = typesSomeColumn || nullColumnCppTypes[columnIndex].has_value();
+        }
+        if (!typesSomeColumn) {
+            return {};
+        }
+        return nullColumnCppTypes;
+    }
+
     std::vector<ResultColumnWidening> compoundSelectResultWidening(const CompoundSelectNode& compoundNode,
                                                                    const CodeGeneratorContext& context) {
         std::vector<const SelectNode*> arms;

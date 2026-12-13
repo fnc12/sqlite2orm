@@ -763,9 +763,14 @@ namespace sqlite2orm {
                 this->context.anchorCteRepeatsMember = false;
                 this->context.anchorCteKey = normalizeSqlIdentifier(cte.cteName);
                 this->context.pendingCteDrivingSelect = true;
+                if (const auto* compound = dynamic_cast<const CompoundSelectNode*>(cte.query.get())) {
+                    this->context.pendingCteDrivingNullColumnCppTypes =
+                        cteDrivingNullColumnCppTypes(*compound, this->context);
+                }
                 auto generated = this->coordinator.tryCodegenSelectLikeSubquery(*cte.query, /*cteBodySelect=*/true);
                 this->context.pendingAnchorCteBindings.clear();
                 this->context.pendingCteDrivingSelect = false;
+                this->context.pendingCteDrivingNullColumnCppTypes.clear();
                 this->context.collectingAnchorCteAliasColumnMembers = false;
                 return generated;
             };

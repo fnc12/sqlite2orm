@@ -2626,6 +2626,40 @@ TEST_CASE("codegen: a CTE read through a star or by the name of an expression co
                    "&T::a))",
                    "columns(column<cte_0>(c__id), as_optional(column<cte_0>(c__u_y_____z_))), "
                    "order_by(column<cte_0>(c__id))"));
+    // By the name of such a column in any clause, in a subquery, or in the body of a later CTE.
+    REQUIRE(lastOf("WITH c AS (SELECT id, x + 1 FROM u) SELECT c.id FROM t LEFT JOIN c ON c.id = t.a ORDER BY "
+                   "c.\"x + 1\", t.id;") ==
+            listed("x + 1",
+                   "c__x___1",
+                   xPlusOne,
+                   "column<cte_0>(c__id), left_join<cte_0>(on(column<cte_0>(c__id) == &T::a)), "
+                   "multi_order_by(order_by(column<cte_0>(c__x___1)), order_by(&T::id))"));
+    REQUIRE(lastOf("WITH c AS (SELECT id, x + 1 FROM u) SELECT t.id FROM t LEFT JOIN c ON c.id = t.a WHERE c.\"x + "
+                   "1\" IS NULL ORDER BY t.id;") ==
+            listed("x + 1",
+                   "c__x___1",
+                   xPlusOne,
+                   "&T::id, left_join<cte_0>(on(column<cte_0>(c__id) == &T::a)), "
+                   "where(is_null(column<cte_0>(c__x___1))), order_by(&T::id)"));
+    REQUIRE(lastOf("WITH c AS (SELECT id, x + 1 FROM u) SELECT t.id, (SELECT c.\"x + 1\" FROM c WHERE c.id = t.a) "
+                   "FROM t ORDER BY t.id;") ==
+            listed("x + 1",
+                   "c__x___1",
+                   xPlusOne,
+                   "columns(&T::id, select(column<cte_0>(c__x___1), from<cte_0>(), where(column<cte_0>(c__id) == "
+                   "&T::a))), from<T>(), order_by(&T::id)"));
+    REQUIRE(lastOf("WITH c AS (SELECT id, x + 1 FROM u), d AS (SELECT id, \"x + 1\" FROM c) SELECT d.* FROM t LEFT "
+                   "JOIN d ON d.id = t.a ORDER BY t.id;") ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "using cte_1 = decltype(2_ctealias);\n"
+            "constexpr auto c__id = colalias_a{};\n"
+            "constexpr auto c__x___1 = colalias_b{};\n"
+            "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"id\", \"x + 1\").as(select(" +
+                xPlusOne +
+                ")), cte<cte_1>().as(select(columns(column<cte_0>(c__id), column<cte_0>(c__x___1))))), "
+                "select(columns(column<cte_1>(c__id), as_optional(column<cte_1>(c__x___1))), "
+                "left_join<cte_1>(on(column<cte_1>(c__id) == &T::a)), order_by(&T::id)));");
     const std::string unlisted = "using namespace sqlite_orm::literals;\n"
                                  "using cte_0 = decltype(1_ctealias);\n"
                                  "auto rows = storage.with(cte<cte_0>().as(select(columns(&U::id, c(&U::x) + 1))), ";
@@ -2635,6 +2669,35 @@ TEST_CASE("codegen: a CTE read through a star or by the name of an expression co
         lastOf("WITH c AS (SELECT id, x + 1 FROM u) SELECT c.id FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;") ==
         unlisted +
             "select(column<cte_0>(&U::id), left_join<cte_0>(on(column<cte_0>(&U::id) == &T::a)), order_by(&T::id)));");
+}
+
+// The column list a star or a name reading such a column gives the CTE names the column after `x___1`, which
+// the warning says, and a bare `*` over a join reading the CTE spells out its columns, so the warning that the
+// batch does not declare them is gone. A CTE read any other way gives no column list and no warning of it.
+TEST_CASE("codegen: a CTE read through a star or by the name of an expression column with no alias warns of the "
+          "name of its column") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto warningsOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).warnings;
+    };
+    const CodegenWarning with{"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using "
+                              "namespace sqlite_orm::literals` scope for `_ctealias`"};
+    const std::vector<CodegenWarning> named{
+        {"CTE c: column `x + 1` is not a C++ identifier; the column alias declared for it is named after `x___1`"},
+        with};
+    REQUIRE(warningsOf("WITH c AS (SELECT id, x + 1 FROM u) SELECT c.* FROM t LEFT JOIN c ON c.id = t.a ORDER BY "
+                       "t.id;") == named);
+    REQUIRE(warningsOf("WITH c AS (SELECT id, x + 1 FROM u) SELECT * FROM t LEFT JOIN c ON c.id = t.a ORDER BY "
+                       "t.id;") == named);
+    REQUIRE(warningsOf("WITH c AS (SELECT id, x + 1 FROM u) SELECT * FROM t LEFT JOIN c USING(id) ORDER BY t.id;") ==
+            named);
+    REQUIRE(warningsOf("WITH c AS (SELECT id, x + 1 FROM u) SELECT c.\"x + 1\" FROM t LEFT JOIN c ON c.id = t.a "
+                       "ORDER BY t.id;") == named);
+    REQUIRE(warningsOf("WITH c AS (SELECT id, x + 1 FROM u) SELECT t.id FROM t LEFT JOIN c ON c.id = t.a WHERE "
+                       "c.\"x + 1\" IS NULL ORDER BY t.id;") == named);
+    REQUIRE(warningsOf("WITH c AS (SELECT id, x + 1 FROM u) SELECT c.* FROM c ORDER BY c.id;") ==
+            std::vector<CodegenWarning>{with});
 }
 
 // A COALESCE or an IFNULL sqlite_orm reduces to a type holding no NULL is typed that type (card

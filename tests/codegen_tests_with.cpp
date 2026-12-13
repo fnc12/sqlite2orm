@@ -2841,6 +2841,79 @@ TEST_CASE("codegen: a CTE read through a star or by the name of an expression co
             std::vector<CodegenWarning>{with});
 }
 
+// Two expression columns of one text, `x + 1, x + 1`, gave the CTE a column list repeating a name, so it
+// was named none and `c.*` over a LEFT JOIN read a row with no match back as `NULL, 0, 0` (card 765).
+// SQLite names the second `x + 1:1`, a name the case of its own text keeps, and so does the list. A name
+// so made is not warned of, as `id:1` of two `id` columns is not.
+TEST_CASE("codegen: a CTE repeating the text of an expression column with no alias names the repeat as SQLite "
+          "does") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto generated = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql));
+    };
+    const auto listed =
+        [](std::string_view names, std::string_view variables, std::string_view body, std::string_view outer) {
+            return "using namespace sqlite_orm::literals;\n"
+                   "using cte_0 = decltype(1_ctealias);\n" +
+                   std::string(variables) + "auto rows = storage.with(cte<cte_0>(" + std::string(names) +
+                   ").as(select(" + std::string(body) + ")), select(" + std::string(outer) + "));";
+        };
+    const std::string variables = "constexpr auto c__id = colalias_a{};\n"
+                                  "constexpr auto c__x___1 = colalias_b{};\n"
+                                  "constexpr auto c__x___1_1 = colalias_c{};\n";
+    const std::string body = "columns(&U::id >>= c__id, c(&U::x) + 1 >>= c__x___1, c(&U::x) + 1 >>= c__x___1_1)";
+    const std::string leftJoin = ", left_join<cte_0>(on(column<cte_0>(c__id) == &T::a)), order_by(&T::id)";
+    const CodegenWarning with{"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using "
+                              "namespace sqlite_orm::literals` scope for `_ctealias`"};
+    const CodegenWarning xPlusOne{
+        "CTE c: column `x + 1` is not a C++ identifier; the column alias declared for it is named after `x___1`"};
+    const auto star =
+        generated("WITH c AS (SELECT id, x + 1, x + 1 FROM u) SELECT c.* FROM t LEFT JOIN c ON c.id = t.a ORDER BY "
+                  "t.id;");
+    REQUIRE(star.code == listed("\"id\", \"x + 1\", \"x + 1:1\"",
+                                variables,
+                                body,
+                                "columns(column<cte_0>(c__id), as_optional(column<cte_0>(c__x___1)), "
+                                "as_optional(column<cte_0>(c__x___1_1)))" +
+                                    leftJoin));
+    REQUIRE(star.warnings == std::vector<CodegenWarning>{xPlusOne, with});
+    REQUIRE(generated("WITH c AS (SELECT id, x + 1, X + 1 FROM u) SELECT c.* FROM t LEFT JOIN c ON c.id = t.a ORDER "
+                      "BY t.id;")
+                .code == listed("\"id\", \"x + 1\", \"X + 1:1\"",
+                                "constexpr auto c__id = colalias_a{};\n"
+                                "constexpr auto c__x___1 = colalias_b{};\n"
+                                "constexpr auto c__X___1_1 = colalias_c{};\n",
+                                "columns(&U::id >>= c__id, c(&U::x) + 1 >>= c__x___1, c(&U::x) + 1 >>= c__X___1_1)",
+                                "columns(column<cte_0>(c__id), as_optional(column<cte_0>(c__x___1)), "
+                                "as_optional(column<cte_0>(c__X___1_1)))" +
+                                    leftJoin));
+    REQUIRE(
+        generated("WITH c AS (SELECT id, x + 1, x + 1 FROM u) SELECT c.\"x + 1:1\" FROM t LEFT JOIN c ON c.id = "
+                  "t.a ORDER BY t.id;")
+            .code ==
+        listed("\"id\", \"x + 1\", \"x + 1:1\"", variables, body, "as_optional(column<cte_0>(c__x___1_1))" + leftJoin));
+    const auto twoIds =
+        generated("WITH c AS (SELECT id, id, x + 1 FROM u) SELECT c.* FROM t LEFT JOIN c ON c.id = t.a ORDER BY "
+                  "t.id;");
+    REQUIRE(twoIds.code == listed("\"id\", \"id:1\", \"x + 1\"",
+                                  "constexpr auto c__id = colalias_a{};\n"
+                                  "constexpr auto c__id_1 = colalias_b{};\n"
+                                  "constexpr auto c__x___1 = colalias_c{};\n",
+                                  "columns(&U::id >>= c__id, &U::id >>= c__id_1, c(&U::x) + 1 >>= c__x___1)",
+                                  "columns(column<cte_0>(c__id), column<cte_0>(c__id_1), "
+                                  "as_optional(column<cte_0>(c__x___1)))" +
+                                      leftJoin));
+    REQUIRE(twoIds.warnings == std::vector<CodegenWarning>{xPlusOne, with});
+    // Read through a star sqlite_orm reads whole, the CTE keeps the code it had.
+    const auto alone = generated("WITH c AS (SELECT id, x + 1, x + 1 FROM u) SELECT c.* FROM c ORDER BY c.id;");
+    REQUIRE(alone.code == "using namespace sqlite_orm::literals;\n"
+                          "using cte_0 = decltype(1_ctealias);\n"
+                          "auto rows = storage.with(cte<cte_0>().as(select(columns(&U::id, c(&U::x) + 1, c(&U::x) + "
+                          "1))), select(asterisk<cte_0>(), order_by(column<cte_0>(&U::id))));");
+    REQUIRE(alone.warnings == std::vector<CodegenWarning>{with});
+}
+
 // A COALESCE or an IFNULL sqlite_orm reduces to a type holding no NULL is typed that type (card
 // 750): `coalesce(x, 0) AS x1` over a NOT NULL INTEGER is an `int64_t`, so on the right side of a
 // LEFT JOIN `column<cte_0>(c__x1)` read a row with no match back as 0. Read alone it keeps its type.

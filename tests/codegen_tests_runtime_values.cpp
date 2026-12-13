@@ -1803,8 +1803,9 @@ TEST_CASE("runtime: an AND or an OR column of a CTE over a LEFT JOIN of its own 
 }
 
 // A CTE with an expression column of no alias, read through a star over a LEFT JOIN bringing it in or
-// over one of its own, read a row with no match back as `NULL, 0`, and by the name of that column did
-// not compile (card 761). Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.
+// over one of its own, read a row with no match back as `NULL, 0`, and by the name of that column - in
+// any clause, a subquery or a later CTE body - did not compile (card 761). Expected rows checked against
+// sqlite3 3.51 over `leftJoinSchema`.
 TEST_CASE("runtime: a CTE read through a star or by the name of an expression column with no alias reads the NULL "
           "back") {
     const std::string schema(leftJoinSchema);
@@ -1818,12 +1819,26 @@ TEST_CASE("runtime: a CTE read through a star or by the name of an expression co
             "WITH c AS (SELECT id, x + 1 FROM u) SELECT c.\"x + 1\" FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;"),
         lastOf("WITH c AS (SELECT id, upper(y) FROM u) SELECT c.* FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;"),
         lastOf("WITH c AS (SELECT t.id, u.y || 'z' FROM t LEFT JOIN u ON u.id = t.a) SELECT c.* FROM c ORDER BY c.id;"),
+        lastOf("WITH c AS (SELECT id, x + 1 FROM u) SELECT c.id FROM t LEFT JOIN c ON c.id = t.a ORDER BY c.\"x + 1\", "
+               "t.id;"),
+        lastOf("WITH c AS (SELECT id, x + 1 FROM u) SELECT t.id FROM t LEFT JOIN c ON c.id = t.a WHERE c.\"x + 1\" IS "
+               "NULL ORDER BY t.id;"),
+        // Only the row with a match: a scalar subquery over a CTE finding no row reads its NULL back as 0
+        // whatever the column, a matter of its own.
+        lastOf("WITH c AS (SELECT id, x + 1 FROM u) SELECT t.id, (SELECT c.\"x + 1\" FROM c WHERE c.id = t.a) FROM t "
+               "WHERE t.a IS NOT NULL ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, x + 1 FROM u), d AS (SELECT id, \"x + 1\" FROM c) SELECT d.* FROM t LEFT JOIN d "
+               "ON d.id = t.a ORDER BY t.id;"),
     };
     REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL|NULL,7|4",
                                                                       "1|NULL|NULL|NULL|NULL,2|7|xyz|7|4",
                                                                       "NULL,4",
                                                                       "NULL|NULL,7|YY",
-                                                                      "1|NULL,2|yyz"});
+                                                                      "1|NULL,2|yyz",
+                                                                      "NULL,7",
+                                                                      "1",
+                                                                      "2|4",
+                                                                      "NULL|NULL,7|4"});
 }
 
 // A column the driving SELECT of a CTE computes over a column the schema leaves nullable read a NULL

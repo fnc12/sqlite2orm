@@ -496,6 +496,15 @@ namespace sqlite2orm {
                 return;
             }
             const std::string columnKey = this->context.anchorCteKey + "|" + columnName;
+            // A NULL read as the `std::optional` of the type the arms after it give the column is a
+            // field of that type holding NULL: `v` of a later `d AS (SELECT NULL AS w UNION ALL
+            // SELECT v FROM c)` types `w` by it (card 769).
+            if (colIndex < drivingNullColumnCppTypes.size() && drivingNullColumnCppTypes[colIndex] &&
+                dynamic_cast<const NullLiteralNode*>(&valueNode)) {
+                this->context.cteColumnFields[columnKey] =
+                    SourceTableColumn{columnName, *drivingNullColumnCppTypes[colIndex], /*nullable=*/true};
+                return;
+            }
             if (!readsColumn) {
                 noteCteExpressionColumnField(column, columnKey, columnName);
                 // A column the arms after this select widen is read back as the type it is widened to.

@@ -3056,8 +3056,9 @@ TEST_CASE("codegen: a CASE column of a CTE that may answer NULL is widened") {
                                "constexpr auto c__v = colalias_a{};\n";
     REQUIRE(lastOf("WITH c AS (SELECT CASE WHEN a > 1 THEN 1 END AS v FROM t UNION ALL SELECT x FROM u) SELECT v FROM "
                    "c;") ==
-            prefix + "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(case_<int>().when(c(&T::a) > 1, "
-                     "then(1)).end() >>= c__v), select(&U::x))), select(as_optional(column<cte_0>(c__v))));");
+            prefix + "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(ifnull<int64_t>(case_<int>().when("
+                     "c(&T::a) > 1, then(1)).end(), nullptr) >>= c__v), select(&U::x))), "
+                     "select(as_optional(column<cte_0>(c__v))));");
     REQUIRE(lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT CASE WHEN a > 1 THEN 2 END FROM t) SELECT v FROM c;") ==
             prefix + "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(1 >>= c__v), "
                      "select(case_<int>().when(c(&T::a) > 1, then(2)).end()))), "
@@ -3189,6 +3190,102 @@ TEST_CASE("codegen: a NULL the driving arm of a compound CTE gives a column is t
                 "select(column<cte_0>(c__v)));");
 }
 
+// sqlite_orm types a column of a compound CTE by the driving arm alone, so an arm after it of a wider
+// arithmetic type was read back narrowed: `a > 1 UNION SELECT 2` read the 2 as `true` and `1 UNION
+// SELECT a + 0.5` the 7.5 as 7 (card 753). The driving arm gives such a column as `ifnull<T>(expr,
+// nullptr)`, T the widest arithmetic type of the arms, which SQLite answers with the value of `expr`
+// itself. An arithmetic operator over integers is an integer in SQLite, so `n + 1` of a recursive CTE
+// over `SELECT 1` leaves the column as it is; a driving arm of the widest type, arms of one type, or of
+// no arithmetic type, leave it too.
+TEST_CASE("codegen: a column of a compound CTE is widened to the widest arithmetic type of its arms") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const std::string aliasV = "constexpr auto c__v = colalias_a{};\n";
+    const std::string aliasN = "constexpr auto c__n = colalias_a{};\n";
+    REQUIRE(lastOf("WITH c AS (SELECT a > 1 AS v FROM t UNION SELECT 2 FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_(select(ifnull<int>(c(&T::a) > 1, nullptr) >>= "
+                "c__v), select(2, from<T>()))), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT 1 AS v FROM t UNION SELECT a + 0.5 FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_(select(ifnull<double>(1, nullptr) >>= c__v, "
+                "from<T>()), select(c(&T::a) + 0.5))), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT 2.5) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(ifnull<double>(1, nullptr) >>= "
+                "c__v), select(2.5))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c(v) AS (SELECT a > 1 FROM t UNION ALL SELECT 2 FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(ifnull<int>(c(&T::a) > 1, nullptr) "
+                ">>= c__v), select(2, from<T>()))), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT a > 1 AS v, id FROM t UNION ALL SELECT 5, id FROM t) SELECT v, id FROM c;") ==
+            prefix + aliasV + "constexpr auto c__id = colalias_b{};\n" +
+                "auto rows = storage.with(cte<cte_0>(\"v\", \"id\").as(union_all(select(columns(ifnull<int>(c(&T::a) "
+                "> 1, nullptr) >>= c__v, &T::id >>= c__id)), select(columns(5, &T::id)))), "
+                "select(columns(as_optional(column<cte_0>(c__v)), column<cte_0>(c__id))));");
+    REQUIRE(lastOf("WITH c AS (SELECT a > 1 AS v FROM t UNION ALL SELECT id FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(ifnull<int64_t>(c(&T::a) > 1, "
+                "nullptr) >>= c__v), select(&T::id))), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT a & 1 AS v FROM t UNION ALL SELECT 3000000000 FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(ifnull<int64_t>(c(&T::a) & 1, "
+                "nullptr) >>= c__v), select(3000000000, from<T>()))), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT CASE WHEN a > 1 THEN 1 END AS v FROM t UNION ALL SELECT 2.5 FROM t) "
+                   "SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(ifnull<double>(case_<int>().when("
+                "c(&T::a) > 1, then(1)).end(), nullptr) >>= c__v), select(2.5, from<T>()))), "
+                "select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT a > 1 AS v FROM t UNION ALL SELECT NULL FROM t UNION ALL SELECT 3 FROM t) "
+                   "SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(ifnull<int>(c(&T::a) > 1, nullptr) "
+                ">>= c__v), select(nullptr, from<T>()), select(3, from<T>()))), "
+                "select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 0.5 FROM c WHERE n < 3) SELECT n FROM c;") ==
+            prefix + aliasN +
+                "auto rows = storage.with_recursive(cte<cte_0>(\"n\").as(union_all(select(ifnull<double>(1, nullptr) "
+                ">>= c__n), select(column<cte_0>(c__n) + 0.5, where(column<cte_0>(c__n) < 3)))), "
+                "select(column<cte_0>(c__n)));");
+    REQUIRE(lastOf("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 3) SELECT n FROM c;") ==
+            prefix + aliasN +
+                "auto rows = storage.with_recursive(cte<cte_0>(\"n\").as(union_all(select(1 >>= c__n), "
+                "select(column<cte_0>(c__n) + 1, where(column<cte_0>(c__n) < 3)))), select(column<cte_0>(c__n)));");
+    REQUIRE(lastOf("WITH c AS (SELECT a + 1 AS v FROM t UNION ALL SELECT 0.5 FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(c(&T::a) + 1 >>= c__v), "
+                "select(0.5, from<T>()))), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT 1 AS v FROM t UNION ALL SELECT a > 1 FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(1 >>= c__v, from<T>()), "
+                "select(c(&T::a) > 1))), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT a > 1 AS v FROM t UNION ALL SELECT a > 1 FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(c(&T::a) > 1 >>= c__v), "
+                "select(c(&T::a) > 1))), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT a > 1 AS v FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(select(c(&T::a) > 1 >>= c__v)), "
+                "select(as_optional(column<cte_0>(c__v))));");
+    // The hint explains the widening at the column of the driving arm.
+    REQUIRE(generateLastOfBatch("WITH c AS (SELECT 1 AS v UNION ALL SELECT 2.5) SELECT v FROM c;").comments ==
+            std::vector<CodegenComment>{CodegenComment{
+                "The driving arm of a compound CTE body gives this column as `ifnull<T>(expr, nullptr)`, T the "
+                "widest arithmetic type the arms of the column come out as: sqlite_orm types a column of a CTE by "
+                "its driving arm alone, which read the values of the other arms back narrowed (`a > 1 UNION "
+                "SELECT 2` read the 2 back as `true`). IFNULL with a NULL fallback answers its argument "
+                "unchanged, its type and its NULL included, where a CAST to REAL would turn the integer 1 into "
+                "1.0 for whatever reads the CTE.",
+                SourceLocation{1, 19},
+                1}});
+}
+
 // An arm computing a column the driving arm gives a literal read the literal as no field, so `a + 1`
 // over a nullable `a` read its NULL back as 0 and `CAST(NULL AS TEXT)` as "" (card 759). Such a column
 // is widened where the arm may compute a NULL over its own scope; `n + 1` of a recursive CTE over
@@ -3207,8 +3304,8 @@ TEST_CASE("codegen: a literal column of a compound CTE an arm computing a NULL r
     const std::string aliasV = "constexpr auto c__v = colalias_a{};\n";
     REQUIRE(lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT a + 1 FROM t) SELECT v FROM c;") ==
             prefix + aliasV +
-                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(1 >>= c__v), select(c(&T::a) + 1))), "
-                "select(as_optional(column<cte_0>(c__v))));");
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(ifnull<int64_t>(1, nullptr) >>= "
+                "c__v), select(c(&T::a) + 1))), select(as_optional(column<cte_0>(c__v))));");
     REQUIRE(lastOf("WITH c AS (SELECT 'q' AS v UNION ALL SELECT CAST(NULL AS TEXT)) SELECT v FROM c;") ==
             prefix + aliasV +
                 "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(\"q\" >>= c__v), "
@@ -3220,12 +3317,13 @@ TEST_CASE("codegen: a literal column of a compound CTE an arm computing a NULL r
     REQUIRE(lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT u.x + 1 FROM t LEFT JOIN u ON u.id = t.a) "
                    "SELECT v FROM c;") ==
             prefix + aliasV +
-                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(1 >>= c__v), select(c(&U::x) + 1, "
-                "left_join<U>(on(c(&U::id) == &T::a))))), select(as_optional(column<cte_0>(c__v))));");
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(ifnull<int64_t>(1, nullptr) >>= "
+                "c__v), select(c(&U::x) + 1, left_join<U>(on(c(&U::id) == &T::a))))), "
+                "select(as_optional(column<cte_0>(c__v))));");
     REQUIRE(lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT id / 0 FROM t) SELECT v FROM c;") ==
             prefix + aliasV +
-                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(1 >>= c__v), select(c(&T::id) / 0))), "
-                "select(as_optional(column<cte_0>(c__v))));");
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(ifnull<int64_t>(1, nullptr) >>= "
+                "c__v), select(c(&T::id) / 0))), select(as_optional(column<cte_0>(c__v))));");
     REQUIRE(lastOf("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 3) SELECT n FROM c;") ==
             prefix +
                 "constexpr auto c__n = colalias_a{};\n"
@@ -3233,12 +3331,12 @@ TEST_CASE("codegen: a literal column of a compound CTE an arm computing a NULL r
                 "select(column<cte_0>(c__n) + 1, where(column<cte_0>(c__n) < 3)))), select(column<cte_0>(c__n)));");
     REQUIRE(lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT id + 1 FROM t) SELECT v FROM c;") ==
             prefix + aliasV +
-                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(1 >>= c__v), select(c(&T::id) + 1))), "
-                "select(column<cte_0>(c__v)));");
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(ifnull<int64_t>(1, nullptr) >>= "
+                "c__v), select(c(&T::id) + 1))), select(column<cte_0>(c__v)));");
     REQUIRE(lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT x + 1 FROM u) SELECT v FROM c;") ==
             prefix + aliasV +
-                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(1 >>= c__v), select(c(&U::x) + 1))), "
-                "select(column<cte_0>(c__v)));");
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(ifnull<int64_t>(1, nullptr) >>= "
+                "c__v), select(c(&U::x) + 1))), select(column<cte_0>(c__v)));");
     REQUIRE(lastOf("WITH c AS (SELECT 1 AS v UNION ALL SELECT abs(a) FROM t) SELECT v FROM c;") ==
             prefix + aliasV +
                 "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(1 >>= c__v), "

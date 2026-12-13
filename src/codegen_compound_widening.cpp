@@ -58,7 +58,8 @@ namespace sqlite2orm {
          *  What `answer` says of the one result column of a scalar subquery, asked over the subquery's
          *  own FROM, or `fallback` where the subquery is no single-column select: sqlite_orm reads
          *  `select(count<U>())` back as the `int` of `count<U>()`. A select with no FROM names no
-         *  scope, and its references are read over the one around it.
+         *  scope, and its references are read over the one around it. A column of a CTE the subquery
+         *  reads is typed by the field the body writes for it (card 766).
          */
         template<class Answer, class Result>
         Result answerOverScalarSubquery(const SubqueryNode& subquery,
@@ -75,7 +76,7 @@ namespace sqlite2orm {
                 return answer(nestedColumn, resolveColumn);
             }
             const SelectScopeColumns nestedScope(*nestedSelect, context, resolveColumn);
-            return answer(nestedColumn, nestedScope.resolver());
+            return answer(nestedColumn, nestedScope.fieldResolver());
         }
 
         /**
@@ -387,12 +388,7 @@ namespace sqlite2orm {
             };
             if (!arm.fromClause.empty()) {
                 scope.emplace(arm, context);
-                resolveColumn = [&scope](const AstNode& argument) {
-                    if (const SourceTableColumn* column = scope->resolve(argument)) {
-                        return column;
-                    }
-                    return scope->cteSourceColumn(argument);
-                };
+                resolveColumn = scope->fieldResolver();
             }
             return armRowCppType(expression, resolveColumn, context);
         }
@@ -655,12 +651,7 @@ namespace sqlite2orm {
                 // which the resolver of the scope answers only for a CTE a LEFT JOIN brings in
                 // (card 739).
                 armScopes.push_back(std::make_unique<SelectScopeColumns>(*arm, context));
-                armResolvers.emplace_back([scope = armScopes.back().get()](const AstNode& argument) {
-                    if (const SourceTableColumn* column = scope->resolve(argument)) {
-                        return column;
-                    }
-                    return scope->cteSourceColumn(argument);
-                });
+                armResolvers.push_back(armScopes.back()->fieldResolver());
                 armNullExtensions.push_back(armScopes.back()->nullExtension());
             }
         }

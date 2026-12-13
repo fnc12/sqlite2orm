@@ -1988,14 +1988,15 @@ TEST_CASE("codegen: a call inside a scalar subquery is typed by the subquery's o
 
     // A CTE of the statement shadowing a table of the batch: the nested scope reads the CTE, whose
     // column comes out as `column<cte_0>(…)` and is typed by the SELECT the CTE was built from, so
-    // the same-named table column answers nothing for it either.
+    // the same-named table column answers nothing for it either. That `int` holds no NULL, so the
+    // subquery, NULL over a CTE with no row, is widened as one over a table is (card 766).
     result = generateLastOfBatch("CREATE TABLE c(a TEXT); CREATE TABLE t(z INT); "
                                  "WITH c(a) AS (SELECT 1) SELECT (SELECT coalesce(a, 1) FROM c) FROM t;");
     REQUIRE(result.code == "using namespace sqlite_orm::literals;\n"
                            "using cte_0 = decltype(1_ctealias);\n"
                            "constexpr auto c__a = colalias_a{};\n"
                            "auto rows = storage.with(cte<cte_0>(\"a\").as(select(1 >>= c__a)), "
-                           "select(select(coalesce(column<cte_0>(c__a), 1)), from<T>()));");
+                           "select(as_optional(select(coalesce(column<cte_0>(c__a), 1))), from<T>()));");
     REQUIRE(result.warnings ==
             std::vector<CodegenWarning>{
                 {"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using "
@@ -2077,7 +2078,7 @@ TEST_CASE("codegen: a subquery with a FROM of its own is typed by that FROM") {
                            "using cte_0 = decltype(1_ctealias);\n"
                            "constexpr auto k__a = colalias_a{};\n"
                            "auto rows = storage.with(cte<cte_0>(\"a\").as(select(1 >>= k__a)), "
-                           "select(select(coalesce(column<cte_0>(k__a), 1)), from<T>()));");
+                           "select(as_optional(select(coalesce(column<cte_0>(k__a), 1))), from<T>()));");
     REQUIRE(result.warnings ==
             std::vector<CodegenWarning>{
                 {"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using "

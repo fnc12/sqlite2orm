@@ -895,8 +895,9 @@ namespace sqlite2orm {
                     // Every reference of a select with no FROM is correlated, read over the scope around it.
                     return generatedArgumentTypeHoldsNoNull(nestedColumn, resolveColumn, context);
                 }
+                // A column of a CTE the subquery reads is typed by the field the body writes for it.
                 const SelectScopeColumns nestedScope(*nestedSelect, *context, resolveColumn);
-                return generatedArgumentTypeHoldsNoNull(nestedColumn, nestedScope.resolver(), context);
+                return generatedArgumentTypeHoldsNoNull(nestedColumn, nestedScope.fieldResolver(), context);
             }
             return false;
         }
@@ -1125,12 +1126,13 @@ namespace sqlite2orm {
             // the column comes out as holds none: a column of an `std::optional` field, a
             // `max(...)` typed `std::unique_ptr` and a column no scope resolves are left alone.
             const auto nestedResultNeedsAsOptional = [&](const ReferencedColumnResolver& nestedResolver,
-                                                         const NullExtendedReference& nestedNullExtension) {
+                                                         const NullExtendedReference& nestedNullExtension,
+                                                         const ReferencedColumnResolver& nestedFieldResolver) {
                 if (resultNeedsAsOptional(nestedColumn, context, nestedResolver, nestedNullExtension)) {
                     return true;
                 }
                 return scalarSubqueryMayAnswerNoRow(*nestedSelect) &&
-                       generatedArgumentTypeHoldsNoNull(nestedColumn, nestedResolver, &context);
+                       generatedArgumentTypeHoldsNoNull(nestedColumn, nestedFieldResolver, &context);
             };
             // The nested select names its own sources, so what its column is read back through is
             // answered over ITS FROM clause: asking the outer scope resolved a name of the inner
@@ -1143,10 +1145,16 @@ namespace sqlite2orm {
                 // for every reference, so a spelled result type went unseen. Such a select is
                 // generated only where it names no table — one that does has no sqlite_orm
                 // form and leaves the statement out — so the answer matters for its constants.
-                return nestedResultNeedsAsOptional(resolveColumn, readsNullExtendedRow);
+                return nestedResultNeedsAsOptional(resolveColumn, readsNullExtendedRow, resolveColumn);
             }
             const SelectScopeColumns nestedScope(*nestedSelect, context, resolveColumn, readsNullExtendedRow);
-            return nestedResultNeedsAsOptional(nestedScope.resolver(), nestedScope.nullExtension());
+            // A column of a CTE the nested select reads is written `column<cte_0>(&U::x)` and typed
+            // by the field the body writes for it, which the resolver of the scope answers only for
+            // a CTE a LEFT JOIN brings in: over a plain `FROM c` the NOT NULL `c.x` went unresolved,
+            // so the NULL of a subquery with no row was read back as 0 (card 766).
+            return nestedResultNeedsAsOptional(nestedScope.resolver(),
+                                               nestedScope.nullExtension(),
+                                               nestedScope.fieldResolver());
         }
         if (auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedNode)) {
             if (functionCall->over) {

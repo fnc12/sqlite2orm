@@ -2575,6 +2575,68 @@ TEST_CASE("codegen: an AND or an OR column of a CTE over a LEFT JOIN of its own 
             withCte("c(&T::a) > 1 and c(&T::id) > 0", "", widened));
 }
 
+// An expression column of a CTE with no alias is named only by its text, `x + 1`, so the CTE named no
+// column list and a star over it stayed `asterisk<cte_0>()`: over a LEFT JOIN bringing the CTE in it read
+// a row with no match back as `NULL, 0`, and `c."x + 1"` read a member `x___1` no struct has (card 761).
+// Where a star the select spells out or the name of such a column reads the CTE, the CTE takes the names
+// SQLite gives its columns as its column list; read any other way it keeps the code it had.
+TEST_CASE("codegen: a CTE read through a star or by the name of an expression column with no alias names its "
+          "columns") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const auto listed =
+        [](std::string_view name, std::string_view variable, std::string_view body, std::string_view outer) {
+            return "using namespace sqlite_orm::literals;\n"
+                   "using cte_0 = decltype(1_ctealias);\n"
+                   "constexpr auto c__id = colalias_a{};\n"
+                   "constexpr auto " +
+                   std::string(variable) + " = colalias_b{};\n" + "auto rows = storage.with(cte<cte_0>(\"id\", \"" +
+                   std::string(name) + "\").as(select(" + std::string(body) + ")), select(" + std::string(outer) +
+                   "));";
+        };
+    const std::string xPlusOne = "columns(&U::id >>= c__id, c(&U::x) + 1 >>= c__x___1)";
+    const std::string leftJoin = ", left_join<cte_0>(on(column<cte_0>(c__id) == &T::a)), order_by(&T::id)";
+    REQUIRE(lastOf("WITH c AS (SELECT id, x + 1 FROM u) SELECT c.* FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;") ==
+            listed("x + 1",
+                   "c__x___1",
+                   xPlusOne,
+                   "columns(column<cte_0>(c__id), as_optional(column<cte_0>(c__x___1)))" + leftJoin));
+    REQUIRE(lastOf("WITH c AS (SELECT id, x + 1 FROM u) SELECT * FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;") ==
+            listed("x + 1",
+                   "c__x___1",
+                   xPlusOne,
+                   "columns(&T::id, &T::a, column<cte_0>(c__id), as_optional(column<cte_0>(c__x___1)))" + leftJoin));
+    REQUIRE(lastOf("WITH c AS (SELECT id, x + 1 FROM u) SELECT c.\"x + 1\" FROM t LEFT JOIN c ON c.id = t.a ORDER BY "
+                   "t.id;") ==
+            listed("x + 1", "c__x___1", xPlusOne, "as_optional(column<cte_0>(c__x___1))" + leftJoin));
+    REQUIRE(lastOf("WITH c AS (SELECT id, upper(y) FROM u) SELECT c.* FROM t LEFT JOIN c ON c.id = t.a ORDER BY "
+                   "t.id;") ==
+            listed("upper(y)",
+                   "c__upper_y_",
+                   "columns(&U::id >>= c__id, upper(&U::y) >>= c__upper_y_)",
+                   "columns(column<cte_0>(c__id), as_optional(column<cte_0>(c__upper_y_)))" + leftJoin));
+    REQUIRE(lastOf("WITH c AS (SELECT t.id, u.y || 'z' FROM t LEFT JOIN u ON u.id = t.a) SELECT c.* FROM c ORDER BY "
+                   "c.id;") ==
+            listed("u.y || 'z'",
+                   "c__u_y_____z_",
+                   "columns(&T::id >>= c__id, c(&U::y) || \"z\" >>= c__u_y_____z_), left_join<U>(on(c(&U::id) == "
+                   "&T::a))",
+                   "columns(column<cte_0>(c__id), as_optional(column<cte_0>(c__u_y_____z_))), "
+                   "order_by(column<cte_0>(c__id))"));
+    const std::string unlisted = "using namespace sqlite_orm::literals;\n"
+                                 "using cte_0 = decltype(1_ctealias);\n"
+                                 "auto rows = storage.with(cte<cte_0>().as(select(columns(&U::id, c(&U::x) + 1))), ";
+    REQUIRE(lastOf("WITH c AS (SELECT id, x + 1 FROM u) SELECT c.* FROM c ORDER BY c.id;") ==
+            unlisted + "select(asterisk<cte_0>(), order_by(column<cte_0>(&U::id))));");
+    REQUIRE(
+        lastOf("WITH c AS (SELECT id, x + 1 FROM u) SELECT c.id FROM t LEFT JOIN c ON c.id = t.a ORDER BY t.id;") ==
+        unlisted +
+            "select(column<cte_0>(&U::id), left_join<cte_0>(on(column<cte_0>(&U::id) == &T::a)), order_by(&T::id)));");
+}
+
 // A COALESCE or an IFNULL sqlite_orm reduces to a type holding no NULL is typed that type (card
 // 750): `coalesce(x, 0) AS x1` over a NOT NULL INTEGER is an `int64_t`, so on the right side of a
 // LEFT JOIN `column<cte_0>(c__x1)` read a row with no match back as 0. Read alone it keeps its type.

@@ -293,6 +293,15 @@ namespace sqlite2orm {
         };
     }
 
+    ReferencedColumnResolver SelectScopeColumns::fieldResolver() const {
+        return [this](const AstNode& node) {
+            if (const SourceTableColumn* column = this->resolve(node)) {
+                return column;
+            }
+            return this->cteSourceColumn(node);
+        };
+    }
+
     NullExtendedReference SelectScopeColumns::nullExtension() const {
         return [this](const AstNode& node) {
             return this->readsNullExtendedRow(node);

@@ -118,6 +118,15 @@ namespace sqlite2orm {
          */
         const SourceTableColumn* cteSourceColumn(const AstNode& node) const;
 
+        /**
+         *  `resolve`, and where it answers none `cteSourceColumn`, as a resolver: what types the
+         *  value a column reads back, a column of a CTE included, where `resolver` answers only what
+         *  the emitter resolves itself. A scalar subquery over `FROM c` reads the NULL of no row
+         *  through the NOT NULL field of `c.x` (card 766), and the widening of a compound names the
+         *  type of every arm (card 739). This object has to outlive every call of the answer.
+         */
+        ReferencedColumnResolver fieldResolver() const;
+
         /** `readsNullExtendedRow` as a callable; this object has to outlive every call of the answer. */
         NullExtendedReference nullExtension() const;
 

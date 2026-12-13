@@ -1997,6 +1997,37 @@ TEST_CASE("runtime: a column of a compound CTE reads back the NULL a NULL arm gi
                                                                       "q,r"});
 }
 
+// A column of a compound CTE whose driving arm is a NULL read every row back as `nullptr`, the type of
+// that arm (card 757). Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a column of a compound CTE reads back the rows of the arms after a NULL driving arm") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT 'q') SELECT v FROM c;"),
+        lastOf("WITH c(v) AS (SELECT NULL UNION ALL SELECT y FROM u) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT b FROM t) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT 1 AS p, NULL AS v UNION ALL SELECT 2, 'q') SELECT p, v FROM c;"),
+        lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT x FROM u) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT rowid FROM u) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT x FROM u UNION ALL SELECT 2.5) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT a > 1 FROM t) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT NULL UNION ALL SELECT 'q') SELECT v FROM c;"),
+        lastOf("WITH RECURSIVE c(n) AS (SELECT NULL UNION ALL SELECT 1 FROM c WHERE n IS NULL) SELECT n FROM c;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,q",
+                                                                      "NULL,yy",
+                                                                      "NULL,NULL,xyz",
+                                                                      "1|NULL,2|q",
+                                                                      "NULL,3",
+                                                                      "NULL,7",
+                                                                      "NULL,3,2.5",
+                                                                      "NULL,NULL,1",
+                                                                      "NULL,NULL,q",
+                                                                      "NULL,1"});
+}
+
 // A literal column of a compound CTE an arm computing a NULL reads into read the NULL back as 0 or ""
 // through the type of the first arm (card 759). Expected rows checked against sqlite3 3.51 over
 // `leftJoinSchema`.

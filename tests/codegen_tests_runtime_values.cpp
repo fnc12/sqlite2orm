@@ -2471,6 +2471,45 @@ TEST_CASE("runtime: a row id of the right side of a LEFT JOIN reads the NULL bac
             std::vector<std::string>{"NULL,7", "NULL,7", "NULL,7,1,2", "NULL,7", "NULL,1"});
 }
 
+// A scalar subquery over a CTE with no row for it is NULL as one over a table is (card 766): the
+// column of the CTE, `column<cte_0>(&U::x)`, is typed by the NOT NULL field the body reads, which
+// the scope of the subquery left unresolved, so the subquery got no `as_optional` and the NULL was
+// read back as 0. A column of a nullable field reads it as it is. Expected rows checked against
+// sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a scalar subquery over a CTE with no row reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "auto rows = storage.with(cte<cte_0>().as(select(columns(";
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT id, x FROM u) SELECT (SELECT c.x FROM c WHERE c.id = t.a) FROM t ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, y FROM u) SELECT (SELECT y FROM c WHERE c.id = t.a) FROM t ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, x AS v FROM u) SELECT (SELECT k.v FROM c AS k WHERE k.id = t.a) FROM t "
+               "ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, x FROM u) SELECT (SELECT c.x FROM c WHERE c.id = t.a) + 1 FROM t "
+               "ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, b FROM t) SELECT (SELECT c.b FROM c WHERE c.id = t.a) FROM t ORDER BY t.id;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                prefix + "&U::id, &U::x))), select(as_optional(select(column<cte_0>(&U::x), from<cte_0>(), "
+                         "where(column<cte_0>(&U::id) == &T::a))), from<T>(), order_by(&T::id)));",
+                prefix + "&U::id, &U::y))), select(as_optional(select(column<cte_0>(&U::y), from<cte_0>(), "
+                         "where(column<cte_0>(&U::id) == &T::a))), from<T>(), order_by(&T::id)));",
+                prefix + "&U::id, &U::x))), select(as_optional(select(column<cte_0>(&U::x), from<cte_0>(), "
+                         "where(column<cte_0>(&U::id) == &T::a))), from<T>(), order_by(&T::id)));",
+                prefix + "&U::id, &U::x))), select(as_optional(c(select(column<cte_0>(&U::x), from<cte_0>(), "
+                         "where(column<cte_0>(&U::id) == &T::a))) + 1), from<T>(), order_by(&T::id)));",
+                prefix + "&T::id, &T::b))), select(select(column<cte_0>(&T::b), from<cte_0>(), "
+                         "where(column<cte_0>(&T::id) == &T::a)), from<T>(), order_by(&T::id)));",
+            });
+    REQUIRE(leftJoinRowValues(statements) ==
+            std::vector<std::string>{"NULL,3", "NULL,yy", "NULL,3", "NULL,4", "NULL,NULL"});
+}
+
 // The row id of an alias is written as the rowid alias of its table, `alias_column<alias_a<U>>(&U::id)`,
 // which reads a NULL back as it is (card 680): typed as the `int64_t` of `rowid<U>()`, it got an
 // `as_optional` over it, and beside a plain row id in a compound it did not compile. Expected rows

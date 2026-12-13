@@ -483,6 +483,16 @@ namespace sqlite2orm {
                                              const ReferencedColumnResolver& resolveColumn);
 
     /**
+     *  The value SQLite answers a call sqlite_orm declares `std::unique_ptr` with (`abs`, `max`,
+     *  `sum`, … — see `generatedUniquePointerCall`), spelled as the type a column holding it is
+     *  read back through: `int64_t` for `sum` and `abs` over an INTEGER, `std::string` for `max`
+     *  over a TEXT. Empty for every other call, and for a `max` or `min` whose first argument is
+     *  of no type known here.
+     */
+    std::string uniquePointerCallValueType(const FunctionCallNode& functionCall,
+                                           const ReferencedColumnResolver& resolveColumn);
+
+    /**
      *  Whether the type sqlite_orm reads a COALESCE, IFNULL, NULLIF or IIF back as, where it types
      *  the call itself out of the common type of the arguments it reduces, holds a NULL: an
      *  `std::optional` a nullable argument wraps it in, the one NULLIF is declared with, or the

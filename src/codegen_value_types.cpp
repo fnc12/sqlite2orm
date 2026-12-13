@@ -1143,6 +1143,23 @@ namespace sqlite2orm {
         return !type->optionalFieldType.empty() || type->kind == ArgumentTypeKind::null;
     }
 
+    std::string uniquePointerCallValueType(const FunctionCallNode& functionCall,
+                                           const ReferencedColumnResolver& resolveColumn) {
+        if (generatedUniquePointerCall(functionCall) != &functionCall) {
+            return {};
+        }
+        const std::string functionLower = toLowerAscii(functionCall.name);
+        // `uniquePointerCallCppType` takes a `max` over an argument of no type known for a text,
+        // which a call spelling its result type is read back as; the value SQLite answers is not.
+        if ((functionLower == "max" || functionLower == "min") &&
+            (functionCall.arguments.empty() || !functionCall.arguments.front() ||
+             (!generatedArgumentCppType(*functionCall.arguments.front(), resolveColumn) &&
+              scalarMaxMinFirstArgumentCastType(functionCall, resolveColumn).empty()))) {
+            return {};
+        }
+        return std::string(argumentValueType(uniquePointerCallCppType(functionCall, resolveColumn)));
+    }
+
     std::string functionCallSpelledResultType(const FunctionCallNode& functionCall,
                                               const CodeGeneratorContext& context) {
         return functionCallSpelledResultType(functionCall, [&context](const AstNode& argument) {

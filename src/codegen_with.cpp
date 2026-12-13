@@ -411,8 +411,11 @@ namespace sqlite2orm {
                     if (!armField) {
                         if (const auto cteColumn = armCteColumnReference(context, *arm, armValue)) {
                             armField = context.cteColumnField(cteColumn->first, cteColumn->second);
+                            // An earlier CTE writes no field for a column it gives a NULL: `w` of
+                            // `d AS (SELECT NULL AS w)` read back as 0 under `SELECT 1 AS v` (card 762).
                             armReadsNullExtendedCteColumn =
-                                context.nullExtendedCteColumn(cteColumn->first, cteColumn->second) != nullptr;
+                                context.nullExtendedCteColumn(cteColumn->first, cteColumn->second) != nullptr ||
+                                (!armField && cteColumn->first != cteKey);
                         }
                     }
                     const bool armHoldsNull = scope->readsNullExtendedRow(armValue) || armReadsNullExtendedCteColumn ||

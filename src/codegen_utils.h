@@ -148,6 +148,7 @@ namespace sqlite2orm {
     extern const std::string kCommentRowIdResultCast;
     extern const std::string kCommentInt64LiteralResultCast;
     extern const std::string kCommentCompoundCommonTypeCast;
+    extern const std::string kCommentCteCompoundWidenedColumn;
     extern const std::string kCommentExistsResultCast;
     extern const std::string kCommentExistsOperandCast;
     extern const std::string kCommentExistsArgumentCast;
@@ -1290,6 +1291,19 @@ namespace sqlite2orm {
      */
     std::vector<std::optional<std::string>> cteDrivingNullColumnCppTypes(const CompoundSelectNode& compoundNode,
                                                                          const CodeGeneratorContext& context);
+    /**
+     *  The type each column of a compound CTE body is read back as where its driving arm computes
+     *  it as a narrower arithmetic type than an arm after it, nullopt for every other column.
+     *  sqlite_orm types a column of a CTE by the driving arm alone, so
+     *  `WITH c AS (SELECT a > 1 AS v FROM t UNION SELECT 2 FROM t)` read the 2 back as the `true`
+     *  of the `bool` comparison, and `SELECT 1 AS v UNION SELECT a + 0.5` the 7.5 as the 7 of the
+     *  `int` literal (card 753). The type is the widest of the arithmetic types of the arms, the
+     *  `std::optional` of it where the driving arm is one. A column the driving arm reads is named
+     *  by its member and left alone, and so is a NULL there (`cteDrivingNullColumnCppTypes`). Empty
+     *  where no column is widened: an arm with no type named, arms of no arithmetic type.
+     */
+    std::vector<std::optional<std::string>> cteDrivingWidenedColumnCppTypes(const CompoundSelectNode& compoundNode,
+                                                                            const CodeGeneratorContext& context);
     /**
      *  Whether a SELECT result column has to be generated as `cast<int64_t>(...)` for the integer
      *  SQLite computes to reach the caller whole. sqlite_orm types the bitwise operators `int`, so

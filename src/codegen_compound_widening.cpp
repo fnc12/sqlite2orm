@@ -343,27 +343,112 @@ namespace sqlite2orm {
         return std::nullopt;
     }
 
+    namespace {
+
+        /**
+         *  The arms of a compound CTE body and the result columns each of them generates, every star
+         *  it keeps spelled out. Nothing where an arm is no plain SELECT, where there is one arm only,
+         *  or where the arms disagree on how many columns they carry.
+         */
+        std::optional<std::pair<std::vector<const SelectNode*>, std::vector<std::vector<SelectColumn>>>>
+        cteBodyArmColumns(const CompoundSelectNode& compoundNode, const CodeGeneratorContext& context) {
+            std::vector<const SelectNode*> arms;
+            for (const auto& select: compoundNode.selects) {
+                auto* armSelect = dynamic_cast<const SelectNode*>(select.get());
+                if (!armSelect) {
+                    return std::nullopt;
+                }
+                arms.push_back(armSelect);
+            }
+            if (arms.size() < 2u) {
+                return std::nullopt;
+            }
+            std::vector<std::vector<SelectColumn>> armColumns;
+            for (const auto* arm: arms) {
+                auto columns = starSpelledOutResultColumns(context, *arm);
+                if (!columns || (!armColumns.empty() && columns->size() != armColumns.front().size())) {
+                    return std::nullopt;
+                }
+                armColumns.push_back(std::move(*columns));
+            }
+            return std::make_pair(std::move(arms), std::move(armColumns));
+        }
+
+        /**
+         *  The type an arm of a compound CTE body reads `expression` back through, typed over the
+         *  arm's own FROM as the widening of a compound the caller reads types it (`armRowCppType`).
+         */
+        std::optional<std::string>
+        cteBodyArmCppType(const SelectNode& arm, const AstNode& expression, const CodeGeneratorContext& context) {
+            std::optional<SelectScopeColumns> scope;
+            ReferencedColumnResolver resolveColumn = [&context](const AstNode& argument) {
+                return context.findReferencedColumn(argument);
+            };
+            if (!arm.fromClause.empty()) {
+                scope.emplace(arm, context);
+                resolveColumn = [&scope](const AstNode& argument) {
+                    if (const SourceTableColumn* column = scope->resolve(argument)) {
+                        return column;
+                    }
+                    return scope->cteSourceColumn(argument);
+                };
+            }
+            return armRowCppType(expression, resolveColumn, context);
+        }
+
+        /**
+         *  The type of the values SQLite computes for `expression` in an arm of a compound CTE body,
+         *  the value type of an `std::optional`: the type the arm reads it back through
+         *  (`cteBodyArmCppType`), except for an arithmetic operator over integers, which sqlite_orm
+         *  types `double` but SQLite answers with an integer: `n + 1` over an `int` `n` is an
+         *  `int`, and `a / 2` over an INTEGER `a` an `int64_t`. A `bool` takes part as the 0 or 1
+         *  it holds, an `int`. Over a REAL it is a `double`, and over an operand of no type named,
+         *  nullopt.
+         */
+        std::optional<std::string>
+        cteBodyArmValueCppType(const SelectNode& arm, const AstNode& expression, const CodeGeneratorContext& context) {
+            if (const auto* binaryOperator =
+                    dynamic_cast<const BinaryOperatorNode*>(&generatedOperandNode(expression))) {
+                switch (binaryOperator->binaryOperator) {
+                    case BinaryOperator::add:
+                    case BinaryOperator::subtract:
+                    case BinaryOperator::multiply:
+                    case BinaryOperator::divide:
+                    case BinaryOperator::modulo: {
+                        std::optional<std::string> lhs = cteBodyArmValueCppType(arm, *binaryOperator->lhs, context);
+                        std::optional<std::string> rhs = cteBodyArmValueCppType(arm, *binaryOperator->rhs, context);
+                        const auto integer = [](const std::optional<std::string>& cppType) {
+                            return cppType == "bool" || cppType == "int" || cppType == "int64_t";
+                        };
+                        if (integer(lhs) && integer(rhs)) {
+                            return commonArithmeticCppType({lhs == "bool" ? "int" : lhs, rhs == "bool" ? "int" : rhs});
+                        }
+                        if (lhs == "double" || rhs == "double") {
+                            return "double";
+                        }
+                        // An operand of no type named leaves SQLite's answer unknown.
+                        return std::nullopt;
+                    }
+                    default:
+                        break;
+                }
+            }
+            const std::optional<std::string> cppType = cteBodyArmCppType(arm, expression, context);
+            if (!cppType) {
+                return std::nullopt;
+            }
+            return std::string(optionalValueCppType(*cppType).value_or(*cppType));
+        }
+
+    }  // namespace
+
     std::vector<std::optional<std::string>> cteDrivingNullColumnCppTypes(const CompoundSelectNode& compoundNode,
                                                                          const CodeGeneratorContext& context) {
-        std::vector<const SelectNode*> arms;
-        for (const auto& select: compoundNode.selects) {
-            auto* armSelect = dynamic_cast<const SelectNode*>(select.get());
-            if (!armSelect) {
-                return {};
-            }
-            arms.push_back(armSelect);
-        }
-        if (arms.size() < 2u) {
+        const auto armsAndColumns = cteBodyArmColumns(compoundNode, context);
+        if (!armsAndColumns) {
             return {};
         }
-        std::vector<std::vector<SelectColumn>> armColumns;
-        for (const auto* arm: arms) {
-            auto columns = starSpelledOutResultColumns(context, *arm);
-            if (!columns || (!armColumns.empty() && columns->size() != armColumns.front().size())) {
-                return {};
-            }
-            armColumns.push_back(std::move(*columns));
-        }
+        const auto& [arms, armColumns] = *armsAndColumns;
         const size_t columnCount = armColumns.front().size();
         std::vector<std::optional<std::string>> nullColumnCppTypes(columnCount);
         bool typesSomeColumn = false;
@@ -378,22 +463,8 @@ namespace sqlite2orm {
             std::vector<std::optional<std::string>> valueCppTypes;
             bool everyArmTyped = true;
             for (size_t armIndex = 1; armIndex < arms.size() && everyArmTyped; ++armIndex) {
-                const SelectNode& arm = *arms[armIndex];
-                std::optional<SelectScopeColumns> scope;
-                ReferencedColumnResolver resolveColumn = [&context](const AstNode& argument) {
-                    return context.findReferencedColumn(argument);
-                };
-                if (!arm.fromClause.empty()) {
-                    scope.emplace(arm, context);
-                    resolveColumn = [&scope](const AstNode& argument) {
-                        if (const SourceTableColumn* column = scope->resolve(argument)) {
-                            return column;
-                        }
-                        return scope->cteSourceColumn(argument);
-                    };
-                }
                 const std::optional<std::string> cppType =
-                    armRowCppType(*armColumns[armIndex].at(columnIndex).expression, resolveColumn, context);
+                    cteBodyArmCppType(*arms[armIndex], *armColumns[armIndex].at(columnIndex).expression, context);
                 everyArmTyped = cppType.has_value();
                 if (cppType && *cppType != kNullCppType) {
                     valueCppTypes.emplace_back(optionalValueCppType(*cppType).value_or(*cppType));
@@ -414,6 +485,101 @@ namespace sqlite2orm {
             return {};
         }
         return nullColumnCppTypes;
+    }
+
+    std::vector<std::optional<std::string>> cteDrivingWidenedColumnCppTypes(const CompoundSelectNode& compoundNode,
+                                                                            const CodeGeneratorContext& context) {
+        const auto armsAndColumns = cteBodyArmColumns(compoundNode, context);
+        if (!armsAndColumns) {
+            return {};
+        }
+        const auto& [arms, armColumns] = *armsAndColumns;
+        const size_t columnCount = armColumns.front().size();
+        // The driving arm is read back as the type sqlite_orm gives it, which is the type of the
+        // column of the CTE: `a + 1` is a `double` there, whatever SQLite computes.
+        std::vector<std::optional<std::string>> drivingCppTypes;
+        for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
+            drivingCppTypes.push_back(
+                cteBodyArmCppType(*arms.front(), *armColumns.front().at(columnIndex).expression, context));
+        }
+        // An arm of a recursive CTE reads the rows the CTE has so far, which hold what the driving
+        // arm gives first: `n` of `SELECT 1 UNION ALL SELECT n + 1 FROM c` is the `int` of the 1.
+        // The CTE has no fields of its own yet, so the arms are typed over a context that holds
+        // them as the driving arm types them.
+        const std::string& cteKey = context.anchorCteKey;
+        const bool readsItself = std::any_of(arms.begin() + 1, arms.end(), [&](const SelectNode* arm) {
+            return std::any_of(arm->fromClause.begin(), arm->fromClause.end(), [&](const FromClauseItem& item) {
+                return !item.table.derivedSelect && normalizeSqlIdentifier(item.table.tableName) == cteKey;
+            });
+        });
+        std::optional<CodeGeneratorContext> recursiveContext;
+        const auto namesIterator = context.cteResultColumnNamesByTableKey.find(cteKey);
+        if (readsItself && namesIterator != context.cteResultColumnNamesByTableKey.end() &&
+            namesIterator->second.size() == columnCount) {
+            recursiveContext.emplace(context);
+            for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
+                const std::string& columnName = namesIterator->second[columnIndex];
+                const std::string columnKey = cteKey + "|" + columnName;
+                if (drivingCppTypes[columnIndex] && *drivingCppTypes[columnIndex] != kNullCppType) {
+                    recursiveContext->cteColumnFields[columnKey] =
+                        SourceTableColumn{columnName,
+                                          std::string(optionalValueCppType(*drivingCppTypes[columnIndex])
+                                                          .value_or(*drivingCppTypes[columnIndex]))};
+                } else {
+                    recursiveContext->cteColumnFields.erase(columnKey);
+                }
+            }
+        }
+        const CodeGeneratorContext& armContext = recursiveContext ? *recursiveContext : context;
+        std::vector<std::optional<std::string>> widenedColumnCppTypes(columnCount);
+        bool widensSomeColumn = false;
+        for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
+            // A column the driving arm reads is named by its member, which no widening keeps, and
+            // a NULL it gives is typed by the arms after it already (`cteDrivingNullColumnCppTypes`).
+            const AstNode& drivingValue = generatedOperandNode(*armColumns.front().at(columnIndex).expression);
+            const std::optional<std::string>& drivingCppType = drivingCppTypes[columnIndex];
+            if (!drivingCppType || dynamic_cast<const ColumnRefNode*>(&drivingValue) ||
+                dynamic_cast<const QualifiedColumnRefNode*>(&drivingValue) ||
+                dynamic_cast<const NullLiteralNode*>(&drivingValue)) {
+                continue;
+            }
+            // The arms after it are typed by the values SQLite computes for them over their own
+            // FROM; a NULL arm takes any type, and an arm with no type named, or one of no
+            // arithmetic type, leaves the column as written.
+            std::vector<std::optional<std::string>> valueCppTypes{
+                std::string(optionalValueCppType(*drivingCppType).value_or(*drivingCppType))};
+            std::vector<std::pair<const AstNode*, std::string>> armValues;
+            bool everyArmTyped = true;
+            for (size_t armIndex = 1; armIndex < arms.size() && everyArmTyped; ++armIndex) {
+                const AstNode& armValue = *armColumns[armIndex].at(columnIndex).expression;
+                const std::optional<std::string> cppType =
+                    cteBodyArmValueCppType(*arms[armIndex], armValue, armContext);
+                everyArmTyped = cppType.has_value();
+                if (cppType && *cppType != kNullCppType) {
+                    valueCppTypes.push_back(cppType);
+                    armValues.emplace_back(&armValue, *cppType);
+                }
+            }
+            if (!everyArmTyped) {
+                continue;
+            }
+            // An arm whose values the type of the driving arm holds whole needs no widening: the 1
+            // of `a > 1 UNION ALL SELECT 1` is read back as the `true` it compares equal to.
+            const bool narrowsSomeArm = std::any_of(armValues.begin(), armValues.end(), [&](const auto& armValue) {
+                return !readsBackWhole(*armValue.first, armValue.second, *valueCppTypes.front());
+            });
+            // The driving arm keeps the `std::optional` it reads a NULL back through.
+            const std::optional<std::string> commonCppType = commonArithmeticCppType(valueCppTypes);
+            if (narrowsSomeArm && commonCppType && *commonCppType != *valueCppTypes.front()) {
+                widenedColumnCppTypes[columnIndex] =
+                    optionalValueCppType(*drivingCppType) ? "std::optional<" + *commonCppType + ">" : *commonCppType;
+                widensSomeColumn = true;
+            }
+        }
+        if (!widensSomeColumn) {
+            return {};
+        }
+        return widenedColumnCppTypes;
     }
 
     std::vector<ResultColumnWidening> compoundSelectResultWidening(const CompoundSelectNode& compoundNode,

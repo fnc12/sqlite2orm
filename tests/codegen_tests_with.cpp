@@ -3197,6 +3197,45 @@ TEST_CASE("codegen: a literal column of a compound CTE an arm computing a NULL r
             "select(as_optional(column<cte_1>(c__v))));");
 }
 
+// A column arm of a compound CTE reading a column an earlier CTE gives a NULL found no field for it, so
+// the column the driving arm gives a literal read the NULL back as 0 or "" (card 762). Such a column is
+// widened whatever qualifies the reference; a literal column of the earlier CTE leaves it as it is.
+TEST_CASE("codegen: a literal column of a compound CTE an arm reads a NULL of an earlier CTE into is widened") {
+    const auto lastOf = [](std::string_view sql) {
+        return generateLastOfBatch("CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); " + std::string(sql))
+            .code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "using cte_1 = decltype(2_ctealias);\n"
+                               "constexpr auto d__w = colalias_a{};\n"
+                               "constexpr auto c__v = colalias_b{};\n";
+    REQUIRE(lastOf("WITH d AS (SELECT NULL AS w), c AS (SELECT 1 AS v UNION ALL SELECT w FROM d) "
+                   "SELECT v FROM c;") ==
+            prefix + "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"w\").as(select(nullptr >>= d__w)), "
+                     "cte<cte_1>(\"v\").as(union_all(select(1 >>= c__v), select(column<cte_0>(d__w))))), "
+                     "select(as_optional(column<cte_1>(c__v))));");
+    REQUIRE(lastOf("WITH d AS (SELECT NULL AS w), c AS (SELECT 'q' AS v UNION ALL SELECT w FROM d) "
+                   "SELECT v FROM c;") ==
+            prefix + "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"w\").as(select(nullptr >>= d__w)), "
+                     "cte<cte_1>(\"v\").as(union_all(select(\"q\" >>= c__v), select(column<cte_0>(d__w))))), "
+                     "select(as_optional(column<cte_1>(c__v))));");
+    REQUIRE(lastOf("WITH d AS (SELECT NULL AS w), c AS (SELECT 1 AS v UNION ALL SELECT d.w FROM d) "
+                   "SELECT v FROM c;") ==
+            prefix + "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"w\").as(select(nullptr >>= d__w)), "
+                     "cte<cte_1>(\"v\").as(union_all(select(1 >>= c__v), select(column<cte_0>(d__w))))), "
+                     "select(as_optional(column<cte_1>(c__v))));");
+    REQUIRE(lastOf("WITH d AS (SELECT NULL AS w), c AS (SELECT 1 AS v UNION ALL SELECT z.w FROM d z) "
+                   "SELECT v FROM c;") ==
+            prefix + "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"w\").as(select(nullptr >>= d__w)), "
+                     "cte<cte_1>(\"v\").as(union_all(select(1 >>= c__v), select(column<cte_0>(d__w))))), "
+                     "select(as_optional(column<cte_1>(c__v))));");
+    REQUIRE(lastOf("WITH d AS (SELECT 2 AS w), c AS (SELECT 1 AS v UNION ALL SELECT w FROM d) SELECT v FROM c;") ==
+            prefix + "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"w\").as(select(2 >>= d__w)), "
+                     "cte<cte_1>(\"v\").as(union_all(select(1 >>= c__v), select(column<cte_0>(d__w))))), "
+                     "select(column<cte_1>(c__v)));");
+}
+
 // A column that names no CTE was looked up in the first CTE of a FROM of CTEs alone, so a column of a
 // later one a NULL arm reads into was not widened: `w` of `FROM c, d` read the NULL back as 0, and `v`
 // of `FROM d, c` as "" (card 758). It is resolved in the CTE of the FROM declaring it.

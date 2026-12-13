@@ -2,6 +2,7 @@
 #include "codegen_context.h"
 #include "codegen_select_from.h"
 #include "codegen_utils.h"
+#include "cte_column_name_reads.h"
 #include "select_scope_columns.h"
 #include <sqlite2orm/codegen.h>
 #include <sqlite2orm/utils.h>
@@ -469,16 +470,14 @@ namespace sqlite2orm {
         }
 
         /**
-         *  Whether `select` reads CTE `cteKey` the way only a column list of the CTE lets the code
-         *  read it: through a star `selectResultColumns` spells out under `listed`, the CTE named
-         *  by that list, and not under `unlisted`; or through a result column naming one of
-         *  `expressionNames` (`cteExpressionColumnNames`), which no member stands for.
+         *  Whether `select` reads CTE `cteKey` through a star only a column list of the CTE lets the
+         *  code spell out: one `selectResultColumns` spells out under `listed`, the CTE named by that
+         *  list, and not under `unlisted`.
          */
-        bool selectReadsCteByListedNames(const CodeGeneratorContext& unlisted,
-                                         const CodeGeneratorContext& listed,
-                                         const SelectNode& select,
-                                         const std::string& cteKey,
-                                         const std::set<std::string>& expressionNames) {
+        bool selectReadsCteThroughListedStar(const CodeGeneratorContext& unlisted,
+                                             const CodeGeneratorContext& listed,
+                                             const SelectNode& select,
+                                             const std::string& cteKey) {
             std::set<std::string> cteQualifiers;
             for (const FromClauseItem& item: select.fromClause) {
                 if (!item.table.derivedSelect && normalizeSqlIdentifier(item.table.tableName) == cteKey) {
@@ -488,19 +487,6 @@ namespace sqlite2orm {
             }
             if (cteQualifiers.empty()) {
                 return false;
-            }
-            for (const SelectColumn& column: select.columns) {
-                if (const auto* columnRef = dynamic_cast<const ColumnRefNode*>(column.expression.get())) {
-                    if (expressionNames.contains(normalizeSqlIdentifier(columnRef->columnName))) {
-                        return true;
-                    }
-                } else if (const auto* qualifiedRef =
-                               dynamic_cast<const QualifiedColumnRefNode*>(column.expression.get())) {
-                    if (cteQualifiers.contains(normalizeSqlIdentifier(qualifiedRef->tableName)) &&
-                        expressionNames.contains(normalizeSqlIdentifier(qualifiedRef->columnName))) {
-                        return true;
-                    }
-                }
             }
             std::vector<CodegenWarning> ignoredWarnings;
             return selectResultColumns(listed, select, ignoredWarnings).size() !=
@@ -817,10 +803,11 @@ namespace sqlite2orm {
             }
             // An expression with no alias is named by its text alone, so a CTE reading `x + 1` names
             // no column list and not every column: `c.*` over a LEFT JOIN bringing it in stayed
-            // `asterisk<cte_0>()` and read a row with no match back as `NULL, 0`, and `c."x + 1"`
-            // read a member `x___1` no struct has (card 761). Where the statement reads the CTE
-            // so, its body is generated again with the names SQLite gives its columns as its column
-            // list, as one beside an expression named by `AS` is. Every other such CTE keeps its code.
+            // `asterisk<cte_0>()` and read a row with no match back as `NULL, 0`, and `c."x + 1"` -
+            // in any clause, subquery or later CTE body - read a member `x___1` no struct has
+            // (card 761). Where the statement reads the CTE so, its body is generated again with the
+            // names SQLite gives its columns as its column list, as one beside an expression named by
+            // `AS` is. Every other such CTE keeps its code.
             const std::string cteKey = normalizeSqlIdentifier(cte.cteName);
             if (beforeBody && cteColumnLists[cteIndex].names.empty() &&
                 !this->context.cteKeysNamingEveryColumn.contains(cteKey)) {
@@ -832,7 +819,13 @@ namespace sqlite2orm {
                 const std::set<std::string> expressionNames = cteExpressionColumnNames(cte, list);
                 const std::set<std::string> distinctNames(listedNames.begin(), listedNames.end());
                 const std::vector<const SelectNode*> readers = statementSelects(withQueryNode.statement.get());
-                if (!expressionNames.empty() && distinctNames.size() == listedNames.size() && !readers.empty()) {
+                bool readsByName =
+                    statementReadsCteColumnByName(withQueryNode.statement.get(), cteKey, expressionNames);
+                for (size_t laterIndex = cteIndex + 1; !readsByName && laterIndex < ctes.size(); ++laterIndex) {
+                    readsByName = statementReadsCteColumnByName(ctes[laterIndex].query.get(), cteKey, expressionNames);
+                }
+                if (!expressionNames.empty() && distinctNames.size() == listedNames.size() &&
+                    (readsByName || !readers.empty())) {
                     CodeGeneratorContext unlisted = this->context;
                     CodeGenResult unlistedPart = part;
                     this->context = *beforeBody;
@@ -843,12 +836,8 @@ namespace sqlite2orm {
                     declareColumnVariables(cteIndex);
                     part = generateBody();
                     const bool readsByListedNames =
-                        std::any_of(readers.begin(), readers.end(), [&](const SelectNode* reader) {
-                            return selectReadsCteByListedNames(unlisted,
-                                                               this->context,
-                                                               *reader,
-                                                               cteKey,
-                                                               expressionNames);
+                        readsByName || std::any_of(readers.begin(), readers.end(), [&](const SelectNode* reader) {
+                            return selectReadsCteThroughListedStar(unlisted, this->context, *reader, cteKey);
                         });
                     if (!readsByListedNames) {
                         this->context = std::move(unlisted);

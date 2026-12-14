@@ -2084,6 +2084,104 @@ TEST_CASE("codegen: a CTE renaming a column joined by column names in a DML stat
     REQUIRE(inserted.warnings == warnings);
 }
 
+// `natural_join<alias_a<T>>()` writes a plain `NATURAL JOIN "t"`, so the columns of its source name
+// the plain table. Under a query reading that table plainly too, a correlated column of it came out
+// the same as the nearer one, `WHERE "orders"."oid" = "orders"."oid"`, and the FROM sqlite_orm
+// infers lost the CTE before the join - `SQL logic error` (card 773). There the join keeps its alias
+// as `join<alias_a<T>>(on(…))` over the columns it matches on, `on(true)` where it matches on none,
+// and the FROM is written out; with no such enclosing query a source the code does not name is
+// written out beside `natural_join<alias_a<T>>()` (runtime rows in codegen_tests_runtime_values.cpp).
+TEST_CASE("codegen: a NATURAL join of an aliased table under a query reading that table writes its alias") {
+    const std::string schema =
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, tag TEXT); "
+        "CREATE TABLE orders (oid INTEGER PRIMARY KEY, uid INTEGER, name TEXT, amount INTEGER); ";
+    const std::vector<CodegenWarning> withWarnings{
+        {"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using namespace "
+         "sqlite_orm::literals` scope for `_ctealias`"}};
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const std::string listed = "constexpr auto c__uid = colalias_a{};\n"
+                               "constexpr auto c__tag = colalias_b{};\n";
+    const std::string listedCte =
+        "cte<cte_0>(\"uid\", \"tag\").as(select(columns(&Users::id >>= c__uid, &Users::tag >>= c__tag)))";
+    const auto exists = generateLastOfBatch(
+        schema + "WITH c AS (SELECT id AS uid, tag FROM users) SELECT orders.oid FROM orders WHERE EXISTS (SELECT 1 "
+                 "FROM c NATURAL JOIN orders AS v WHERE v.oid = orders.oid AND c.tag = 't1');");
+    REQUIRE(exists.code == prefix + listed + "auto rows = storage.with(" + listedCte +
+                               ", select(&Orders::oid, from<Orders>(), where(exists(select(1, from<cte_0>(), "
+                               "join<alias_a<Orders>>(on(column<cte_0>(c__uid) == "
+                               "alias_column<alias_a<Orders>>(&Orders::uid))), "
+                               "where(alias_column<alias_a<Orders>>(&Orders::oid) == &Orders::oid and "
+                               "column<cte_0>(c__tag) == \"t1\"))))));");
+    REQUIRE(exists.warnings == withWarnings);
+    const auto none = generateLastOfBatch(
+        schema + "WITH c AS (SELECT tag AS t FROM users) SELECT orders.oid FROM orders WHERE EXISTS (SELECT 1 FROM c "
+                 "NATURAL JOIN orders AS v WHERE v.oid = orders.oid AND c.t = 't2');");
+    REQUIRE(none.code == prefix + "constexpr auto c__t = colalias_a{};\n" +
+                             "auto rows = storage.with(cte<cte_0>(\"t\").as(select(&Users::tag >>= c__t)), "
+                             "select(&Orders::oid, from<Orders>(), where(exists(select(1, from<cte_0>(), "
+                             "join<alias_a<Orders>>(on(true)), where(alias_column<alias_a<Orders>>(&Orders::oid) == "
+                             "&Orders::oid and column<cte_0>(c__t) == \"t2\"))))));");
+    REQUIRE(none.warnings == withWarnings);
+    const auto table =
+        generateLastOfBatch(schema + "SELECT orders.oid FROM orders WHERE EXISTS (SELECT 1 FROM users NATURAL JOIN "
+                                     "orders AS v WHERE v.oid = orders.oid AND users.tag = 't2');");
+    REQUIRE(table.code == "auto rows = storage.select(&Orders::oid, from<Orders>(), where(exists(select(1, "
+                          "from<Users>(), join<alias_a<Orders>>(on(c(&Users::name) == "
+                          "alias_column<alias_a<Orders>>(&Orders::name))), "
+                          "where(alias_column<alias_a<Orders>>(&Orders::oid) == &Orders::oid and c(&Users::tag) == "
+                          "\"t2\")))));");
+    REQUIRE(table.warnings.empty());
+    const auto plain =
+        generateLastOfBatch(schema + "SELECT v.oid FROM users NATURAL JOIN orders AS v WHERE v.amount > 5;");
+    REQUIRE(plain.code == "auto rows = storage.select(&Orders::oid, from<Users>(), natural_join<alias_a<Orders>>(), "
+                          "where(c(&Orders::amount) > 5));");
+    REQUIRE(plain.warnings.empty());
+    const auto overCte = generateLastOfBatch(
+        schema + "WITH c AS (SELECT id AS uid, tag FROM users) SELECT v.oid FROM c NATURAL JOIN orders AS v;");
+    REQUIRE(overCte.code == prefix + listed + "auto rows = storage.with(" + listedCte +
+                                ", select(&Orders::oid, from<cte_0>(), natural_join<alias_a<Orders>>()));");
+    REQUIRE(overCte.warnings == withWarnings);
+}
+
+// The same join in a subquery of a DELETE or an UPDATE: the statement reads the table it changes
+// plainly, and with no FROM of its own it was not seen as reading it - `natural_join<alias_a<W>>()`
+// beside the CTE named the row being changed, and every row was deleted or updated (card 773,
+// runtime rows in codegen_tests_runtime_values.cpp).
+TEST_CASE("codegen: a NATURAL join of an aliased table in a subquery of a DELETE or an UPDATE writes its alias") {
+    const std::string schema = "CREATE TABLE u (id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); "
+                               "CREATE TABLE w (k INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const std::vector<CodegenWarning> warnings{
+        {"WITH … DML: second argument omits the `storage.` prefix (sqlite_orm::with / with_recursive)"},
+        {"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using namespace "
+         "sqlite_orm::literals` scope for `_ctealias`"}};
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "constexpr auto c__k = colalias_a{};\n"
+                               "constexpr auto c__x = colalias_b{};\n"
+                               "storage.with(cte<cte_0>(\"k\", \"x\").as(select(columns(&U::id >>= c__k, &U::x >>= "
+                               "c__x))), ";
+    const std::string join =
+        "from<cte_0>(), join<alias_a<W>>(on(column<cte_0>(c__k) == alias_column<alias_a<W>>(&W::k))), ";
+    const auto deleted =
+        generateLastOfBatch(schema + "WITH c AS (SELECT id AS k, x FROM u) DELETE FROM w WHERE EXISTS (SELECT 1 FROM c "
+                                     "NATURAL JOIN w AS v WHERE v.y = w.y);");
+    REQUIRE(deleted.code == prefix + "remove_all<W>(where(exists(select(1, " + join +
+                                "where(alias_column<alias_a<W>>(&W::y) == &W::y))))));");
+    REQUIRE(deleted.warnings == warnings);
+    const auto updated = generateLastOfBatch(schema + "WITH c AS (SELECT id AS k, x FROM u) UPDATE w SET y = y || 'z' "
+                                                      "WHERE EXISTS (SELECT 1 FROM c NATURAL JOIN w AS v WHERE v.y = "
+                                                      "w.y);");
+    REQUIRE(updated.code == prefix + "update_all(set(c(&W::y) = c(&W::y) || \"z\"), where(exists(select(1, " + join +
+                                "where(alias_column<alias_a<W>>(&W::y) == &W::y))))));");
+    REQUIRE(updated.warnings == warnings);
+    const auto in = generateLastOfBatch(schema + "WITH c AS (SELECT id AS k, x FROM u) DELETE FROM w WHERE w.k IN "
+                                                 "(SELECT v.k FROM c NATURAL JOIN w AS v WHERE v.y <> w.y);");
+    REQUIRE(in.code == prefix + "remove_all<W>(where(in(&W::k, select(alias_column<alias_a<W>>(&W::k), " + join +
+                           "where(alias_column<alias_a<W>>(&W::y) != &W::y))))));");
+    REQUIRE(in.warnings == warnings);
+}
+
 // Every arm of a compound body spells a bare `*` over a join out the way its driving SELECT does
 // (card 649, runtime rows in codegen_tests_runtime_values.cpp): sqlite_orm reads the CTE's columns
 // off the driving SELECT alone, and an arm left with `asterisk<Users>()` gave the compound three

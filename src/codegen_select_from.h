@@ -40,13 +40,20 @@ namespace sqlite2orm {
      */
 
     JoinKind generatedJoinKind(const FromClauseItem& item);
-    JoinKind emittedJoinKind(const CodeGeneratorContext& context, const FromClauseItem& item);
+    bool naturalJoinTakesAlias(const CodeGeneratorContext& context,
+                               const std::vector<FromClauseItem>& fromClause,
+                               size_t joinIndex);
+    JoinKind emittedJoinKind(const CodeGeneratorContext& context,
+                             const std::vector<FromClauseItem>& fromClause,
+                             size_t joinIndex);
     bool fromClauseHasUnaliasedSource(const std::vector<FromClauseItem>& fromClause, std::string_view tableName);
     bool cteSourceTakesAlias(const CodeGeneratorContext& context,
                              const std::vector<FromClauseItem>& fromClause,
                              const FromTableClause& source);
     bool generatedJoinLosesCrossJoinBarrier(const FromClauseItem& item);
-    bool aliasedCrossJoinLosesBarrier(const CodeGeneratorContext& context, const FromClauseItem& item);
+    bool aliasedCrossJoinLosesBarrier(const CodeGeneratorContext& context,
+                                      const std::vector<FromClauseItem>& fromClause,
+                                      size_t joinIndex);
     CodegenWarning constrainedCrossJoinWarning(const FromClauseItem& item, std::string_view generatedType);
     CodegenWarning aliasedCrossJoinWarning(std::string_view generatedType);
     CodegenWarning naturalCrossJoinWarning(std::string_view generatedType);
@@ -81,6 +88,8 @@ namespace sqlite2orm {
                                    std::string_view starRowType);
     AstNodePointer
     usingJoinCondition(const CodeGeneratorContext& context, const SelectNode& selectNode, size_t joinIndex);
+    AstNodePointer
+    naturalJoinCondition(const CodeGeneratorContext& context, const SelectNode& selectNode, size_t joinIndex);
     std::vector<std::string> fromSourceTables(const SelectNode& selectNode, const CodeGeneratorContext& context);
     std::vector<ColumnSource> fromColumnSources(const SelectNode& selectNode, CodeGeneratorContext& context);
     std::vector<CodegenWarning> cteReadUnderSeveralNamesWarnings(const SelectNode& selectNode,

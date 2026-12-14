@@ -5775,7 +5775,7 @@ TEST_CASE("codegen: a compound SELECT casts a bitwise result column in every arm
 TEST_CASE("codegen: a compound SELECT standing as a subquery is not widened") {
     REQUIRE(generate("CREATE VIEW v AS SELECT a + 1 FROM users UNION SELECT a * 2 FROM users;") ==
             "struct [[= \"v\"_orm_name]] V {\n"
-            "    int64_t column_1 = 0;\n"
+            "    std::optional<int64_t> column_1;\n"
             "};\n"
             "\n"
             "auto storage = make_storage(\"\",\n"

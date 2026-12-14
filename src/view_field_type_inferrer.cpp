@@ -2,6 +2,7 @@
 #include "codegen_context.h"
 #include "codegen_forms.h"
 #include "codegen_utils.h"
+#include "window_call_nullability.h"
 #include <sqlite2orm/utils.h>
 
 namespace sqlite2orm {
@@ -320,6 +321,42 @@ namespace sqlite2orm {
             return widest;
         }
         return std::nullopt;
+    }
+
+    bool ViewFieldTypeInferrer::referenceMayBeNull(const AstNode& node) const {
+        if (const SourceTableColumn* column = this->scope.fieldResolver()(node)) {
+            return column->nullable || this->scope.readsNullExtendedRow(node);
+        }
+        if (auto* columnRef = dynamic_cast<const ColumnRefNode*>(&node)) {
+            return !this->scope.readsAsStringLiteral(columnRef->columnName);
+        }
+        return true;
+    }
+
+    std::optional<InferredFieldType> ViewFieldTypeInferrer::inferColumn(const AstNode& node) const {
+        std::optional<InferredFieldType> inferred = this->infer(node);
+        if (!inferred || inferred->nullable) {
+            return inferred;
+        }
+        const NullExtendedReference referenceMayBeNull = [this](const AstNode& reference) {
+            return this->referenceMayBeNull(reference);
+        };
+        // `expressionMayBeNull` takes a window call for one that may answer NULL, which a ranking
+        // call never does: `row_number() OVER (ORDER BY id)` is an `int` in a SELECT result column
+        // and has to be one here.
+        auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedOperandNode(node));
+        if (functionCall != nullptr && functionCall->over) {
+            const std::optional<bool> windowMayAnswerNull =
+                windowCallMayAnswerNull(*functionCall, [&referenceMayBeNull](const AstNode& operand) {
+                    return expressionMayBeNull(operand, referenceMayBeNull);
+                });
+            if (windowMayAnswerNull) {
+                inferred->nullable = *windowMayAnswerNull;
+                return inferred;
+            }
+        }
+        inferred->nullable = expressionMayBeNull(node, referenceMayBeNull);
+        return inferred;
     }
 
 }  // namespace sqlite2orm

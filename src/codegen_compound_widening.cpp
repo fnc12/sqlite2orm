@@ -383,6 +383,20 @@ namespace sqlite2orm {
         return std::nullopt;
     }
 
+    std::optional<std::string> iifResultCppType(const AstNode& expression,
+                                                const ReferencedColumnResolver& resolveColumn,
+                                                const CodeGeneratorContext& context) {
+        const auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedOperandNode(expression));
+        if (!functionCall || functionCall->arguments.size() != 3u) {
+            return std::nullopt;
+        }
+        const std::string functionLower = toLowerAscii(functionCall->name);
+        if (functionLower != "iif" && functionLower != "if") {
+            return std::nullopt;
+        }
+        return armResultCppType(expression, resolveColumn, context);
+    }
+
     namespace {
 
         /**

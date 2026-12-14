@@ -482,6 +482,12 @@ namespace sqlite2orm {
                     !cppType && caseNode) {
                     cppType = caseResultCppType(*caseNode, this->context);
                 }
+                // A three-argument iif is the common type of the two values it picks between: the
+                // `int64_t` of `U::x` beside the `int` of a `0` (card 777).
+                const SelectScopeColumns scope(selectNode, this->context);
+                if (!cppType) {
+                    cppType = iifResultCppType(*column.expression, scope.resolver(), this->context);
+                }
                 // An `std::optional`, an `std::unique_ptr` and a `std::nullptr_t` read a NULL back
                 // as one already and are not noted. Every other type, a `std::vector<char>` blob
                 // included, reads it back as an empty value: the driving SELECT widens none of its
@@ -497,7 +503,6 @@ namespace sqlite2orm {
                 // read a NULL `a` back as 0 (card 754). The select reading the CTE widens it as it
                 // widens a column read off such a side. A rowid alias is typed `std::optional` but
                 // holds no NULL.
-                const SelectScopeColumns scope(selectNode, this->context);
                 const NullExtendedReference readsNullExtendedRow = scope.nullExtension();
                 auto readsNull = [&](const AstNode& reference) {
                     if (readsNullExtendedRow(reference)) {
@@ -511,11 +516,20 @@ namespace sqlite2orm {
                 };
                 // A CASE answers a NULL of its own where it takes no branch and has no ELSE, or where
                 // the branch it takes is NULL: `CASE WHEN a > 1 THEN 1 END AS v` read that row back
-                // as 0 (card 756). It is measured the way a plain SELECT widens it.
-                const bool caseMayBeNull =
-                    dynamic_cast<const CaseNode*>(&generatedOperandNode(*column.expression)) &&
+                // as 0 (card 756). So does a three-argument iif where the value it picks is NULL:
+                // `iif(id > 0, (SELECT u.x FROM u WHERE u.id = a), 0)` read the NULL of a subquery
+                // with no row back as 0 (card 777). Both are measured the way a plain SELECT widens
+                // them.
+                const AstNode& valueNode = generatedOperandNode(*column.expression);
+                const auto* functionCall = dynamic_cast<const FunctionCallNode*>(&valueNode);
+                const std::string functionLower = functionCall ? toLowerAscii(functionCall->name) : std::string{};
+                const bool picksBetweenValues =
+                    dynamic_cast<const CaseNode*>(&valueNode) ||
+                    ((functionLower == "iif" || functionLower == "if") && functionCall->arguments.size() == 3u);
+                const bool picksNull =
+                    picksBetweenValues &&
                     resultNeedsAsOptional(*column.expression, this->context, scope.resolver(), readsNullExtendedRow);
-                if (caseMayBeNull || carriesNullExtendedRow(*column.expression, readsNull)) {
+                if (picksNull || carriesNullExtendedRow(*column.expression, readsNull)) {
                     this->context.nullExtendedCteColumns[columnKey] = SourceTableColumn{columnName, *cppType};
                 }
             };

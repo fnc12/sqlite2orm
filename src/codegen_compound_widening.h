@@ -3,6 +3,7 @@
 #include <sqlite2orm/ast.h>
 #include <sqlite2orm/result_column_widening.h>
 
+#include "codegen_utils.h"
 #include "cte_body_literal_arms.h"
 
 #include <optional>
@@ -19,6 +20,15 @@ namespace sqlite2orm {
      *  string literal back as; `std::nullopt` for every other arm, a NULL one included.
      */
     std::optional<std::string> literalArmCppType(const AstNode& expression);
+    /**
+     *  The type sqlite_orm gives a three-argument `iif`, the common type of the two values it picks
+     *  between, as a compound arm reads it back: `iif(a > 0, (SELECT u.x FROM u WHERE u.id = a), 0)`
+     *  is the `int64_t` of `U::x` beside the `int` of the `0`. `std::nullopt` for any other node,
+     *  and where either value has no type named.
+     */
+    std::optional<std::string> iifResultCppType(const AstNode& expression,
+                                                const ReferencedColumnResolver& resolveColumn,
+                                                const CodeGeneratorContext& context);
     /**
      *  How the result columns of a compound SELECT are widened — `cast<int64_t>(...)`,
      *  `as_optional(...)` — the single home of that rule. One entry per result column position,

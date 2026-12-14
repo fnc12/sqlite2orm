@@ -26,9 +26,10 @@ namespace sqlite2orm {
         /**
          *  The field a result column of the view's SELECT is read back through: `infer`, made
          *  nullable wherever SQLite can answer the expression with NULL. Whether it can is
-         *  `expressionMayBeNull`, the model a SELECT result column is widened by, with a reference
-         *  asked against this scope — `a + 1` and `c || 'x'` over a nullable `a` and `c` are NULL
-         *  in the row they are NULL in, and a field left plain read that row back as 0 and "".
+         *  `expressionMayBeNull` with a reference asked against this scope, and a window call by
+         *  `windowCallMayAnswerNull` — the model a SELECT result column is widened by. `a + 1` and
+         *  `c || 'x'` over a nullable `a` and `c` are NULL in the row they are NULL in, and a field
+         *  left plain read that row back as 0 and "", while `row_number() OVER (…)` is never NULL.
          */
         std::optional<InferredFieldType> inferColumn(const AstNode& node) const;
         /**

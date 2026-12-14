@@ -3,6 +3,7 @@
 #include "codegen_context.h"
 #include "codegen_forms.h"
 #include "select_scope_columns.h"
+#include "window_call_nullability.h"
 
 #include <sqlite2orm/utils.h>
 #include <sqlite2orm/validator.h>
@@ -921,41 +922,6 @@ namespace sqlite2orm {
         }
 
         /**
-         *  Whether a call of `lag`, `lead`, `first_value`, `last_value` or `nth_value` can answer
-         *  NULL over a value argument that holds none. Checked against sqlite3 3.51 over a NOT NULL
-         *  column: `lag(b)` and `lead(b)` are NULL where the row they reach lies outside the
-         *  partition, and `lag(b, 1, 0)` answers its default there instead — NULL only where the
-         *  default is one, `lag(b, NULL, 0)` included. `first_value(b)` and `last_value(b)` are NULL
-         *  over an empty frame, which only a frame spelled out can be — `ROWS BETWEEN 2 PRECEDING
-         *  AND 1 PRECEDING` on the first row, `EXCLUDE CURRENT ROW` — while the default frame always
-         *  holds the current row. A named window may carry a frame of its own, so it is not taken
-         *  for the default one. `nth_value(b, N)` is NULL where the frame holds fewer than N rows,
-         *  so only `nth_value(b, 1)` over the default frame answers a value always.
-         */
-        bool windowValueCallMayAnswerNull(const FunctionCallNode& functionCall,
-                                          std::string_view functionLower,
-                                          const ReferencedColumnResolver& resolveColumn,
-                                          const NullExtendedReference& readsNullExtendedRow) {
-            if (functionLower == "lag" || functionLower == "lead") {
-                if (functionCall.arguments.size() < 3 || !functionCall.arguments.at(2)) {
-                    return true;
-                }
-                return operandMayBeNull(*functionCall.arguments.at(2), resolveColumn, readsNullExtendedRow);
-            }
-            const bool frameHoldsTheCurrentRow = !functionCall.over->namedWindow && !functionCall.over->frame;
-            if (!frameHoldsTheCurrentRow) {
-                return true;
-            }
-            if (functionLower == "nth_value") {
-                const AstNode* position =
-                    functionCall.arguments.size() >= 2 ? functionCall.arguments.at(1).get() : nullptr;
-                auto* integerLiteral = dynamic_cast<const IntegerLiteralNode*>(position);
-                return integerLiteral == nullptr || integerLiteral->value != "1";
-            }
-            return false;
-        }
-
-        /**
          *  Whether `astNode` is computed over an aggregate call — `count(*)`, `max(a)`, `sum(a) + 1`,
          *  `coalesce(max(a), 0)` — which makes the select it is a result column of an aggregate
          *  query. Only the forms a result column is commonly spelled with are stepped into: an
@@ -1158,32 +1124,20 @@ namespace sqlite2orm {
         }
         if (auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedNode)) {
             if (functionCall->over) {
-                const std::string functionLower = toLowerAscii(functionCall->name);
-                if (isOneOfFunctions(functionLower, {"first_value", "lag", "last_value", "lead", "nth_value"})) {
-                    // sqlite_orm types these as their value argument, so a nullable argument —
-                    // a column of an `std::optional` field — carries a NULL through on its own.
-                    // An argument typed without one does not: over a NOT NULL column
-                    // `lag(b) OVER (ORDER BY b)` is NULL on the first row and was read back as
-                    // 0, and so was `lag(b + 1)`, typed `double` by the operator whatever
-                    // NULL `b` holds.
-                    if (functionCall->arguments.empty() || !functionCall->arguments.front()) {
-                        return false;
-                    }
-                    const AstNode& value = *functionCall->arguments.front();
-                    if (!generatedArgumentTypeHoldsNoNull(value, resolveColumn, &context)) {
-                        return false;
-                    }
-                    return windowValueCallMayAnswerNull(*functionCall,
-                                                        functionLower,
-                                                        resolveColumn,
-                                                        readsNullExtendedRow) ||
-                           operandMayBeNull(value, resolveColumn, readsNullExtendedRow);
-                }
-                const SqliteOrmFunctionForm* form = sqliteOrmFunctionForm(functionLower);
-                if (form != nullptr && form->kind == SqliteOrmFormKind::windowFunction) {
-                    // `row_number`, `rank`, `dense_rank`, `percent_rank`, `cume_dist` and `ntile`
-                    // are never NULL.
-                    return false;
+                const std::optional<bool> windowMayAnswerNull =
+                    windowCallMayAnswerNull(*functionCall, [&](const AstNode& operand) {
+                        return operandMayBeNull(operand, resolveColumn, readsNullExtendedRow);
+                    });
+                if (windowMayAnswerNull) {
+                    // sqlite_orm types `lag`, `lead`, `first_value`, `last_value` and `nth_value`
+                    // as their value argument, so a nullable argument — a column of an
+                    // `std::optional` field — carries a NULL through on its own. An argument typed
+                    // without one does not: over a NOT NULL column `lag(b) OVER (ORDER BY b)` is
+                    // NULL on the first row and was read back as 0, and so was `lag(b + 1)`, typed
+                    // `double` by the operator whatever NULL `b` holds. Only those calls answer a
+                    // NULL here, so a call answering one has a value argument.
+                    return *windowMayAnswerNull &&
+                           generatedArgumentTypeHoldsNoNull(*functionCall->arguments.front(), resolveColumn, &context);
                 }
                 // An aggregate run as a window answers over its frame what it answers over a
                 // group, so it is widened by the rule a plain call is: `avg(a)` and

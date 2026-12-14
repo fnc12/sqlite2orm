@@ -2137,6 +2137,49 @@ TEST_CASE("codegen: a NATURAL join of an aliased table under a query reading tha
     REQUIRE(plain.code == "auto rows = storage.select(&Orders::oid, from<Users>(), natural_join<alias_a<Orders>>(), "
                           "where(c(&Orders::amount) > 5));");
     REQUIRE(plain.warnings.empty());
+    const auto overCte = generateLastOfBatch(
+        schema + "WITH c AS (SELECT id AS uid, tag FROM users) SELECT v.oid FROM c NATURAL JOIN orders AS v;");
+    REQUIRE(overCte.code == prefix + listed + "auto rows = storage.with(" + listedCte +
+                                ", select(&Orders::oid, from<cte_0>(), natural_join<alias_a<Orders>>()));");
+    REQUIRE(overCte.warnings == withWarnings);
+}
+
+// The same join in a subquery of a DELETE or an UPDATE: the statement reads the table it changes
+// plainly, and with no FROM of its own it was not seen as reading it - `natural_join<alias_a<W>>()`
+// beside the CTE named the row being changed, and every row was deleted or updated (card 773,
+// runtime rows in codegen_tests_runtime_values.cpp).
+TEST_CASE("codegen: a NATURAL join of an aliased table in a subquery of a DELETE or an UPDATE writes its alias") {
+    const std::string schema = "CREATE TABLE u (id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); "
+                               "CREATE TABLE w (k INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const std::vector<CodegenWarning> warnings{
+        {"WITH … DML: second argument omits the `storage.` prefix (sqlite_orm::with / with_recursive)"},
+        {"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using namespace "
+         "sqlite_orm::literals` scope for `_ctealias`"}};
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "constexpr auto c__k = colalias_a{};\n"
+                               "constexpr auto c__x = colalias_b{};\n"
+                               "storage.with(cte<cte_0>(\"k\", \"x\").as(select(columns(&U::id >>= c__k, &U::x >>= "
+                               "c__x))), ";
+    const std::string join =
+        "from<cte_0>(), join<alias_a<W>>(on(column<cte_0>(c__k) == alias_column<alias_a<W>>(&W::k))), ";
+    const auto deleted =
+        generateLastOfBatch(schema + "WITH c AS (SELECT id AS k, x FROM u) DELETE FROM w WHERE EXISTS (SELECT 1 FROM c "
+                                     "NATURAL JOIN w AS v WHERE v.y = w.y);");
+    REQUIRE(deleted.code == prefix + "remove_all<W>(where(exists(select(1, " + join +
+                                "where(alias_column<alias_a<W>>(&W::y) == &W::y))))));");
+    REQUIRE(deleted.warnings == warnings);
+    const auto updated = generateLastOfBatch(schema + "WITH c AS (SELECT id AS k, x FROM u) UPDATE w SET y = y || 'z' "
+                                                      "WHERE EXISTS (SELECT 1 FROM c NATURAL JOIN w AS v WHERE v.y = "
+                                                      "w.y);");
+    REQUIRE(updated.code == prefix + "update_all(set(c(&W::y) = c(&W::y) || \"z\"), where(exists(select(1, " + join +
+                                "where(alias_column<alias_a<W>>(&W::y) == &W::y))))));");
+    REQUIRE(updated.warnings == warnings);
+    const auto in = generateLastOfBatch(schema + "WITH c AS (SELECT id AS k, x FROM u) DELETE FROM w WHERE w.k IN "
+                                                 "(SELECT v.k FROM c NATURAL JOIN w AS v WHERE v.y <> w.y);");
+    REQUIRE(in.code == prefix + "remove_all<W>(where(in(&W::k, select(alias_column<alias_a<W>>(&W::k), " + join +
+                           "where(alias_column<alias_a<W>>(&W::y) != &W::y))))));");
+    REQUIRE(in.warnings == warnings);
 }
 
 // Every arm of a compound body spells a bare `*` over a join out the way its driving SELECT does

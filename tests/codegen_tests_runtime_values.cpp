@@ -2392,9 +2392,33 @@ TEST_CASE("runtime: a NATURAL join of an aliased table returns SQLite's rows") {
                "= orders.oid AND users.tag = 't2') ORDER BY orders.oid;"),
         lastOf("WITH c AS (SELECT id AS uid, tag FROM users) SELECT orders.oid, (SELECT count(c.tag) FROM c NATURAL "
                "JOIN orders AS v WHERE v.amount < orders.amount) FROM orders ORDER BY orders.oid;"),
+        lastOf("WITH c AS (SELECT id AS uid, tag FROM users) SELECT v.oid FROM c NATURAL JOIN orders AS v ORDER BY "
+               "v.oid;"),
     };
     REQUIRE(usersOrdersRowValues(statements) ==
-            std::vector<std::string>{"10,12", "10,12", "11,12", "10,11,12", "11", "10|0,11|1,12|2"});
+            std::vector<std::string>{"10,12", "10,12", "11,12", "10,11,12", "11", "10|0,11|1,12|2", "10,11,12"});
+}
+
+// The same join in a subquery of a DELETE or an UPDATE under WITH deleted or updated every order
+// (card 773). Expected `orders` after each statement checked against sqlite3 over the same rows.
+TEST_CASE("runtime: a NATURAL join of an aliased table in a subquery of a DML statement changes SQLite's rows") {
+    const std::string schema(usersOrdersSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::string orders = lastOf("SELECT oid, uid, name, amount FROM orders ORDER BY oid;");
+    REQUIRE(usersOrdersRowValues({lastOf("WITH c AS (SELECT id AS uid, tag FROM users) DELETE FROM orders WHERE "
+                                         "EXISTS (SELECT 1 FROM c NATURAL JOIN orders AS v WHERE v.amount = "
+                                         "orders.amount AND c.tag = 't1');") +
+                                  " " + orders}) == std::vector<std::string>{"11|2|b|7"});
+    REQUIRE(usersOrdersRowValues({lastOf("WITH c AS (SELECT id AS uid, tag FROM users) UPDATE orders SET amount = "
+                                         "amount + 100 WHERE EXISTS (SELECT 1 FROM c NATURAL JOIN orders AS v WHERE "
+                                         "v.name = orders.name AND c.tag = 't2');") +
+                                  " " + orders}) == std::vector<std::string>{"10|1|a|5,11|2|b|107,12|1|a|9"});
+    REQUIRE(usersOrdersRowValues({lastOf("WITH c AS (SELECT id AS uid, tag FROM users) DELETE FROM orders WHERE "
+                                         "orders.uid IN (SELECT v.uid FROM c NATURAL JOIN orders AS v WHERE v.amount "
+                                         "> orders.amount);") +
+                                  " " + orders}) == std::vector<std::string>{"11|2|b|7,12|1|a|9"});
 }
 
 // The same join in a subquery of a DELETE, an UPDATE or an INSERT under WITH (card 741): the CTE without

@@ -5089,7 +5089,7 @@ TEST_CASE("runtime: a CTE column naming an expression by AS returns SQLite's row
                 "using cte_0 = decltype(1_ctealias);\n"
                 "constexpr auto c__y = colalias_a{};\n"
                 "auto rows = storage.with(cte<cte_0>(\"y\").as(select(c(select(max(&Users::a))) + 1 >>= c__y, "
-                "from<Users>())), select(column<cte_0>(c__y)));",
+                "from<Users>())), select(as_optional(column<cte_0>(c__y))));",
             });
     REQUIRE(selectedRowValues(statements) ==
             std::vector<std::string>{"20,30", "1,2,3", "10,20,30", "1,2,3", "3,3,3", "4,4,4"});

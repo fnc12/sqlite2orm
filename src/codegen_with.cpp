@@ -830,14 +830,14 @@ namespace sqlite2orm {
                     drivingWidenedColumnCppTypes = std::move(drivingWidenedColumns.cppTypes);
                     drivingReadBackColumnCppTypes = std::move(drivingWidenedColumns.readBackCppTypes);
                     this->context.pendingCteDrivingWidenedColumnCppTypes = drivingWidenedColumnCppTypes;
-                    this->context.cteBodyAffinityCastLiterals = std::move(drivingWidenedColumns.affinityCastLiterals);
+                    this->context.cteBodyLiteralArms = std::move(drivingWidenedColumns.literalArms);
                 }
                 auto generated = this->coordinator.tryCodegenSelectLikeSubquery(*cte.query, /*cteBodySelect=*/true);
                 this->context.pendingAnchorCteBindings.clear();
                 this->context.pendingCteDrivingSelect = false;
                 this->context.pendingCteDrivingNullColumnCppTypes.clear();
                 this->context.pendingCteDrivingWidenedColumnCppTypes.clear();
-                this->context.cteBodyAffinityCastLiterals.clear();
+                this->context.cteBodyLiteralArms = {};
                 this->context.collectingAnchorCteAliasColumnMembers = false;
                 return generated;
             };

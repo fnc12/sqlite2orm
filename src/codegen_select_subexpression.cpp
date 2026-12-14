@@ -328,19 +328,37 @@ namespace sqlite2orm {
                 this->context.recordComment(sourceSpanComment(kCommentExistsResultCast, columnExpression));
                 return "cast<bool>(" + expr + ")";
             }
-            // A literal of a compound CTE body keeps the affinity of the column of the CTE as a
-            // CAST to its own type (`CteDrivingWidenedColumns::affinityCastLiterals`), which a CAST
-            // the widening below writes keeps as well.
-            const auto affinityCastIterator = cteBodySelect
-                                                  ? this->context.cteBodyAffinityCastLiterals.find(&columnExpression)
-                                                  : this->context.cteBodyAffinityCastLiterals.end();
+            // A literal of a compound CTE body keeps the affinity of the column of the CTE in a
+            // form of its own (`CteDrivingWidenedColumns::literalArms`), which a CAST the widening
+            // below writes keeps as well.
             auto keepingCteColumnAffinity = [&](std::string code) {
-                if (affinityCastIterator == this->context.cteBodyAffinityCastLiterals.end() || code.empty()) {
+                const CteBodyLiteralArms& literalArms = this->context.cteBodyLiteralArms;
+                if (!cteBodySelect || code.empty()) {
                     return code;
                 }
-                this->context.recordComment(
-                    sourceSpanComment(kCommentCteCompoundLiteralAffinityCast, columnExpression));
-                return "cast<" + affinityCastIterator->second + ">(" + code + ")";
+                if (literalArms.arithmetic.count(&columnExpression)) {
+                    this->context.recordComment(
+                        sourceSpanComment(kCommentCteCompoundLiteralAffinityArithmetic, columnExpression));
+                    return "c(" + code + ") + 0";
+                }
+                if (const auto nullCast = literalArms.nullCasts.find(&columnExpression);
+                    nullCast != literalArms.nullCasts.end()) {
+                    this->context.recordComment(
+                        sourceSpanComment(kCommentCteCompoundLiteralAffinityNullCast, columnExpression));
+                    return "cast<" + nullCast->second + ">(" + code + ")";
+                }
+                if (literalArms.blobs.count(&columnExpression)) {
+                    appendUniqueWarnings(
+                        subWarnings,
+                        {sourceSpanWarning(
+                            "blob literal in an arm of a compound CTE after a column of a numeric affinity: sqlite_orm "
+                            "binds it, and a bound parameter in an arm takes that affinity away in sqlite3 3.45 and "
+                            "later, where the blob literal keeps it (`CAST(a AS INTEGER) AS v UNION ALL SELECT x'01'` "
+                            "then answers `v = '7'` with no row); a CAST or an arithmetic result would turn the blob "
+                            "into a number, so the arm is left bound",
+                            columnExpression)});
+                }
+                return code;
             };
             if (colIndex >= widenedResultColumns.size()) {
                 return keepingCteColumnAffinity(expr);

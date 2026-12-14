@@ -615,12 +615,18 @@ namespace sqlite2orm {
         "sqlite_orm types by that column (`id AS v UNION ALL SELECT 2.5` read the 2.5 back as 2), and IFNULL there "
         "would drop the affinity the column of the CTE takes from it. Written where the row is read, IFNULL with a "
         "NULL fallback answers the value unchanged, its NULL included.";
-    const std::string kCommentCteCompoundLiteralAffinityCast =
-        "A literal in an arm of a compound CTE body is generated as `cast<T>(literal)`, T the C++ type of the "
-        "literal: the driving arm gives the column of the CTE a numeric affinity, sqlite_orm binds the literal, "
-        "and sqlite3 3.45 and later take that affinity away for a bare bound parameter in an arm "
-        "(`CAST(a AS INTEGER) AS v UNION ALL SELECT 2.5` then answers `v = '7'` with no row). The CAST to the "
-        "type the value holds already keeps the value and the affinity alike.";
+    const std::string kCommentCteCompoundLiteralAffinityArithmetic =
+        "A literal in an arm of a compound CTE body is generated as `c(literal) + 0`: the driving arm gives the "
+        "column of the CTE a numeric affinity, sqlite_orm binds the literal, and sqlite3 3.45 and later take that "
+        "affinity away for a bound parameter in an arm, which may hold text (`CAST(a AS INTEGER) AS v UNION ALL "
+        "SELECT 2.5` then answers `v = '7'` with no row). Adding 0 keeps the value, holds a number and, like the "
+        "literal, gives the arm no affinity of its own: a CAST would, and `v = '3'` would then match `SELECT 3`.";
+    const std::string kCommentCteCompoundLiteralAffinityNullCast =
+        "A NULL in an arm of a compound CTE body is generated as `cast<T>(nullptr)`, T the type of the driving arm: "
+        "the driving arm gives the column of the CTE a numeric affinity, sqlite_orm binds the NULL, and sqlite3 3.45 "
+        "and later take that affinity away for a bound parameter in an arm (`CAST(a AS INTEGER) AS v UNION ALL "
+        "SELECT NULL` then answers `v = '7'` with no row). The CAST holds a number of that affinity, and no "
+        "comparison with a NULL matches whatever its affinity.";
 
     const std::string kCommentExistsResultCast =
         "An EXISTS result column is generated as `cast<bool>(exists(…))`: sqlite_orm declares no "

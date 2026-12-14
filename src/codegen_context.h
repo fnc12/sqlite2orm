@@ -4,6 +4,7 @@
 #include <sqlite2orm/codegen_policy.h>
 #include <sqlite2orm/codegen_result.h>
 
+#include "cte_body_literal_arms.h"
 #include "row_id_read_log.h"
 #include "spanned_code.h"
 #include "sql_identifier_less.h"
@@ -433,10 +434,10 @@ namespace sqlite2orm {
         std::vector<std::optional<std::string>> pendingCteDrivingWidenedColumnCppTypes;
         /**
          *  Set by the WITH generator for the whole of a compound CTE body: the literals of its arms
-         *  each arm gives as `cast<T>(literal)` to keep the affinity of the column of the CTE
-         *  (`CteDrivingWidenedColumns::affinityCastLiterals`).
+         *  given in a form that keeps the affinity of the column of the CTE
+         *  (`CteDrivingWidenedColumns::literalArms`).
          */
-        std::map<const AstNode*, std::string> cteBodyAffinityCastLiterals;
+        CteBodyLiteralArms cteBodyLiteralArms;
         /**
          *  Set by the WITH generator before it generates the body of a CTE with no column list:
          *  the driving SELECT of that body, the one sqlite_orm takes the CTE's columns from, fills

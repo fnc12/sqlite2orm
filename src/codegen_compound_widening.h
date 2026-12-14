@@ -3,7 +3,8 @@
 #include <sqlite2orm/ast.h>
 #include <sqlite2orm/result_column_widening.h>
 
-#include <map>
+#include "cte_body_literal_arms.h"
+
 #include <optional>
 #include <string>
 #include <vector>
@@ -116,15 +117,9 @@ namespace sqlite2orm {
         std::vector<std::optional<std::string>> readBackCppTypes;
         /**
          *  The literals of the arms after a driving arm that gives its column a numeric affinity —
-         *  a column reference or a CAST of an arithmetic type — each with the C++ type it is
-         *  generated as, for the arm to give it as `cast<T>(literal)`. sqlite_orm binds a literal,
-         *  and a bare bound parameter in an arm of a compound takes the affinity of the column of
-         *  the CTE away in sqlite3 3.45 and later, where the literal SQLite reads in its place
-         *  keeps it: `CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT 2.5` answered `v = '7'` with
-         *  no row (card 772). A CAST of the parameter to the type it holds already keeps the value
-         *  and the affinity alike. Empty where no literal is so cast.
+         *  a column reference or a CAST of an arithmetic type — in the form that keeps it there.
          */
-        std::map<const AstNode*, std::string> affinityCastLiterals;
+        CteBodyLiteralArms literalArms;
     };
     /**
      *  The type each column of a compound CTE body is read back as where its driving arm computes

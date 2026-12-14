@@ -680,18 +680,24 @@ namespace sqlite2orm {
             const bool keepsAffinity = dynamic_cast<const ColumnRefNode*>(&drivingValue) ||
                                        dynamic_cast<const QualifiedColumnRefNode*>(&drivingValue) ||
                                        dynamic_cast<const CastNode*>(&drivingValue);
-            // A literal arm after one of an arithmetic type keeps that affinity only as a CAST: a
-            // bare bound parameter there drops it in sqlite3 3.45 and later (card 772). A text or
-            // blob column loses it to the numeric literal SQLite reads in its place all the same.
-            const std::string_view drivingValueCppType =
-                optionalValueCppType(*drivingCppType).value_or(*drivingCppType);
+            // A literal arm after one of an arithmetic type is bound by sqlite_orm, which takes that
+            // affinity away in sqlite3 3.45 and later (`CteBodyLiteralArms`). A text or blob column
+            // loses it to the numeric literal SQLite reads in its place all the same.
+            const std::string drivingValueCppType{optionalValueCppType(*drivingCppType).value_or(*drivingCppType)};
             if (keepsAffinity && drivingValueCppType != "std::string" && drivingValueCppType != "std::vector<char>") {
                 for (size_t armIndex = 1; armIndex < arms.size(); ++armIndex) {
                     const AstNode& armValue = *armColumns[armIndex].at(columnIndex).expression;
-                    const std::optional<std::string> literalCppType = literalArmCppType(armValue);
-                    if (literalCppType && *literalCppType != "std::string" &&
-                        generatesBoundValue(generatedOperandNode(armValue))) {
-                        widenedColumns.affinityCastLiterals.emplace(&armValue, *literalCppType);
+                    const AstNode& generatedValue = generatedOperandNode(armValue);
+                    if (!generatesBoundValue(generatedValue) ||
+                        dynamic_cast<const StringLiteralNode*>(&generatedValue)) {
+                        continue;
+                    }
+                    if (dynamic_cast<const NullLiteralNode*>(&generatedValue)) {
+                        widenedColumns.literalArms.nullCasts.emplace(&armValue, drivingValueCppType);
+                    } else if (dynamic_cast<const BlobLiteralNode*>(&generatedValue)) {
+                        widenedColumns.literalArms.blobs.insert(&armValue);
+                    } else {
+                        widenedColumns.literalArms.arithmetic.insert(&armValue);
                     }
                 }
             }

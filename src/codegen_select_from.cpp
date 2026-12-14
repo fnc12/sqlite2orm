@@ -89,24 +89,28 @@ namespace sqlite2orm {
         /**
          *  Whether a query enclosing the one at hand reads the table of struct `tableStruct` through
          *  a source sqlite_orm writes as the plain table: a correlated `t.col` of it comes out as the
-         *  same `"t"."col"` as a column of a plain `"t"` the nearer FROM writes.
+         *  same `"t"."col"` as a column of a plain `"t"` the nearer FROM writes. A statement other
+         *  than a SELECT keeps no sources and reads the one table it changes, plainly under an alias
+         *  too: `DELETE FROM w WHERE EXISTS (… NATURAL JOIN w AS v WHERE v.y = w.y)` (card 773).
          */
         bool enclosingQueryReadsTablePlain(const CodeGeneratorContext& context, std::string_view tableStruct) {
             return std::any_of(context.enclosingColumnNameScopes.begin(),
                                context.enclosingColumnNameScopes.end(),
                                [&](const ColumnNameScope& scope) {
                                    const auto& written = scope.sourcesWrittenWithoutAlias;
-                                   return scope.columnSources &&
-                                          std::any_of(
-                                              scope.columnSources->begin(),
-                                              scope.columnSources->end(),
-                                              [&](const ColumnSource& source) {
-                                                  return !source.cteTableKey && source.structName == tableStruct &&
-                                                         (!source.alias ||
-                                                          std::find(written.begin(),
-                                                                    written.end(),
-                                                                    source.alias->ormAliasType) != written.end());
-                                              });
+                                   if (!scope.columnSources) {
+                                       return scope.structName == tableStruct;
+                                   }
+                                   return std::any_of(
+                                       scope.columnSources->begin(),
+                                       scope.columnSources->end(),
+                                       [&](const ColumnSource& source) {
+                                           return !source.cteTableKey && source.structName == tableStruct &&
+                                                  (!source.alias ||
+                                                   std::find(written.begin(),
+                                                             written.end(),
+                                                             source.alias->ormAliasType) != written.end());
+                                       });
                                });
         }
 

@@ -403,6 +403,32 @@ TEST_CASE("codegen: CREATE VIEW - a field over an expression of NOT NULL columns
     REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("v", 2)});
 }
 
+// A window call is typed by the model a SELECT result column is widened by: sqlite3 3.51.0 answers
+// `typeof()` 'integer' for `row_number()`, `rank()`, `dense_rank()` and `ntile(2)` on every row,
+// and 'null' for `lag(n)` on the first one although `n` is NOT NULL. `expressionMayBeNull` alone
+// took the ranking calls for nullable, and their fields were optional where the same calls in a
+// SELECT are no `as_optional` (card 451).
+TEST_CASE("codegen: CREATE VIEW - a ranking window call is a plain field and lag an optional one") {
+    auto result = generateLastOfBatch(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER NOT NULL);\n"
+        "CREATE VIEW w AS SELECT row_number() OVER (ORDER BY id) AS rn, rank() OVER (ORDER BY id) AS rk, "
+        "dense_rank() OVER (ORDER BY id) AS dr, ntile(2) OVER (ORDER BY id) AS nt, lag(n) OVER (ORDER BY id) AS lg "
+        "FROM t;");
+    REQUIRE(result.code == "struct [[= \"w\"_orm_name]] W {\n"
+                           "    int rn = 0;\n"
+                           "    int rk = 0;\n"
+                           "    int dr = 0;\n"
+                           "    int nt = 0;\n"
+                           "    std::optional<int64_t> lg;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_view<W>(select(columns(row_number().over(order_by(&T::id)), "
+                           "rank().over(order_by(&T::id)), dense_rank().over(order_by(&T::id)), "
+                           "ntile(2).over(order_by(&T::id)), lag(&T::n).over(order_by(&T::id))))));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("w", 2)});
+}
+
 // A BLOB branch beside a non-BLOB one is read through the `std::vector<char>` that reads every
 // storage class whole — an `std::string` stops at the first NUL byte a blob holds — and the
 // `case_<R>` of the same column names that type too, rather than the two sides parting over it.

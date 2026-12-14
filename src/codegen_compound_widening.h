@@ -96,18 +96,50 @@ namespace sqlite2orm {
      */
     CteDrivingNullColumns cteDrivingNullColumns(const CompoundSelectNode& compoundNode,
                                                 const CodeGeneratorContext& context);
+    /** What `cteDrivingWidenedColumns` answers. */
+    struct CteDrivingWidenedColumns {
+        /**
+         *  The type the driving arm gives each column it computes as `ifnull<T>(expr, nullptr)`,
+         *  nullopt for every other column. Empty where no column is so widened.
+         */
+        std::vector<std::optional<std::string>> cppTypes;
+        /**
+         *  The type a select reading the CTE reads back each column the driving arm gives as a
+         *  column reference or a CAST, nullopt for every other column. Both give the column of the
+         *  CTE an affinity, which IFNULL would drop (`CAST(a AS INTEGER) UNION ALL SELECT 2.5`
+         *  answers `v = '7'` for the 7 only with it), and sqlite_orm types `column<cte_0>(&T::id)`
+         *  by the member it names whatever the body gives: the driving arm is left as written and
+         *  the select reading the column widens it instead (card 771). Empty where no column is so
+         *  widened.
+         */
+        std::vector<std::optional<std::string>> readBackCppTypes;
+    };
     /**
      *  The type each column of a compound CTE body is read back as where its driving arm computes
-     *  it as a narrower arithmetic type than an arm after it, nullopt for every other column.
-     *  sqlite_orm types a column of a CTE by the driving arm alone, so
-     *  `WITH c AS (SELECT a > 1 AS v FROM t UNION SELECT 2 FROM t)` read the 2 back as the `true`
-     *  of the `bool` comparison, and `SELECT 1 AS v UNION SELECT a + 0.5` the 7.5 as the 7 of the
-     *  `int` literal (card 753). The type is the widest of the arithmetic types of the arms, the
-     *  `std::optional` of it where the driving arm is one. A column the driving arm reads is named
-     *  by its member and left alone, and so is a NULL there (`cteDrivingNullColumns`). Empty
-     *  where no column is widened: an arm with no type named, arms of no arithmetic type.
+     *  it as a narrower arithmetic type than an arm after it. sqlite_orm types a column of a CTE by
+     *  the driving arm alone, so `WITH c AS (SELECT a > 1 AS v FROM t UNION SELECT 2 FROM t)` read
+     *  the 2 back as the `true` of the `bool` comparison, and `SELECT 1 AS v UNION SELECT a + 0.5`
+     *  the 7.5 as the 7 of the `int` literal (card 753), and `SELECT id AS v UNION ALL SELECT 2.5`
+     *  the 2.5 as the 2 of the INTEGER `id` (card 771). The type is the widest of the arithmetic
+     *  types of the arms, the `std::optional` of it where the driving arm is one. A NULL there is
+     *  left alone (`cteDrivingNullColumns`), and so is every column where an arm has no type
+     *  named or the arms no arithmetic type.
      */
-    std::vector<std::optional<std::string>> cteDrivingWidenedColumnCppTypes(const CompoundSelectNode& compoundNode,
-                                                                            const CodeGeneratorContext& context);
+    CteDrivingWidenedColumns cteDrivingWidenedColumns(const CompoundSelectNode& compoundNode,
+                                                      const CodeGeneratorContext& context);
+    /**
+     *  The type `CodeGeneratorContext::cteColumnReadBackCppTypes` holds for the column of a CTE
+     *  `column` reads, resolved the way the emitter writes it `column<cte_0>(…)`; nullopt for any
+     *  other node.
+     */
+    std::optional<std::string> cteColumnReadBackCppType(const CodeGeneratorContext& context, const AstNode& column);
+    /**
+     *  The T of the `ifnull<T>(column, nullptr)` a result column the caller reads back is
+     *  generated as where it reads a column of a CTE `cteColumnReadBackCppType` types, with the
+     *  comment saying so recorded; nullopt for any other column. IFNULL with a NULL fallback keeps
+     *  the value and its NULL, and is written only where the row is read, so the CTE keeps the
+     *  affinity of its column (card 771).
+     */
+    std::optional<std::string> resultColumnReadBackCppType(CodeGeneratorContext& context, const AstNode& column);
 
 }  // namespace sqlite2orm

@@ -364,6 +364,16 @@ namespace sqlite2orm {
         }
 
         /**
+         *  Whether a select reads a column of CTE `source` back wider than the column its driving
+         *  SELECT names (`CodeGeneratorContext::cteColumnReadBackCppTypes`).
+         */
+        bool cteReadsBackWidenedColumn(const CodeGeneratorContext& context, const FromTableClause& source) {
+            const std::string prefix = normalizeSqlIdentifier(source.tableName) + "|";
+            const auto iterator = context.cteColumnReadBackCppTypes.lower_bound(prefix);
+            return iterator != context.cteColumnReadBackCppTypes.end() && iterator->first.starts_with(prefix);
+        }
+
+        /**
          *  Whether CTE `source` reads a column straight off a column the schema declares NOT NULL
          *  (`CodeGeneratorContext::cteColumnFields`), which a LEFT JOIN bringing the CTE in leaves
          *  NULL in a row with no match.
@@ -385,7 +395,9 @@ namespace sqlite2orm {
          *  column the schema declares NOT NULL: a table or a CTE a LEFT JOIN brings in, or a CTE
          *  that reads such a column. `asterisk<U>()` and `asterisk<cte_0>()` read the row into the fields of
          *  the struct, so `SELECT u.* FROM t LEFT JOIN u ON u.id = t.a` read a row with no match
-         *  as `NULL, 0, ""` where SQLite answers `NULL, NULL, NULL` (card 715). Each column,
+         *  as `NULL, 0, ""` where SQLite answers `NULL, NULL, NULL` (card 715). So is a star over a
+         *  CTE with a column read back wider than the member naming it, which `asterisk<cte_0>()`
+         *  read narrowed: `id AS v UNION ALL SELECT 2.5` read the 2.5 as 2 (card 771). Each column,
          *  written `u.col`, is widened the way an explicit list of them is. `star` is the `u.*`
          *  the columns span, or the whole `selectNode` for a bare `*`. Nothing for any other
          *  source, or where the batch does not declare the columns.
@@ -405,7 +417,7 @@ namespace sqlite2orm {
                                       item.leadingJoin == JoinKind::naturalLeftJoin;
             if (context.activeCteTypedefByTableKey.contains(normalizeSqlIdentifier(source.tableName))) {
                 return (nullExtended && cteReadsNotNullColumn(context, source)) ||
-                               cteReadsNullExtendedRow(context, source)
+                               cteReadsNullExtendedRow(context, source) || cteReadsBackWidenedColumn(context, source)
                            ? cteSourceColumns(context, source, qualifier, spanNode)
                            : std::nullopt;
             }

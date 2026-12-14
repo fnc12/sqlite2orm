@@ -342,6 +342,11 @@ namespace sqlite2orm {
             }
             const ResultColumnWidening& widening = widenedResultColumns[colIndex];
             std::string widened = expr;
+            if (!cteBodySelect && !widened.empty()) {
+                if (const auto readBackCppType = resultColumnReadBackCppType(this->context, columnExpression)) {
+                    widened = "ifnull<" + *readBackCppType + ">(" + widened + ", nullptr)";
+                }
+            }
             if (widening.integerCast) {
                 widened = "cast<int64_t>(" + widened + ")";
                 this->context.recordComment(sourceSpanComment(kCommentBitwiseResultCast, columnExpression));
@@ -523,6 +528,11 @@ namespace sqlite2orm {
             }
             if (field) {
                 this->context.cteColumnFields[columnKey] = *field;
+            }
+            // A column read straight off a column of an earlier CTE that a reader widens is read
+            // through the same member, and widened the same way.
+            if (auto readBackCppType = cteColumnReadBackCppType(this->context, *column.expression)) {
+                this->context.cteColumnReadBackCppTypes[columnKey] = std::move(*readBackCppType);
             }
             if (selectResultNeedsAsOptional(*column.expression, selectNode, this->context)) {
                 this->context.nullExtendedCteColumns[columnKey] =

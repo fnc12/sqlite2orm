@@ -3455,8 +3455,8 @@ TEST_CASE("codegen: a column of a compound CTE a NULL arm reads into is widened"
                 "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(\"q\" >>= c__v), select(&T::b))), "
                 "select(as_optional(column<cte_0>(c__v))));");
     REQUIRE(lastOf("WITH c AS (SELECT y FROM u UNION ALL SELECT NULL FROM t) SELECT y FROM c;") ==
-            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(&U::y), select(nullptr, "
-                     "from<T>()))), select(as_optional(column<cte_0>(&U::y))));");
+            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(&U::y), "
+                     "select(cast<std::string>(nullptr), from<T>()))), select(as_optional(column<cte_0>(&U::y))));");
     REQUIRE(lastOf("WITH c AS (SELECT id, x FROM u UNION ALL SELECT id, NULL FROM t) SELECT id, x FROM c;") ==
             prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(columns(&U::id, &U::x)), "
                      "select(columns(&T::id, cast<int64_t>(nullptr))))), select(columns(column<cte_0>(&U::id), "
@@ -3464,7 +3464,7 @@ TEST_CASE("codegen: a column of a compound CTE a NULL arm reads into is widened"
     REQUIRE(lastOf("WITH c AS (SELECT y FROM u UNION ALL SELECT NULL), d AS (SELECT y FROM c) SELECT y FROM d;") ==
             prefix + "using cte_1 = decltype(2_ctealias);\n"
                      "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(union_all(select(&U::y), "
-                     "select(nullptr))), cte<cte_1>().as(select(column<cte_0>(&U::y)))), "
+                     "select(cast<std::string>(nullptr)))), cte<cte_1>().as(select(column<cte_0>(&U::y)))), "
                      "select(as_optional(column<cte_1>(&U::y))));");
     REQUIRE(lastOf("WITH c AS (SELECT 'q' AS v UNION ALL SELECT 'r') SELECT v FROM c;") ==
             prefix + aliasV +
@@ -3853,8 +3853,11 @@ TEST_CASE("codegen: a column reference or a CAST driving a compound CTE is widen
 // 2.5` answered `v = '7'` with no row, where sqlite3 3.51 finds the 7 (card 772). Beside a driving column
 // reference or CAST of an arithmetic type every numeric literal arm is given as `c(literal) + 0`, which
 // has no affinity of its own either, a NULL arm as a CAST to the type of the driving arm, and a blob arm,
-// which has no such form, is warned about; a string literal, a TEXT driving column and a driving
-// expression, which have no such affinity to keep, stay.
+// which has no such form, is warned about; a string literal and a driving expression, which have no
+// such affinity to keep, stay. A TEXT driving column or CAST loses its affinity to a bound string or NULL
+// the same way (`CAST(a AS TEXT) AS v UNION ALL SELECT '7'` answered `v = 7` with no row, card 778): a
+// string arm is given as `c(literal) || ""`, a NULL arm as `cast<std::string>(nullptr)`, a blob arm is
+// warned about, and a numeric arm, which takes the affinity away in SQLite as well, stays.
 TEST_CASE("codegen: a literal arm of a compound CTE keeps the affinity of a driving column or CAST") {
     constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); ";
     const auto lastOf = [tables](std::string_view sql) {
@@ -3889,7 +3892,7 @@ TEST_CASE("codegen: a literal arm of a compound CTE keeps the affinity of a driv
                    "SELECT count(*) FROM c WHERE v = '7';") ==
             prefix + aliasV + "constexpr auto c__b = colalias_b{};\n" +
                 "auto rows = storage.with(cte<cte_0>(\"v\", \"b\").as(union_all(select(columns(cast<int64_t>(&T::a) "
-                ">>= c__v, &T::b >>= c__b)), select(columns(c(2.5) + 0, \"z\")))), " +
+                ">>= c__v, &T::b >>= c__b)), select(columns(c(2.5) + 0, c(\"z\") || \"\")))), " +
                 whereV);
     REQUIRE(lastOf("WITH RECURSIVE c(n) AS (SELECT CAST(a AS INTEGER) FROM t UNION ALL SELECT 2.5 FROM c WHERE n < 2) "
                    "SELECT count(*) FROM c WHERE n = '7';") ==
@@ -3932,7 +3935,72 @@ TEST_CASE("codegen: a literal arm of a compound CTE keeps the affinity of a driv
                 SourceLocation{1, 126},
                 5},
             withWarning});
-    // No numeric affinity to keep: a string literal, a TEXT column, an expression.
+    const std::string whereV7 = "select(count<cte_0>(), where(column<cte_0>(c__v) == 7)));";
+    REQUIRE(lastOf("WITH c AS (SELECT CAST(a AS TEXT) AS v FROM t UNION ALL SELECT '7') "
+                   "SELECT count(*) FROM c WHERE v = 7;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(cast<std::string>(&T::a) >>= c__v), "
+                "select(c(\"7\") || \"\"))), " +
+                whereV7);
+    REQUIRE(lastOf("WITH c AS (SELECT CAST(a AS TEXT) AS v FROM t UNION ALL SELECT NULL) "
+                   "SELECT count(*) FROM c WHERE v = 7;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(cast<std::string>(&T::a) >>= c__v), "
+                "select(cast<std::string>(nullptr)))), " +
+                whereV7);
+    REQUIRE(lastOf("WITH c AS (SELECT b AS v FROM t UNION ALL SELECT 'xyz' UNION ALL SELECT NULL) "
+                   "SELECT count(*) FROM c WHERE v = 'xyz';") ==
+            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(&T::b), select(c(\"xyz\") || \"\"), "
+                     "select(cast<std::string>(nullptr)))), "
+                     "select(count<cte_0>(), where(column<cte_0>(&T::b) == \"xyz\")));");
+    REQUIRE(lastOf("WITH c AS (SELECT CAST(a AS TEXT) AS v FROM t UNION ALL SELECT 7) "
+                   "SELECT count(*) FROM c WHERE v = 7;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(cast<std::string>(&T::a) >>= c__v), "
+                "select(7))), " +
+                whereV7);
+    const CodeGenResult textBlobArm =
+        generateLastOfBatch(std::string(tables) + "WITH c AS (SELECT CAST(a AS TEXT) AS v FROM t UNION ALL "
+                                                  "SELECT x'01') SELECT count(*) FROM c WHERE v = 7;");
+    REQUIRE(textBlobArm.code == prefix + aliasV +
+                                    "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(cast<std::string>("
+                                    "&T::a) >>= c__v), select(std::vector<char>{'\\x01'}))), " +
+                                    whereV7);
+    REQUIRE(textBlobArm.warnings ==
+            std::vector<CodegenWarning>{
+                CodegenWarning{
+                    "blob literal in an arm of a compound CTE after a column of TEXT affinity: sqlite_orm binds it, "
+                    "and a bound parameter in an arm takes that affinity away in sqlite3 3.45 and later, where the "
+                    "blob literal keeps it (`CAST(a AS TEXT) AS v UNION ALL SELECT x'01'` then answers `v = 7` with no "
+                    "row); a CAST AS BLOB may hold a number and a concatenation would turn the blob into text, so the "
+                    "arm is left bound",
+                    SourceLocation{1, 123},
+                    5},
+                withWarning});
+    REQUIRE(generateLastOfBatch(std::string(tables) +
+                                "WITH c AS (SELECT CAST(a AS TEXT) AS v FROM t UNION ALL SELECT '7' UNION ALL "
+                                "SELECT NULL) SELECT count(*) FROM c WHERE v = 7;")
+                .comments ==
+            std::vector<CodegenComment>{
+                CodegenComment{
+                    "A string in an arm of a compound CTE body is generated as `c(literal) || \"\"`: the driving arm "
+                    "gives the column of the CTE TEXT affinity, sqlite_orm binds the string, and sqlite3 3.45 and "
+                    "later take that affinity away for a bound parameter in an arm, which may hold a number "
+                    "(`CAST(a AS TEXT) AS v UNION ALL SELECT '7'` then answers `v = 7` with no row). Appending an "
+                    "empty string keeps the value, holds text and, like the literal, gives the arm no affinity of "
+                    "its own: a CAST would, and `v = 7` would then match `SELECT '7'`.",
+                    SourceLocation{1, 123},
+                    3},
+                CodegenComment{
+                    "A NULL in an arm of a compound CTE body is generated as `cast<std::string>(nullptr)`: the "
+                    "driving arm gives the column of the CTE TEXT affinity, sqlite_orm binds the NULL, and sqlite3 "
+                    "3.45 and later take that affinity away for a bound parameter in an arm (`CAST(a AS TEXT) AS v "
+                    "UNION ALL SELECT NULL` then answers `v = 7` with no row). The CAST holds text of that affinity, "
+                    "and no comparison with a NULL matches whatever its affinity.",
+                    SourceLocation{1, 144},
+                    4}});
+    // No such affinity to keep: a string literal after a numeric column, a number after a TEXT one, an
+    // expression.
     REQUIRE(lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT 'q') "
                    "SELECT count(*) FROM c WHERE v = '7';") ==
             prefix + aliasV +
@@ -4103,6 +4171,6 @@ TEST_CASE("codegen: an unqualified column of a later CTE of the FROM a NULL arm 
     REQUIRE(lastOf("WITH c AS (SELECT 1 AS v), d AS (SELECT y AS w FROM u UNION ALL SELECT NULL) "
                    "SELECT w FROM c, d;") ==
             prefix + "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"v\").as(select(1 >>= c__v)), "
-                     "cte<cte_1>().as(union_all(select(&U::y), select(nullptr)))), "
+                     "cte<cte_1>().as(union_all(select(&U::y), select(cast<std::string>(nullptr))))), "
                      "select(as_optional(column<cte_1>(&U::y)), from<cte_0, cte_1>()));");
 }

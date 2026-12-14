@@ -341,10 +341,17 @@ namespace sqlite2orm {
                         sourceSpanComment(kCommentCteCompoundLiteralAffinityArithmetic, columnExpression));
                     return "c(" + code + ") + 0";
                 }
+                if (literalArms.strings.count(&columnExpression)) {
+                    this->context.recordComment(
+                        sourceSpanComment(kCommentCteCompoundLiteralAffinityConcat, columnExpression));
+                    return "c(" + code + ") || \"\"";
+                }
                 if (const auto nullCast = literalArms.nullCasts.find(&columnExpression);
                     nullCast != literalArms.nullCasts.end()) {
-                    this->context.recordComment(
-                        sourceSpanComment(kCommentCteCompoundLiteralAffinityNullCast, columnExpression));
+                    this->context.recordComment(sourceSpanComment(nullCast->second == "std::string"
+                                                                      ? kCommentCteCompoundLiteralAffinityTextNullCast
+                                                                      : kCommentCteCompoundLiteralAffinityNullCast,
+                                                                  columnExpression));
                     return "cast<" + nullCast->second + ">(" + code + ")";
                 }
                 if (literalArms.blobs.count(&columnExpression)) {
@@ -356,6 +363,17 @@ namespace sqlite2orm {
                             "later, where the blob literal keeps it (`CAST(a AS INTEGER) AS v UNION ALL SELECT x'01'` "
                             "then answers `v = '7'` with no row); a CAST or an arithmetic result would turn the blob "
                             "into a number, so the arm is left bound",
+                            columnExpression)});
+                }
+                if (literalArms.textBlobs.count(&columnExpression)) {
+                    appendUniqueWarnings(
+                        subWarnings,
+                        {sourceSpanWarning(
+                            "blob literal in an arm of a compound CTE after a column of TEXT affinity: sqlite_orm "
+                            "binds it, and a bound parameter in an arm takes that affinity away in sqlite3 3.45 and "
+                            "later, where the blob literal keeps it (`CAST(a AS TEXT) AS v UNION ALL SELECT x'01'` "
+                            "then answers `v = 7` with no row); a CAST AS BLOB may hold a number and a concatenation "
+                            "would turn the blob into text, so the arm is left bound",
                             columnExpression)});
                 }
                 return code;

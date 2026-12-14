@@ -444,7 +444,7 @@ namespace sqlite2orm {
         std::vector<AstNodePointer> usingConditions;
         for (size_t joinIndex = 1; joinIndex < selectNode.fromClause.size(); ++joinIndex) {
             const auto& joinItem = selectNode.fromClause.at(joinIndex);
-            const JoinKind joinKind = emittedJoinKind(this->context, joinItem);
+            const JoinKind joinKind = emittedJoinKind(this->context, selectNode.fromClause, joinIndex);
             if (fromEmissions.at(joinIndex) != FromItemEmission::joinClause) {
                 // The `from<...>()` written below stands for this item, or sqlite_orm infers it.
                 continue;
@@ -474,10 +474,19 @@ namespace sqlite2orm {
                     if (generatedJoinLosesCrossJoinBarrier(joinItem)) {
                         selectWarnings.push_back(constrainedCrossJoinWarning(joinItem, rightType));
                     }
-                    if (aliasedCrossJoinLosesBarrier(this->context, joinItem)) {
+                    if (aliasedCrossJoinLosesBarrier(this->context, selectNode.fromClause, joinIndex)) {
                         selectWarnings.push_back(aliasedCrossJoinWarning(rightType));
                     }
-                    if (!joinItem.usingColumnNames.empty()) {
+                    if (generatedJoinKind(joinItem) == JoinKind::naturalInnerJoin) {
+                        // A NATURAL join of an aliased table `naturalJoinTakesAlias` writes with its alias.
+                        usingConditions.push_back(naturalJoinCondition(this->context, selectNode, joinIndex));
+                        if (usingConditions.back()) {
+                            joinCode = std::string(api) + "<" + rightType + ">(on(" +
+                                       expressionCode(*usingConditions.back()) + "))";
+                        } else {
+                            joinCode = std::string(api) + "<" + rightType + ">(on(true))";
+                        }
+                    } else if (!joinItem.usingColumnNames.empty()) {
                         bool rightIsCte = isCteSource(joinItem.table.tableName);
                         if (joinItem.usingColumnNames.size() == 1) {
                             std::string usingCol;

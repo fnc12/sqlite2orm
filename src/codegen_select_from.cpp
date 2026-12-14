@@ -25,6 +25,118 @@ namespace sqlite2orm {
         return item.leadingJoin;
     }
 
+    namespace {
+
+        /**
+         *  The names of the columns the batch says `source` has, in the order it declares them:
+         *  the columns of a table it creates, or every column of a CTE it names them all of.
+         *  Nothing for a subquery, a table-valued function or a source whose columns it does not say.
+         */
+        std::optional<std::vector<std::string>> declaredSourceColumnNames(const CodeGeneratorContext& context,
+                                                                          const FromTableClause& source) {
+            if (source.derivedSelect || !source.tableFunctionArgs.empty()) {
+                return std::nullopt;
+            }
+            const std::string sourceKey = normalizeSqlIdentifier(source.tableName);
+            if (context.activeCteTypedefByTableKey.contains(sourceKey)) {
+                if (!context.cteKeysNamingEveryColumn.contains(sourceKey)) {
+                    return std::nullopt;
+                }
+                const auto listIterator = context.cteColumnNamesByTableKey.find(sourceKey);
+                return listIterator != context.cteColumnNamesByTableKey.end()
+                           ? listIterator->second
+                           : context.cteResultColumnNamesByTableKey.at(sourceKey);
+            }
+            const auto tableIterator = context.sourceTableColumnsByNormalizedName.find(sourceKey);
+            if (tableIterator == context.sourceTableColumnsByNormalizedName.end()) {
+                return std::nullopt;
+            }
+            std::vector<std::string> names;
+            for (const SourceTableColumn& column: tableIterator->second) {
+                names.push_back(column.sqlName);
+            }
+            return names;
+        }
+
+        /**
+         *  The columns the NATURAL join at `joinIndex` matches on: the columns of its source that
+         *  a source before it has too, in the order the joined source declares them. Nothing where
+         *  the batch does not say the columns of every source up to the join.
+         */
+        std::optional<std::vector<std::string>> naturalJoinColumnNames(const CodeGeneratorContext& context,
+                                                                       const std::vector<FromClauseItem>& fromClause,
+                                                                       size_t joinIndex) {
+            std::unordered_set<std::string> leftColumnKeys;
+            for (size_t index = 0; index < joinIndex; ++index) {
+                const auto names = declaredSourceColumnNames(context, fromClause.at(index).table);
+                if (!names) {
+                    return std::nullopt;
+                }
+                for (const std::string& name: *names) {
+                    leftColumnKeys.insert(normalizeSqlIdentifier(name));
+                }
+            }
+            auto rightNames = declaredSourceColumnNames(context, fromClause.at(joinIndex).table);
+            if (!rightNames) {
+                return std::nullopt;
+            }
+            std::erase_if(*rightNames, [&](const std::string& name) {
+                return !leftColumnKeys.contains(normalizeSqlIdentifier(name));
+            });
+            return rightNames;
+        }
+
+        /**
+         *  Whether a query enclosing the one at hand reads the table of struct `tableStruct` through
+         *  a source sqlite_orm writes as the plain table: a correlated `t.col` of it comes out as the
+         *  same `"t"."col"` as a column of a plain `"t"` the nearer FROM writes.
+         */
+        bool enclosingQueryReadsTablePlain(const CodeGeneratorContext& context, std::string_view tableStruct) {
+            return std::any_of(context.enclosingColumnNameScopes.begin(),
+                               context.enclosingColumnNameScopes.end(),
+                               [&](const ColumnNameScope& scope) {
+                                   const auto& written = scope.sourcesWrittenWithoutAlias;
+                                   return scope.columnSources &&
+                                          std::any_of(
+                                              scope.columnSources->begin(),
+                                              scope.columnSources->end(),
+                                              [&](const ColumnSource& source) {
+                                                  return !source.cteTableKey && source.structName == tableStruct &&
+                                                         (!source.alias ||
+                                                          std::find(written.begin(),
+                                                                    written.end(),
+                                                                    source.alias->ormAliasType) != written.end());
+                                              });
+                               });
+        }
+
+    }  // namespace
+
+    /**
+     *  Whether the NATURAL join at `joinIndex` of an aliased table is written as
+     *  `join<alias_b<T>>(on(…))` over the columns it matches on. `natural_join<alias_b<T>>()`
+     *  serializes as a plain `NATURAL JOIN "t"`, so its columns name the plain table, and where an
+     *  enclosing query reads that table plainly too a correlated `t.col` names the nearer row:
+     *  `EXISTS (SELECT 1 FROM c NATURAL JOIN w AS v WHERE v.y = w.y)` under `FROM w` came out as
+     *  `WHERE "w"."y" = "w"."y"`, true of every row (card 773). The ON keeps the alias and answers
+     *  the rows of the NATURAL join. Only where the batch says the columns of every source up to
+     *  the join; a NATURAL CROSS JOIN keeps the form its warning names.
+     */
+    bool naturalJoinTakesAlias(const CodeGeneratorContext& context,
+                               const std::vector<FromClauseItem>& fromClause,
+                               size_t joinIndex) {
+        const FromClauseItem& item = fromClause.at(joinIndex);
+        const FromTableClause& table = item.table;
+        if (item.leadingJoin != JoinKind::naturalInnerJoin || item.leadingJoinWrittenWithCross || !table.alias ||
+            table.derivedSelect || !table.tableFunctionArgs.empty() ||
+            context.activeCteTypedefByTableKey.contains(normalizeSqlIdentifier(table.tableName)) ||
+            !context.fromSourceAlias(table)) {
+            return false;
+        }
+        return enclosingQueryReadsTablePlain(context, context.fromSourceAlias(table)->baseStructName) &&
+               naturalJoinColumnNames(context, fromClause, joinIndex).has_value();
+    }
+
     /**
      *  The join actually written for a FROM item that is a join clause of its own. A comma or a
      *  CROSS JOIN bringing in an aliased source cannot go through `cross_join<alias_b<T>>()`:
@@ -34,9 +146,15 @@ namespace sqlite2orm {
      *  `join<alias_b<T>>(on(true))`: `JOIN "t" "b" ON 1` answers the rows of the cartesian product,
      *  and, like the comma it stands for, raises no reordering barrier.
      */
-    JoinKind emittedJoinKind(const CodeGeneratorContext& context, const FromClauseItem& item) {
+    JoinKind emittedJoinKind(const CodeGeneratorContext& context,
+                             const std::vector<FromClauseItem>& fromClause,
+                             size_t joinIndex) {
+        const FromClauseItem& item = fromClause.at(joinIndex);
         const JoinKind joinKind = generatedJoinKind(item);
         if (joinKind == JoinKind::crossJoin && item.table.alias && context.fromSourceAlias(item.table)) {
+            return JoinKind::joinPlain;
+        }
+        if (joinKind == JoinKind::naturalInnerJoin && naturalJoinTakesAlias(context, fromClause, joinIndex)) {
             return JoinKind::joinPlain;
         }
         return joinKind;
@@ -94,9 +212,13 @@ namespace sqlite2orm {
      *  the alias of its source: `join<alias_b<T>>(on(true))` answers the rows, the barrier has
      *  no form that keeps the alias. A comma raised none, so it loses nothing.
      */
-    bool aliasedCrossJoinLosesBarrier(const CodeGeneratorContext& context, const FromClauseItem& item) {
+    bool aliasedCrossJoinLosesBarrier(const CodeGeneratorContext& context,
+                                      const std::vector<FromClauseItem>& fromClause,
+                                      size_t joinIndex) {
+        const FromClauseItem& item = fromClause.at(joinIndex);
         return item.leadingJoin == JoinKind::crossJoin && !item.leadingJoinWrittenAsComma &&
-               generatedJoinKind(item) == JoinKind::crossJoin && emittedJoinKind(context, item) != JoinKind::crossJoin;
+               generatedJoinKind(item) == JoinKind::crossJoin &&
+               emittedJoinKind(context, fromClause, joinIndex) != JoinKind::crossJoin;
     }
 
     /**
@@ -233,7 +355,13 @@ namespace sqlite2orm {
             sources.covered.insert(sources.allTypes.back());
             if (!isCteSource(item.table.tableName)) {
                 std::string structName = context.structNameForTable(item.table.tableName);
-                if (structName != sources.allTypes.back()) {
+                const JoinKind emitted = index > 0 ? emittedJoinKind(context, fromClause, index) : JoinKind::crossJoin;
+                if (emitted == JoinKind::naturalInnerJoin || emitted == JoinKind::naturalLeftJoin) {
+                    // `natural_join<alias_b<T>>()` writes the plain table, and the columns of its
+                    // source name it: `SELECT v.y FROM u NATURAL JOIN w AS v` is `&W::y` over a
+                    // `from<U>()` the inferred FROM would drop (card 773).
+                    sources.covered.insert(std::move(structName));
+                } else if (structName != sources.allTypes.back()) {
                     sources.aliasBaseStructs.insert(std::move(structName));
                 }
             }
@@ -769,7 +897,7 @@ namespace sqlite2orm {
             if (emissions.at(joinIndex) != FromItemEmission::joinClause) {
                 continue;
             }
-            switch (emittedJoinKind(context, fromClause.at(joinIndex))) {
+            switch (emittedJoinKind(context, fromClause, joinIndex)) {
                 case JoinKind::crossJoin:
                 case JoinKind::naturalInnerJoin:
                 case JoinKind::naturalLeftJoin:
@@ -950,7 +1078,7 @@ namespace sqlite2orm {
                                             const std::vector<FromClauseItem>& fromClause) {
             const auto emissions = fromItemEmissions(context, fromClause, 0u);
             for (size_t joinIndex = 1; joinIndex < fromClause.size(); ++joinIndex) {
-                const JoinKind kind = emittedJoinKind(context, fromClause.at(joinIndex));
+                const JoinKind kind = emittedJoinKind(context, fromClause, joinIndex);
                 if (emissions.at(joinIndex) != FromItemEmission::joinClause ||
                     (kind != JoinKind::naturalInnerJoin && kind != JoinKind::naturalLeftJoin)) {
                     continue;
@@ -1001,7 +1129,7 @@ namespace sqlite2orm {
             const auto emissions = fromItemEmissions(context, fromClause, 0u);
             for (size_t joinIndex = 1; joinIndex < fromClause.size(); ++joinIndex) {
                 const auto& joinItem = fromClause.at(joinIndex);
-                const JoinKind kind = emittedJoinKind(context, joinItem);
+                const JoinKind kind = emittedJoinKind(context, fromClause, joinIndex);
                 if (emissions.at(joinIndex) != FromItemEmission::joinClause || joinItem.usingColumnNames.size() != 1u ||
                     kind == JoinKind::crossJoin || kind == JoinKind::naturalInnerJoin ||
                     kind == JoinKind::naturalLeftJoin) {
@@ -1098,63 +1226,93 @@ namespace sqlite2orm {
         return explicitFromClause(*fromTypes);
     }
 
-    /**
-     *  The ON a USING of several columns stands for: `l.a = r.a AND l.b = r.b`, generated like any
-     *  other ON. sqlite_orm's `using_()` takes one column, so the columns are compared one by one,
-     *  each through the qualifier its source is read under — an alias the statement gives a
-     *  source is the one name SQLite reads it by, and `c(&T::a) == c(&T::a)` over a self-join
-     *  compares a row with itself. SQLite reads the left column of each name from the leftmost
-     *  source before the join that has it (measured on 3.51.0: `a(x, y) JOIN b(x, z) USING (x)
-     *  JOIN c USING (y, z)` takes `a.y` and `b.z`); where the batch says of no such source that it
-     *  has the column, the source just before the join stands for it.
-     */
+    namespace {
+
+        /**
+         *  The ON comparing `columnNames` of the join at `joinIndex`, the one a USING of several
+         *  columns stands for: `l.a = r.a AND l.b = r.b`, generated like any other ON. sqlite_orm's
+         *  `using_()` takes one column, so the columns are compared one by one, each through the
+         *  qualifier its source is read under — an alias the statement gives a source is the one
+         *  name SQLite reads it by, and `c(&T::a) == c(&T::a)` over a self-join compares a row with
+         *  itself. SQLite reads the left column of each name from the leftmost source before the
+         *  join that has it (measured on 3.51.0: `a(x, y) JOIN b(x, z) USING (x) JOIN c USING (y,
+         *  z)` takes `a.y` and `b.z`); where the batch says of no such source that it has the
+         *  column, the source just before the join stands for it.
+         */
+        AstNodePointer joinColumnsCondition(const CodeGeneratorContext& context,
+                                            const SelectNode& selectNode,
+                                            size_t joinIndex,
+                                            const std::vector<std::string>& columnNames) {
+            const auto qualifier = [](const FromTableClause& source) -> std::string_view {
+                return source.alias ? *source.alias : source.tableName;
+            };
+            const auto declaresColumn = [&](const FromTableClause& source, std::string_view columnName) {
+                if (source.derivedSelect || !source.tableFunctionArgs.empty()) {
+                    return false;
+                }
+                const std::string sourceKey = normalizeSqlIdentifier(source.tableName);
+                if (context.activeCteTypedefByTableKey.contains(sourceKey)) {
+                    return context.cteDeclaresColumn(sourceKey, columnName);
+                }
+                return context.findSourceTableColumn(source.tableName, columnName) != nullptr;
+            };
+            const auto column = [&](const FromTableClause& source, std::string_view columnName) {
+                auto reference =
+                    std::make_unique<QualifiedColumnRefNode>(qualifier(source), columnName, selectNode.location);
+                reference->sourceSpan = selectNode.sourceSpan;
+                return reference;
+            };
+            const FromClauseItem& joinItem = selectNode.fromClause.at(joinIndex);
+            AstNodePointer condition;
+            for (const std::string& columnName: columnNames) {
+                const FromTableClause* left = &selectNode.fromClause.at(joinIndex - 1).table;
+                for (size_t sourceIndex = 0; sourceIndex < joinIndex; ++sourceIndex) {
+                    if (declaresColumn(selectNode.fromClause.at(sourceIndex).table, columnName)) {
+                        left = &selectNode.fromClause.at(sourceIndex).table;
+                        break;
+                    }
+                }
+                auto equality = std::make_unique<BinaryOperatorNode>(BinaryOperator::equals,
+                                                                     column(*left, columnName),
+                                                                     column(joinItem.table, columnName),
+                                                                     selectNode.location);
+                equality->sourceSpan = selectNode.sourceSpan;
+                if (!condition) {
+                    condition = std::move(equality);
+                    continue;
+                }
+                condition = std::make_unique<BinaryOperatorNode>(BinaryOperator::logicalAnd,
+                                                                 std::move(condition),
+                                                                 std::move(equality),
+                                                                 selectNode.location);
+                condition->sourceSpan = selectNode.sourceSpan;
+            }
+            return condition;
+        }
+
+    }  // namespace
+
+    /** The ON a USING of several columns stands for, `joinColumnsCondition` over the columns it names. */
     AstNodePointer
     usingJoinCondition(const CodeGeneratorContext& context, const SelectNode& selectNode, size_t joinIndex) {
-        const auto qualifier = [](const FromTableClause& source) -> std::string_view {
-            return source.alias ? *source.alias : source.tableName;
-        };
-        const auto declaresColumn = [&](const FromTableClause& source, std::string_view columnName) {
-            if (source.derivedSelect || !source.tableFunctionArgs.empty()) {
-                return false;
-            }
-            const std::string sourceKey = normalizeSqlIdentifier(source.tableName);
-            if (context.activeCteTypedefByTableKey.contains(sourceKey)) {
-                return context.cteDeclaresColumn(sourceKey, columnName);
-            }
-            return context.findSourceTableColumn(source.tableName, columnName) != nullptr;
-        };
-        const auto column = [&](const FromTableClause& source, std::string_view columnName) {
-            auto reference =
-                std::make_unique<QualifiedColumnRefNode>(qualifier(source), columnName, selectNode.location);
-            reference->sourceSpan = selectNode.sourceSpan;
-            return reference;
-        };
-        const FromClauseItem& joinItem = selectNode.fromClause.at(joinIndex);
-        AstNodePointer condition;
-        for (const std::string& columnName: joinItem.usingColumnNames) {
-            const FromTableClause* left = &selectNode.fromClause.at(joinIndex - 1).table;
-            for (size_t sourceIndex = 0; sourceIndex < joinIndex; ++sourceIndex) {
-                if (declaresColumn(selectNode.fromClause.at(sourceIndex).table, columnName)) {
-                    left = &selectNode.fromClause.at(sourceIndex).table;
-                    break;
-                }
-            }
-            auto equality = std::make_unique<BinaryOperatorNode>(BinaryOperator::equals,
-                                                                 column(*left, columnName),
-                                                                 column(joinItem.table, columnName),
-                                                                 selectNode.location);
-            equality->sourceSpan = selectNode.sourceSpan;
-            if (!condition) {
-                condition = std::move(equality);
-                continue;
-            }
-            condition = std::make_unique<BinaryOperatorNode>(BinaryOperator::logicalAnd,
-                                                             std::move(condition),
-                                                             std::move(equality),
-                                                             selectNode.location);
-            condition->sourceSpan = selectNode.sourceSpan;
-        }
-        return condition;
+        return joinColumnsCondition(context,
+                                    selectNode,
+                                    joinIndex,
+                                    selectNode.fromClause.at(joinIndex).usingColumnNames);
+    }
+
+    /**
+     *  The ON a NATURAL join `naturalJoinTakesAlias` writes as a constrained join stands for: its
+     *  columns compared the way `joinColumnsCondition` compares the columns of a USING. Nothing where
+     *  it matches on no column, the cartesian product SQLite answers then.
+     */
+    AstNodePointer
+    naturalJoinCondition(const CodeGeneratorContext& context, const SelectNode& selectNode, size_t joinIndex) {
+        return joinColumnsCondition(
+            context,
+            selectNode,
+            joinIndex,
+            naturalJoinColumnNames(context, selectNode.fromClause, joinIndex).value_or(std::vector<std::string>{}));
     }
 
     /**

@@ -3716,6 +3716,69 @@ TEST_CASE("codegen: a column reference or a CAST driving a compound CTE is widen
                     1}});
 }
 
+// sqlite_orm binds a literal, and a bare bound parameter in an arm of a compound takes the affinity of
+// the column of the CTE away in sqlite3 3.45 and later: `CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT
+// 2.5` answered `v = '7'` with no row, where sqlite3 3.51 finds the 7 (card 772). Beside a driving column
+// reference or CAST of an arithmetic type every numeric literal arm is cast to its own type; a string
+// literal, a TEXT driving column and a driving expression, which have no such affinity to keep, stay.
+TEST_CASE("codegen: a literal arm of a compound CTE keeps the affinity of a driving column or CAST") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const std::string aliasV = "constexpr auto c__v = colalias_a{};\n";
+    const std::string whereV = "select(count<cte_0>(), where(column<cte_0>(c__v) == \"7\")));";
+    REQUIRE(lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT 2.5) "
+                   "SELECT count(*) FROM c WHERE v = '7';") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(cast<int64_t>(&T::a) >>= c__v), "
+                "select(cast<double>(2.5)))), " +
+                whereV);
+    REQUIRE(lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION SELECT 3 FROM t UNION SELECT TRUE) "
+                   "SELECT count(*) FROM c WHERE v = '7';") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_(select(cast<int64_t>(&T::a) >>= c__v), "
+                "select(cast<int>(3), from<T>()), select(cast<bool>(true)))), " +
+                whereV);
+    REQUIRE(lastOf("WITH c AS (SELECT CAST(a AS REAL) AS v FROM t UNION ALL SELECT -2.5 UNION ALL SELECT 3000000000) "
+                   "SELECT count(*) FROM c WHERE v = '7';") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(cast<double>(&T::a) >>= c__v), "
+                "select(cast<double>(-2.5)), select(cast<int64_t>(3000000000)))), " +
+                whereV);
+    REQUIRE(lastOf("WITH c AS (SELECT a AS v FROM t UNION ALL SELECT 2.5) SELECT count(*) FROM c WHERE v = '7';") ==
+            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(&T::a), select(cast<double>(2.5)))), "
+                     "select(count<cte_0>(), where(column<cte_0>(&T::a) == \"7\")));");
+    REQUIRE(lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v, b FROM t UNION ALL SELECT 2.5, 'z') "
+                   "SELECT count(*) FROM c WHERE v = '7';") ==
+            prefix + aliasV + "constexpr auto c__b = colalias_b{};\n" +
+                "auto rows = storage.with(cte<cte_0>(\"v\", \"b\").as(union_all(select(columns(cast<int64_t>(&T::a) "
+                ">>= c__v, &T::b >>= c__b)), select(columns(cast<double>(2.5), \"z\")))), " +
+                whereV);
+    REQUIRE(lastOf("WITH RECURSIVE c(n) AS (SELECT CAST(a AS INTEGER) FROM t UNION ALL SELECT 2.5 FROM c WHERE n < 2) "
+                   "SELECT count(*) FROM c WHERE n = '7';") ==
+            prefix + "constexpr auto c__n = colalias_a{};\n" +
+                "auto rows = storage.with_recursive(cte<cte_0>(\"n\").as(union_all(select(cast<int64_t>(&T::a) >>= "
+                "c__n), select(cast<double>(2.5), where(column<cte_0>(c__n) < 2)))), "
+                "select(count<cte_0>(), where(column<cte_0>(c__n) == \"7\")));");
+    // No numeric affinity to keep: a string literal, a TEXT column, an expression.
+    REQUIRE(lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT 'q') "
+                   "SELECT count(*) FROM c WHERE v = '7';") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(cast<int64_t>(&T::a) >>= c__v), "
+                "select(\"q\"))), " +
+                whereV);
+    REQUIRE(lastOf("WITH c AS (SELECT b AS v FROM t UNION ALL SELECT 2.5) SELECT count(*) FROM c WHERE v = 2.5;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(&T::b), select(2.5))), "
+                     "select(count<cte_0>(), where(column<cte_0>(&T::b) == 2.5)));");
+    REQUIRE(lastOf("WITH c AS (SELECT a > 1 AS v FROM t UNION ALL SELECT 2.5) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(ifnull<double>(c(&T::a) > 1, "
+                "nullptr) >>= c__v), select(2.5))), select(as_optional(column<cte_0>(c__v))));");
+}
+
 // An arm computing a column the driving arm gives a literal read the literal as no field, so `a + 1`
 // over a nullable `a` read its NULL back as 0 and `CAST(NULL AS TEXT)` as "" (card 759). Such a column
 // is widened where the arm may compute a NULL over its own scope; `n + 1` of a recursive CTE over

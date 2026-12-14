@@ -579,11 +579,21 @@ namespace sqlite2orm {
         const auto& [arms, armColumns] = *armsAndColumns;
         const size_t columnCount = armColumns.front().size();
         // The driving arm is read back as the type sqlite_orm gives it, which is the type of the
-        // column of the CTE: `a + 1` is a `double` there, whatever SQLite computes.
+        // column of the CTE: `a + 1` is a `double` there, whatever SQLite computes. Where it names
+        // none, the column is typed by the value SQLite computes, as a NULL driving arm types the
+        // arms after it: `coalesce(a, 1)` over a nullable INTEGER `a` is an `int64_t`, which the
+        // `std::optional` sqlite_orm gives it holds (card 771).
         std::vector<std::optional<std::string>> drivingCppTypes;
         for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
-            drivingCppTypes.push_back(
-                cteBodyArmCppType(*arms.front(), *armColumns.front().at(columnIndex).expression, context));
+            const AstNode& drivingValue = *armColumns.front().at(columnIndex).expression;
+            std::optional<std::string> cppType = cteBodyArmCppType(*arms.front(), drivingValue, context);
+            if (!cppType && !dynamic_cast<const NullLiteralNode*>(&generatedOperandNode(drivingValue))) {
+                if (const std::optional<std::string> valueCppType =
+                        cteBodyArmNullCppType(*arms.front(), drivingValue, context)) {
+                    cppType = "std::optional<" + *valueCppType + ">";
+                }
+            }
+            drivingCppTypes.push_back(std::move(cppType));
         }
         // An arm of a recursive CTE reads the rows the CTE has so far, which hold what the driving
         // arm gives first: `n` of `SELECT 1 UNION ALL SELECT n + 1 FROM c` is the `int` of the 1.

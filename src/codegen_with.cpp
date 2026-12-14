@@ -797,8 +797,10 @@ namespace sqlite2orm {
         for (size_t cteIndex = 0; cteIndex < ctes.size(); ++cteIndex) {
             const auto& cte = ctes[cteIndex];
             // The types the driving SELECT of a compound body widens its columns to, which the
-            // fields of those columns carry (`cteDrivingWidenedColumnCppTypes`).
+            // fields of those columns carry, and the types a select reading the CTE reads back the
+            // columns it leaves as written through (`cteDrivingWidenedColumns`).
             std::vector<std::optional<std::string>> drivingWidenedColumnCppTypes;
+            std::vector<std::optional<std::string>> drivingReadBackColumnCppTypes;
             // The NULLs of the driving SELECT of a compound body no type is named for
             // (`CteDrivingNullColumns::untypedNulls`).
             std::vector<const AstNode*> untypedDrivingNulls;
@@ -824,7 +826,9 @@ namespace sqlite2orm {
                     CteDrivingNullColumns drivingNullColumns = cteDrivingNullColumns(*compound, this->context);
                     this->context.pendingCteDrivingNullColumnCppTypes = std::move(drivingNullColumns.cppTypes);
                     untypedDrivingNulls = std::move(drivingNullColumns.untypedNulls);
-                    drivingWidenedColumnCppTypes = cteDrivingWidenedColumnCppTypes(*compound, this->context);
+                    CteDrivingWidenedColumns drivingWidenedColumns = cteDrivingWidenedColumns(*compound, this->context);
+                    drivingWidenedColumnCppTypes = std::move(drivingWidenedColumns.cppTypes);
+                    drivingReadBackColumnCppTypes = std::move(drivingWidenedColumns.readBackCppTypes);
                     this->context.pendingCteDrivingWidenedColumnCppTypes = drivingWidenedColumnCppTypes;
                 }
                 auto generated = this->coordinator.tryCodegenSelectLikeSubquery(*cte.query, /*cteBodySelect=*/true);
@@ -960,6 +964,18 @@ namespace sqlite2orm {
                         renamedColumnNames[cteIndex].clear();
                         columnVariables[cteIndex].clear();
                         columnNameParts[cteIndex].clear();
+                    }
+                }
+            }
+            if (const auto namesIterator =
+                    this->context.cteResultColumnNamesByTableKey.find(normalizeSqlIdentifier(cte.cteName));
+                namesIterator != this->context.cteResultColumnNamesByTableKey.end() &&
+                namesIterator->second.size() == drivingReadBackColumnCppTypes.size()) {
+                for (size_t columnIndex = 0; columnIndex < drivingReadBackColumnCppTypes.size(); ++columnIndex) {
+                    if (drivingReadBackColumnCppTypes[columnIndex]) {
+                        this->context.cteColumnReadBackCppTypes[normalizeSqlIdentifier(cte.cteName) + "|" +
+                                                                namesIterator->second[columnIndex]] =
+                            *drivingReadBackColumnCppTypes[columnIndex];
                     }
                 }
             }

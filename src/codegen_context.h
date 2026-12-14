@@ -428,7 +428,7 @@ namespace sqlite2orm {
         /**
          *  Set by the WITH generator with the driving SELECT of a compound CTE body and taken by
          *  that select: the type each of its columns is widened to for the arms after it to read
-         *  back whole, nullopt for the rest (`cteDrivingWidenedColumnCppTypes`).
+         *  back whole, nullopt for the rest (`CteDrivingWidenedColumns::cppTypes`).
          */
         std::vector<std::optional<std::string>> pendingCteDrivingWidenedColumnCppTypes;
         /**
@@ -483,6 +483,14 @@ namespace sqlite2orm {
          *  731), so that select resolves the column to this field and widens it.
          */
         std::map<std::string, SourceTableColumn> cteColumnFields;
+        /**
+         *  Keyed like `cteColumnFields`: the type a select reads a column of a CTE back through
+         *  where its driving SELECT gives it as a column reference or a CAST narrower than an arm
+         *  after it (`CteDrivingWidenedColumns::readBackCppTypes`, looked up by `cteColumnReadBackCppType`), and a CTE reading such a column
+         *  straight off holds the same. sqlite_orm types `column<cte_0>(&T::id)` by the member, so
+         *  `id AS v UNION ALL SELECT 2.5` read the 2.5 back as 2 (card 771).
+         */
+        std::map<std::string, std::string> cteColumnReadBackCppTypes;
         std::vector<Cpp20TableAliasDeclaration> cpp20TableAliasDeclarations;
 
         bool suppressWithCteStyleDecisionPoint = false;

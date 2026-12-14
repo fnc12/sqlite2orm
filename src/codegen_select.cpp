@@ -328,6 +328,9 @@ namespace sqlite2orm {
                     return starPlaceholder.code;
                 }
                 auto colCode = expressionCode(*column.expression);
+                if (const auto readBackCppType = resultColumnReadBackCppType(this->context, *column.expression)) {
+                    colCode = "ifnull<" + *readBackCppType + ">(" + colCode + ", nullptr)";
+                }
                 if (selectResultNeedsIntegerCast(*column.expression)) {
                     colCode = "cast<int64_t>(" + colCode + ")";
                     this->context.recordComment(sourceSpanComment(kCommentBitwiseResultCast, *column.expression));

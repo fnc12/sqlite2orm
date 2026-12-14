@@ -570,8 +570,8 @@ namespace sqlite2orm {
         return nullColumns;
     }
 
-    std::vector<std::optional<std::string>> cteDrivingWidenedColumnCppTypes(const CompoundSelectNode& compoundNode,
-                                                                            const CodeGeneratorContext& context) {
+    CteDrivingWidenedColumns cteDrivingWidenedColumns(const CompoundSelectNode& compoundNode,
+                                                      const CodeGeneratorContext& context) {
         const auto armsAndColumns = cteBodyArmColumns(compoundNode, context);
         if (!armsAndColumns) {
             return {};
@@ -625,19 +625,22 @@ namespace sqlite2orm {
         }
         const CodeGeneratorContext& armContext = recursiveContext ? *recursiveContext : context;
         std::vector<std::optional<std::string>> widenedColumnCppTypes(columnCount);
+        std::vector<std::optional<std::string>> readBackColumnCppTypes(columnCount);
         bool widensSomeColumn = false;
+        bool readsBackSomeColumn = false;
         for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
-            // A column the driving arm reads is named by its member, which no widening keeps, and
-            // a NULL it gives is typed by the arms after it already (`cteDrivingNullColumns`).
-            // A CAST gives the column of the CTE the affinity of its type, which IFNULL would drop:
-            // `CAST(a AS INTEGER) UNION ALL SELECT 2.5` answers `v = '7'` for the 7 only with it.
+            // A NULL the driving arm gives is typed by the arms after it already
+            // (`cteDrivingNullColumns`).
             const AstNode& drivingValue = generatedOperandNode(*armColumns.front().at(columnIndex).expression);
             const std::optional<std::string>& drivingCppType = drivingCppTypes[columnIndex];
-            if (!drivingCppType || dynamic_cast<const ColumnRefNode*>(&drivingValue) ||
-                dynamic_cast<const QualifiedColumnRefNode*>(&drivingValue) ||
-                dynamic_cast<const CastNode*>(&drivingValue) || dynamic_cast<const NullLiteralNode*>(&drivingValue)) {
+            if (!drivingCppType || dynamic_cast<const NullLiteralNode*>(&drivingValue)) {
                 continue;
             }
+            // A column reference and a CAST give the column of the CTE an affinity, which IFNULL
+            // would drop: they are widened where the column is read back.
+            const bool keepsAffinity = dynamic_cast<const ColumnRefNode*>(&drivingValue) ||
+                                       dynamic_cast<const QualifiedColumnRefNode*>(&drivingValue) ||
+                                       dynamic_cast<const CastNode*>(&drivingValue);
             // The arms after it are typed by the values SQLite computes for them over their own
             // FROM; a NULL arm takes any type, and an arm with no type named, or one of no
             // arithmetic type, leaves the column as written.
@@ -666,15 +669,46 @@ namespace sqlite2orm {
             // The driving arm keeps the `std::optional` it reads a NULL back through.
             const std::optional<std::string> commonCppType = commonArithmeticCppType(valueCppTypes);
             if (narrowsSomeArm && commonCppType && *commonCppType != *valueCppTypes.front()) {
-                widenedColumnCppTypes[columnIndex] =
+                std::string widenedCppType =
                     optionalValueCppType(*drivingCppType) ? "std::optional<" + *commonCppType + ">" : *commonCppType;
-                widensSomeColumn = true;
+                if (keepsAffinity) {
+                    readBackColumnCppTypes[columnIndex] = std::move(widenedCppType);
+                    readsBackSomeColumn = true;
+                } else {
+                    widenedColumnCppTypes[columnIndex] = std::move(widenedCppType);
+                    widensSomeColumn = true;
+                }
             }
         }
-        if (!widensSomeColumn) {
-            return {};
+        CteDrivingWidenedColumns widenedColumns;
+        if (widensSomeColumn) {
+            widenedColumns.cppTypes = std::move(widenedColumnCppTypes);
         }
-        return widenedColumnCppTypes;
+        if (readsBackSomeColumn) {
+            widenedColumns.readBackCppTypes = std::move(readBackColumnCppTypes);
+        }
+        return widenedColumns;
+    }
+
+    std::optional<std::string> cteColumnReadBackCppType(const CodeGeneratorContext& context, const AstNode& column) {
+        if (context.cteColumnReadBackCppTypes.empty()) {
+            return std::nullopt;
+        }
+        const auto reference = context.cteColumnReference(column);
+        if (!reference) {
+            return std::nullopt;
+        }
+        const auto iterator =
+            context.cteColumnReadBackCppTypes.find(reference->first + "|" + normalizeSqlIdentifier(reference->second));
+        return iterator != context.cteColumnReadBackCppTypes.end() ? std::optional{iterator->second} : std::nullopt;
+    }
+
+    std::optional<std::string> resultColumnReadBackCppType(CodeGeneratorContext& context, const AstNode& column) {
+        std::optional<std::string> readBackCppType = cteColumnReadBackCppType(context, column);
+        if (readBackCppType) {
+            context.recordComment(sourceSpanComment(kCommentCteCompoundReadBackColumn, column));
+        }
+        return readBackCppType;
     }
 
     std::vector<ResultColumnWidening> compoundSelectResultWidening(const CompoundSelectNode& compoundNode,

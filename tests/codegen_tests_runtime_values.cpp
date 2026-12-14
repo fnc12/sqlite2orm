@@ -2846,6 +2846,39 @@ TEST_CASE("runtime: an iif in the body of a compound CTE reads back the values o
     REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"0,2,2.5", "4,NULL,3"});
 }
 
+// A three-argument `iif(...)` with a scalar subquery as the column of a CTE reads the NULL of no row back
+// as a CASE does (card 777): the body typed the column as the common type of the two values, and the
+// select reading the CTE left it as it was, so the NULL was read back as 0, and as the empty string
+// beside a string literal, with no compound and in the driving arm of one. Expected rows checked against
+// sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a scalar subquery with no row in an iif column of a CTE reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "constexpr auto c__v = colalias_a{};\n"
+                               "auto rows = storage.with(cte<cte_0>(\"v\").as(";
+    const std::string iifOverX = "iif(c(&T::id) > 0, select(&U::x, from<U>(), where(c(&U::id) == &T::a)), 0)";
+    const std::vector<std::string> statements{
+        lastOf("WITH c(v) AS (SELECT iif(t.id > 0, (SELECT u.x FROM u WHERE u.id = t.a), 0) FROM t) SELECT v FROM c;"),
+        lastOf("WITH c(v) AS (SELECT iif(t.id > 0, (SELECT u.x FROM u WHERE u.id = t.a), 0) FROM t UNION ALL "
+               "SELECT 4) SELECT v FROM c;"),
+        lastOf("WITH c(v) AS (SELECT iif(t.id > 0, (SELECT u.y FROM u WHERE u.id = t.a), 'n') FROM t) SELECT v "
+               "FROM c;"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                prefix + "select(" + iifOverX + " >>= c__v, from<T>())), select(as_optional(column<cte_0>(c__v))));",
+                prefix + "union_all(select(" + iifOverX +
+                    " >>= c__v, from<T>()), select(4))), select(as_optional(column<cte_0>(c__v))));",
+                prefix + "select(iif(c(&T::id) > 0, select(&U::y, from<U>(), where(c(&U::id) == &T::a)), \"n\") "
+                         ">>= c__v, from<T>())), select(as_optional(column<cte_0>(c__v))));",
+            });
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,3", "NULL,3,4", "NULL,yy"});
+}
+
 // The row id of an alias is written as the rowid alias of its table, `alias_column<alias_a<U>>(&U::id)`,
 // which reads a NULL back as it is (card 680): typed as the `int64_t` of `rowid<U>()`, it got an
 // `as_optional` over it, and beside a plain row id in a compound it did not compile. Expected rows

@@ -340,6 +340,69 @@ TEST_CASE("codegen: CREATE VIEW - a CASE that can answer NULL is an optional fie
     REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("v", 2)});
 }
 
+// A field over an expression of a nullable column holds the NULL SQLite answers it with: over a NULL
+// `a` and `c`, sqlite3 3.51.0 answers `typeof()` 'null' for `a + 1`, `c || 'x'`, `-a`, `CAST(a AS
+// TEXT)`, `a BETWEEN 1 AND 2`, `a IN (1, 2)`, `c LIKE 'x%'` and the CASE with no ELSE alike. Only
+// the CASE used to be optional, so the others read that row back as 0, "" and false (card 451).
+// `a IS NULL`, `a IS 1` and `coalesce(a, 0)` answer no NULL of their own and stay plain.
+TEST_CASE("codegen: CREATE VIEW - a field over an expression of a nullable column is optional") {
+    auto result = generateLastOfBatch(
+        "CREATE TABLE t (a INTEGER, c TEXT);\n"
+        "CREATE VIEW v AS SELECT a + 1 AS p, c || 'x' AS q, CASE WHEN a < 0 THEN 1 END AS r FROM t;");
+    REQUIRE(result.code == "struct [[= \"v\"_orm_name]] V {\n"
+                           "    std::optional<int64_t> p;\n"
+                           "    std::optional<std::string> q;\n"
+                           "    std::optional<int> r;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_view<V>(select(columns(c(&T::a) + 1, c(&T::c) || \"x\", "
+                           "case_<int>().when(c(&T::a) < 0, then(1)).end()))));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("v", 2)});
+
+    result =
+        generateLastOfBatch("CREATE TABLE t (a INTEGER, c TEXT);\n"
+                            "CREATE VIEW v AS SELECT -a AS m, CAST(a AS TEXT) AS k, a BETWEEN 1 AND 2 AS bt, "
+                            "a IN (1, 2) AS i, c LIKE 'x%' AS l, a IS NULL AS n, a IS 1 AS s, coalesce(a, 0) AS co "
+                            "FROM t;");
+    REQUIRE(result.code ==
+            "struct [[= \"v\"_orm_name]] V {\n"
+            "    std::optional<int64_t> m;\n"
+            "    std::optional<std::string> k;\n"
+            "    std::optional<bool> bt;\n"
+            "    std::optional<bool> i;\n"
+            "    std::optional<bool> l;\n"
+            "    bool n = false;\n"
+            "    bool s = false;\n"
+            "    int64_t co = 0;\n"
+            "};\n"
+            "\n"
+            "auto storage = make_storage(\"\",\n"
+            "    make_view<V>(select(columns((c(0) - c(&T::a)), cast<std::string>(&T::a), between(&T::a, 1, 2), "
+            "in(&T::a, {1, 2}), like(&T::c, \"x%\"), is_null(&T::a), is(&T::a, 1), "
+            "coalesce(&T::a, 0)))));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("v", 2)});
+}
+
+// The same expressions over NOT NULL columns answer no NULL, and their fields stay plain. A
+// division is NULL over any operands, `a / 0` is one, and is optional (card 451).
+TEST_CASE("codegen: CREATE VIEW - a field over an expression of NOT NULL columns stays plain") {
+    auto result =
+        generateLastOfBatch("CREATE TABLE t (a INTEGER NOT NULL, c TEXT NOT NULL);\n"
+                            "CREATE VIEW v AS SELECT a + 1 AS p, c || 'x' AS q, a > 1 AS g, a / 2 AS d FROM t;");
+    REQUIRE(result.code == "struct [[= \"v\"_orm_name]] V {\n"
+                           "    int64_t p = 0;\n"
+                           "    std::string q;\n"
+                           "    bool g = false;\n"
+                           "    std::optional<int64_t> d;\n"
+                           "};\n"
+                           "\n"
+                           "auto storage = make_storage(\"\",\n"
+                           "    make_view<V>(select(columns(c(&T::a) + 1, c(&T::c) || \"x\", c(&T::a) > 1, "
+                           "c(&T::a) / 2))));");
+    REQUIRE(result.warnings == std::vector<CodegenWarning>{cpp26ViewWarning("v", 2)});
+}
+
 // A BLOB branch beside a non-BLOB one is read through the `std::vector<char>` that reads every
 // storage class whole — an `std::string` stops at the first NUL byte a blob holds — and the
 // `case_<R>` of the same column names that type too, rather than the two sides parting over it.

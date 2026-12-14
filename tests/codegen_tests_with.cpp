@@ -1424,7 +1424,7 @@ TEST_CASE("codegen: WITH names the result column of a CTE, not a subquery inside
             "using cte_0 = decltype(1_ctealias);\n"
             "constexpr auto c__y = colalias_a{};\n"
             "auto rows = storage.with(cte<cte_0>(\"y\").as(select(c(select(max(&Users::id))) + 1 >>= c__y, "
-            "from<Users>())), select(column<cte_0>(c__y)));");
+            "from<Users>())), select(as_optional(column<cte_0>(c__y))));");
 }
 
 TEST_CASE("codegen: WITH legacy_colalias over a CTE read through a table alias names its member as indexed_typedef") {

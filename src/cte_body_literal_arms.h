@@ -19,7 +19,10 @@ namespace sqlite2orm {
      *  `CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT 2.5` answered `v = '7'` with no row
      *  (card 772). The form standing in for the literal has no affinity of its own either: a WHERE
      *  over the CTE compares the value of each arm with the affinity of that arm, so `SELECT 3`
-     *  matches no `v = '3'`, and a CAST that gives the 3 an affinity would match it.
+     *  matches no `v = '3'`, and a CAST that gives the 3 an affinity would match it. A TEXT column
+     *  loses its affinity to a bound string or NULL the same way: `CAST(a AS TEXT) AS v FROM t
+     *  UNION ALL SELECT '7'` answered `v = 7` with no row (card 778); a numeric literal takes it
+     *  away in SQLite as well and stays bound.
      */
     struct CteBodyLiteralArms {
         /**
@@ -30,8 +33,14 @@ namespace sqlite2orm {
          */
         std::set<const AstNode*> arithmetic;
         /**
-         *  A NULL, generated as `cast<T>(nullptr)` with T the type of the driving arm: a CAST holds
-         *  the kind of value it names, and its affinity changes no comparison with a NULL.
+         *  A string after a TEXT column, generated as `c(literal) || ""`: a concatenation holds
+         *  text, which a TEXT affinity keeps, and has no affinity, like the literal.
+         */
+        std::set<const AstNode*> strings;
+        /**
+         *  A NULL, generated as `cast<T>(nullptr)` with T the type of the driving arm, `std::string`
+         *  after a TEXT column: a CAST holds the kind of value it names, and its affinity changes no
+         *  comparison with a NULL.
          */
         std::map<const AstNode*, std::string> nullCasts;
         /**
@@ -40,9 +49,16 @@ namespace sqlite2orm {
          *  with a warning.
          */
         std::set<const AstNode*> blobs;
+        /**
+         *  A blob after a TEXT column, which the literal keeps as well and every form but the literal
+         *  takes away: a CAST AS BLOB may hold a number, a concatenation turns the blob into text.
+         *  Generated as written, with a warning.
+         */
+        std::set<const AstNode*> textBlobs;
 
         bool empty() const {
-            return this->arithmetic.empty() && this->nullCasts.empty() && this->blobs.empty();
+            return this->arithmetic.empty() && this->strings.empty() && this->nullCasts.empty() &&
+                   this->blobs.empty() && this->textBlobs.empty();
         }
     };
 

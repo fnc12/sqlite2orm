@@ -694,11 +694,24 @@ namespace sqlite2orm {
             const bool keepsAffinity = dynamic_cast<const ColumnRefNode*>(&drivingValue) ||
                                        dynamic_cast<const QualifiedColumnRefNode*>(&drivingValue) ||
                                        dynamic_cast<const CastNode*>(&drivingValue);
-            // A literal arm after one of an arithmetic type is bound by sqlite_orm, which takes that
-            // affinity away in sqlite3 3.45 and later (`CteBodyLiteralArms`). A text or blob column
-            // loses it to the numeric literal SQLite reads in its place all the same.
+            // A literal arm after one of an arithmetic or TEXT type is bound by sqlite_orm, which takes
+            // that affinity away in sqlite3 3.45 and later (`CteBodyLiteralArms`). A blob column has
+            // no affinity to lose, and a TEXT one loses it to the numeric literal SQLite reads in its
+            // place all the same.
             const std::string drivingValueCppType{optionalValueCppType(*drivingCppType).value_or(*drivingCppType)};
-            if (keepsAffinity && drivingValueCppType != "std::string" && drivingValueCppType != "std::vector<char>") {
+            if (keepsAffinity && drivingValueCppType == "std::string") {
+                for (size_t armIndex = 1; armIndex < arms.size(); ++armIndex) {
+                    const AstNode& armValue = *armColumns[armIndex].at(columnIndex).expression;
+                    const AstNode& generatedValue = generatedOperandNode(armValue);
+                    if (dynamic_cast<const StringLiteralNode*>(&generatedValue)) {
+                        widenedColumns.literalArms.strings.insert(&armValue);
+                    } else if (dynamic_cast<const NullLiteralNode*>(&generatedValue)) {
+                        widenedColumns.literalArms.nullCasts.emplace(&armValue, drivingValueCppType);
+                    } else if (dynamic_cast<const BlobLiteralNode*>(&generatedValue)) {
+                        widenedColumns.literalArms.textBlobs.insert(&armValue);
+                    }
+                }
+            } else if (keepsAffinity && drivingValueCppType != "std::vector<char>") {
                 for (size_t armIndex = 1; armIndex < arms.size(); ++armIndex) {
                     const AstNode& armValue = *armColumns[armIndex].at(columnIndex).expression;
                     const AstNode& generatedValue = generatedOperandNode(armValue);

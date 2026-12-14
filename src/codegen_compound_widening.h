@@ -126,8 +126,9 @@ namespace sqlite2orm {
          */
         std::vector<std::optional<std::string>> readBackCppTypes;
         /**
-         *  The literals of the arms after a driving arm that gives its column a numeric affinity —
-         *  a column reference or a CAST of an arithmetic type — in the form that keeps it there.
+         *  The literals of the arms after a driving arm that gives its column a numeric or TEXT
+         *  affinity — a column reference or a CAST of an arithmetic or text type — in the form that
+         *  keeps it there.
          */
         CteBodyLiteralArms literalArms;
     };

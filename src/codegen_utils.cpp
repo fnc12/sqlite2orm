@@ -627,6 +627,18 @@ namespace sqlite2orm {
         "and later take that affinity away for a bound parameter in an arm (`CAST(a AS INTEGER) AS v UNION ALL "
         "SELECT NULL` then answers `v = '7'` with no row). The CAST holds a number of that affinity, and no "
         "comparison with a NULL matches whatever its affinity.";
+    const std::string kCommentCteCompoundLiteralAffinityConcat =
+        "A string in an arm of a compound CTE body is generated as `c(literal) || \"\"`: the driving arm gives the "
+        "column of the CTE TEXT affinity, sqlite_orm binds the string, and sqlite3 3.45 and later take that affinity "
+        "away for a bound parameter in an arm, which may hold a number (`CAST(a AS TEXT) AS v UNION ALL SELECT '7'` "
+        "then answers `v = 7` with no row). Appending an empty string keeps the value, holds text and, like the "
+        "literal, gives the arm no affinity of its own: a CAST would, and `v = 7` would then match `SELECT '7'`.";
+    const std::string kCommentCteCompoundLiteralAffinityTextNullCast =
+        "A NULL in an arm of a compound CTE body is generated as `cast<std::string>(nullptr)`: the driving arm gives "
+        "the column of the CTE TEXT affinity, sqlite_orm binds the NULL, and sqlite3 3.45 and later take that "
+        "affinity away for a bound parameter in an arm (`CAST(a AS TEXT) AS v UNION ALL SELECT NULL` then answers "
+        "`v = 7` with no row). The CAST holds text of that affinity, and no comparison with a NULL matches whatever "
+        "its affinity.";
 
     const std::string kCommentExistsResultCast =
         "An EXISTS result column is generated as `cast<bool>(exists(…))`: sqlite_orm declares no "

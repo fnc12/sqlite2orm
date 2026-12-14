@@ -2646,6 +2646,54 @@ TEST_CASE("runtime: a scalar subquery over a CTE with no row reads the NULL back
             std::vector<std::string>{"1|NULL,2|3", "1|NULL,2|3,3|4", "3|4,1|NULL,2|3"});
 }
 
+// The same subquery in a three-argument `iif(...)` in an arm of a compound reads the NULL of no row
+// back as it does with no compound (card 774): the widening of the compound named no type for the
+// `iif(...)` arm, so it left the arm as written, and the NULL was read back as 0, over a table and
+// over a CTE, in either arm, and as the empty string beside a string literal. Expected rows checked
+// against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a scalar subquery with no row in an iif reads the NULL back in a compound") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "auto rows = storage.with(cte<cte_0>().as(select(columns(&U::id, &U::x))), select(";
+    const std::string overTable =
+        "as_optional(iif(c(&T::id) > 0, select(&U::x, from<U>(), where(c(&U::id) == &T::a)), 0))";
+    const std::string overCte = "as_optional(iif(c(&T::id) > 0, select(column<cte_0>(&U::x), from<cte_0>(), "
+                                "where(column<cte_0>(&U::id) == &T::a)), 0))";
+    const std::vector<std::string> statements{
+        lastOf("SELECT t.id, iif(t.id > 0, (SELECT u.x FROM u WHERE u.id = t.a), 0) FROM t UNION ALL SELECT 3, 4;"),
+        lastOf("SELECT 3, 4 UNION ALL SELECT t.id, iif(t.id > 0, (SELECT u.x FROM u WHERE u.id = t.a), 0) FROM t;"),
+        lastOf("SELECT iif(t.id > 0, (SELECT u.x FROM u WHERE u.id = t.a), 0) FROM t UNION ALL SELECT 4;"),
+        lastOf("WITH c AS (SELECT id, x FROM u) SELECT t.id, iif(t.id > 0, (SELECT c.x FROM c WHERE c.id = t.a), 0) "
+               "FROM t UNION ALL SELECT 3, 4;"),
+        lastOf("WITH c AS (SELECT id, x FROM u) SELECT 3, 4 "
+               "UNION ALL SELECT t.id, iif(t.id > 0, (SELECT c.x FROM c WHERE c.id = t.a), 0) FROM t;"),
+        lastOf("SELECT t.id, iif(t.id > 0, (SELECT u.y FROM u WHERE u.id = t.a), 'n') FROM t UNION ALL SELECT 3, 'q';"),
+    };
+    REQUIRE(statements ==
+            std::vector<std::string>{
+                "auto rows = storage.select(union_all(select(columns(&T::id, " + overTable +
+                    "), from<T>()), select(columns(3, 4))));",
+                "auto rows = storage.select(union_all(select(columns(3, 4)), select(columns(&T::id, " + overTable +
+                    "), from<T>())));",
+                "auto rows = storage.select(union_all(select(" + overTable + ", from<T>()), select(4)));",
+                prefix + "union_all(select(columns(&T::id, " + overCte + "), from<T>()), select(columns(3, 4)))));",
+                prefix + "union_all(select(columns(3, 4)), select(columns(&T::id, " + overCte + "), from<T>()))));",
+                "auto rows = storage.select(union_all(select(columns(&T::id, as_optional(iif(c(&T::id) > 0, "
+                "select(&U::y, from<U>(), where(c(&U::id) == &T::a)), \"n\"))), from<T>()), "
+                "select(columns(3, as_optional(\"q\")))));",
+            });
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"1|NULL,2|3,3|4",
+                                                                      "3|4,1|NULL,2|3",
+                                                                      "NULL,3,4",
+                                                                      "1|NULL,2|3,3|4",
+                                                                      "3|4,1|NULL,2|3",
+                                                                      "1|NULL,2|yy,3|q"});
+}
+
 // The row id of an alias is written as the rowid alias of its table, `alias_column<alias_a<U>>(&U::id)`,
 // which reads a NULL back as it is (card 680): typed as the `int64_t` of `rowid<U>()`, it got an
 // `as_optional` over it, and beside a plain row id in a compound it did not compile. Expected rows

@@ -3386,6 +3386,42 @@ TEST_CASE("codegen: a CASE column of a CTE that may answer NULL is widened") {
                      "then(1)).else_(0).end() >>= c__v)), select(column<cte_0>(c__v)));");
 }
 
+// A three-argument iif answers NULL where the value it picks is NULL, but the field the body of a CTE
+// writes for it is the common type of the two values, so `iif(id > 0, (SELECT u.x FROM u WHERE u.id = a),
+// 0)` read the NULL of a subquery with no row back as 0 (card 777): as the column of a single SELECT,
+// named by the CTE's column list or by an alias, as the driving arm of a compound, and beside a string
+// literal. Such a column is widened where it is read, as a CASE is; an iif between two literals leaves
+// it as it is.
+TEST_CASE("codegen: an iif column of a CTE that may pick NULL is widened") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "constexpr auto c__v = colalias_a{};\n";
+    const std::string iifOverX = "iif(c(&T::id) > 0, select(&U::x, from<U>(), where(c(&U::id) == &T::a)), 0)";
+    REQUIRE(lastOf("WITH c(v) AS (SELECT iif(t.id > 0, (SELECT u.x FROM u WHERE u.id = t.a), 0) FROM t) SELECT v "
+                   "FROM c;") == prefix + "auto rows = storage.with(cte<cte_0>(\"v\").as(select(" + iifOverX +
+                                     " >>= c__v, from<T>())), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c AS (SELECT iif(t.id > 0, (SELECT u.x FROM u WHERE u.id = t.a), 0) AS v FROM t) SELECT v "
+                   "FROM c;") == prefix + "auto rows = storage.with(cte<cte_0>(\"v\").as(select(" + iifOverX +
+                                     " >>= c__v, from<T>())), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c(v) AS (SELECT iif(t.id > 0, (SELECT u.x FROM u WHERE u.id = t.a), 0) FROM t UNION ALL "
+                   "SELECT 4) SELECT v FROM c;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(" + iifOverX +
+                " >>= c__v, from<T>()), select(4))), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c(v) AS (SELECT iif(t.id > 0, (SELECT u.y FROM u WHERE u.id = t.a), 'n') FROM t) SELECT v "
+                   "FROM c;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>(\"v\").as(select(iif(c(&T::id) > 0, select(&U::y, "
+                     "from<U>(), where(c(&U::id) == &T::a)), \"n\") >>= c__v, from<T>())), "
+                     "select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c(v) AS (SELECT iif(t.id > 1, 7, 0) FROM t) SELECT v FROM c;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>(\"v\").as(select(iif(c(&T::id) > 1, 7, 0) >>= c__v)), "
+                     "select(column<cte_0>(c__v)));");
+}
+
 // A NULL arm is generated as `nullptr`, which the widening of a compound the caller reads leaves be,
 // while sqlite_orm types a column of a compound CTE by the first arm alone, so `'q' AS v UNION ALL NULL`
 // read the NULL back as "" (card 736). Such a column is widened where it is read, a column the driving

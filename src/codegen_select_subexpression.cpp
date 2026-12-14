@@ -536,18 +536,13 @@ namespace sqlite2orm {
                 // the branch it takes is NULL: `CASE WHEN a > 1 THEN 1 END AS v` read that row back
                 // as 0 (card 756). So does a three-argument iif where the value it picks is NULL:
                 // `iif(id > 0, (SELECT u.x FROM u WHERE u.id = a), 0)` read the NULL of a subquery
-                // with no row back as 0 (card 777). Both are measured the way a plain SELECT widens
-                // them.
-                const AstNode& valueNode = generatedOperandNode(*column.expression);
-                const auto* functionCall = dynamic_cast<const FunctionCallNode*>(&valueNode);
-                const std::string functionLower = functionCall ? toLowerAscii(functionCall->name) : std::string{};
-                const bool picksBetweenValues =
-                    dynamic_cast<const CaseNode*>(&valueNode) ||
-                    ((functionLower == "iif" || functionLower == "if") && functionCall->arguments.size() == 3u);
-                const bool picksNull =
-                    picksBetweenValues &&
-                    resultNeedsAsOptional(*column.expression, this->context, scope.resolver(), readsNullExtendedRow);
-                if (picksNull || carriesNullExtendedRow(*column.expression, readsNull)) {
+                // with no row back as 0 (card 777). An operator over either of them, or over a
+                // scalar subquery, carries that NULL on: `(SELECT u.x FROM u WHERE u.id = a) + 1`
+                // read it back as 0 too (card 784).
+                const auto picksNull = [&](const AstNode& pickedValue) {
+                    return pickedValueMayBeNull(pickedValue, this->context, scope.resolver(), readsNullExtendedRow);
+                };
+                if (carriesNullExtendedRow(*column.expression, readsNull, picksNull)) {
                     this->context.nullExtendedCteColumns[columnKey] = SourceTableColumn{columnName, *cppType};
                 }
             };

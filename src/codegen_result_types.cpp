@@ -1174,14 +1174,19 @@ namespace sqlite2orm {
             scope.nullExtension());
     }
 
-    bool carriesNullExtendedRow(const AstNode& astNode, const NullExtendedReference& readsNullExtendedRow) {
+    bool carriesNullExtendedRow(const AstNode& astNode,
+                                const NullExtendedReference& readsNullExtendedRow,
+                                const NullExtendedReference& picksNull) {
         const AstNode& generatedNode = generatedOperandNode(astNode);
-        auto carries = [&readsNullExtendedRow](const AstNodePointer& operand) {
-            return operand && carriesNullExtendedRow(*operand, readsNullExtendedRow);
+        auto carries = [&readsNullExtendedRow, &picksNull](const AstNodePointer& operand) {
+            return operand && carriesNullExtendedRow(*operand, readsNullExtendedRow, picksNull);
         };
         if (dynamic_cast<const ColumnRefNode*>(&generatedNode) ||
             dynamic_cast<const QualifiedColumnRefNode*>(&generatedNode)) {
             return readsNullExtendedRow(generatedNode);
+        }
+        if (picksValue(generatedNode)) {
+            return picksNull(generatedNode);
         }
         if (auto* binaryOp = dynamic_cast<const BinaryOperatorNode*>(&generatedNode)) {
             switch (binaryOp->binaryOperator) {
@@ -1233,6 +1238,24 @@ namespace sqlite2orm {
             return std::any_of(functionCall->arguments.begin(), functionCall->arguments.end(), carries);
         }
         return false;
+    }
+
+    bool picksValue(const AstNode& astNode) {
+        const AstNode& generatedNode = generatedOperandNode(astNode);
+        if (dynamic_cast<const CaseNode*>(&generatedNode) || dynamic_cast<const SubqueryNode*>(&generatedNode)) {
+            return true;
+        }
+        const auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedNode);
+        const std::string functionLower = functionCall ? toLowerAscii(functionCall->name) : std::string{};
+        return (functionLower == "iif" || functionLower == "if") && functionCall->arguments.size() == 3u;
+    }
+
+    bool pickedValueMayBeNull(const AstNode& astNode,
+                              const CodeGeneratorContext& context,
+                              const ReferencedColumnResolver& resolveColumn,
+                              const NullExtendedReference& readsNullExtendedRow) {
+        return resultNeedsAsOptional(astNode, context, resolveColumn, readsNullExtendedRow) ||
+               !generatedArgumentTypeHoldsNoNull(astNode, resolveColumn, &context);
     }
 
     std::optional<std::string> selectResultColumnCppType(const AstNode& astNode,

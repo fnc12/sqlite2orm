@@ -64,7 +64,7 @@ TEST_CASE("codegen: CREATE VIEW - a CAST to BOOLEAN is not read into a bool fiel
 TEST_CASE("codegen: CREATE VIEW - an infinity in the body warns that querying the view fails") {
     auto result = generateLastOfBatch("CREATE TABLE t (x REAL);\nCREATE VIEW v AS SELECT x + 9e999 AS z FROM t;");
     REQUIRE(result.code == "struct [[= \"v\"_orm_name]] V {\n"
-                           "    double z = 0.0;\n"
+                           "    std::optional<double> z;\n"
                            "};\n"
                            "\n"
                            "auto storage = make_storage(\"\",\n"
@@ -129,7 +129,7 @@ TEST_CASE("codegen: CREATE VIEW - a comment from the view body is attached too")
     auto result = generateLastOfBatch("CREATE TABLE t (a INTEGER, b TEXT);\n"
                                       "CREATE VIEW v AS SELECT 1 - (b LIKE 'x') FROM t;");
     REQUIRE(result.code == "struct [[= \"v\"_orm_name]] V {\n"
-                           "    int64_t column_1 = 0;\n"
+                           "    std::optional<int64_t> column_1;\n"
                            "};\n"
                            "\n"
                            "auto storage = make_storage(\"\",\n"
@@ -204,13 +204,14 @@ TEST_CASE("codegen: CREATE VIEW - qualified star with alias expands source table
                            "    make_view<Pts2>(select(asterisk<alias_a<Point>>())));");
 }
 
+// `avg` over no row is NULL while `count(*)` is 0 (card 451).
 TEST_CASE("codegen: CREATE VIEW - aggregate functions infer int/double") {
     auto result =
         generateLastOfBatch("CREATE TABLE emp (salary REAL NOT NULL);\n"
                             "CREATE VIEW stats AS SELECT count(*) AS cnt, avg(salary) AS avg_salary FROM emp;");
     REQUIRE(result.code == "struct [[= \"stats\"_orm_name]] Stats {\n"
                            "    int cnt = 0;\n"
-                           "    double avg_salary = 0.0;\n"
+                           "    std::optional<double> avg_salary;\n"
                            "};\n"
                            "\n"
                            "auto storage = make_storage(\"\",\n"
@@ -707,7 +708,10 @@ TEST_CASE("codegen: CREATE VIEW - a name holding a backslash is escaped in the a
 // 3.51.0) and declared `sqlite_int64` in sqlite_orm, so its field is an `int64_t` and not the
 // `double` the old list said; `if()` is IIF under the name SQLite 3.48 added, so it is typed by its
 // first branch the way IIF is; the hyperbolic functions answer a REAL like the rest of the math
-// functions, which the old list had left out.
+// functions, which the old list had left out. A call SQLite can answer NULL over arguments that
+// hold none is an optional field, as `expressionMayBeNull` answers for a SELECT result column:
+// `unhex('zz')` and `acosh(0)` are NULL, and so is a `median` over no row; `unixepoch()` is a call
+// outside the lists of the ones that only propagate a NULL argument (card 451).
 TEST_CASE("codegen: CREATE VIEW - a field over a built-in call is typed by the registry's row for it") {
     const auto result = generateLastOfBatch(
         "CREATE TABLE t(i INTEGER NOT NULL, b TEXT NOT NULL);\n"
@@ -716,12 +720,12 @@ TEST_CASE("codegen: CREATE VIEW - a field over a built-in call is typed by the r
     REQUIRE(result.code ==
             "struct [[= \"v\"_orm_name]] V {\n"
             "    std::string c1;\n"
-            "    int64_t c2 = 0;\n"
+            "    std::optional<int64_t> c2;\n"
             "    int c3 = 0;\n"
-            "    std::vector<char> c4;\n"
-            "    double c5 = 0.0;\n"
+            "    std::optional<std::vector<char>> c4;\n"
+            "    std::optional<double> c5;\n"
             "    std::string c6;\n"
-            "    double c7 = 0.0;\n"
+            "    std::optional<double> c7;\n"
             "};\n"
             "\n"
             "auto storage = make_storage(\"\",\n"

@@ -322,4 +322,24 @@ namespace sqlite2orm {
         return std::nullopt;
     }
 
+    bool ViewFieldTypeInferrer::referenceMayBeNull(const AstNode& node) const {
+        if (const SourceTableColumn* column = this->scope.fieldResolver()(node)) {
+            return column->nullable || this->scope.readsNullExtendedRow(node);
+        }
+        if (auto* columnRef = dynamic_cast<const ColumnRefNode*>(&node)) {
+            return !this->scope.readsAsStringLiteral(columnRef->columnName);
+        }
+        return true;
+    }
+
+    std::optional<InferredFieldType> ViewFieldTypeInferrer::inferColumn(const AstNode& node) const {
+        std::optional<InferredFieldType> inferred = this->infer(node);
+        if (inferred && !inferred->nullable) {
+            inferred->nullable = expressionMayBeNull(node, [this](const AstNode& reference) {
+                return this->referenceMayBeNull(reference);
+            });
+        }
+        return inferred;
+    }
+
 }  // namespace sqlite2orm

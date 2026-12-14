@@ -257,7 +257,7 @@ namespace sqlite2orm {
                 std::optional<SourceLocation> columnLocation;
                 size_t underlineLength = 0;
                 if (selectColumn.expression) {
-                    inferred = inferrer.infer(*selectColumn.expression);
+                    inferred = inferrer.inferColumn(*selectColumn.expression);
                     // The underline covers the SELECT expression whose type could not be
                     // inferred, as the source spells it, and only when that expression is a bare
                     // column reference — whatever name the field ends up carrying, be it one from

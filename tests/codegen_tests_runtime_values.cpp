@@ -2371,6 +2371,32 @@ TEST_CASE("runtime: a CTE renaming a column joined to a table by that name retur
                                                                          "t1|10,t2|11,t1|12"});
 }
 
+// A NATURAL join of an aliased table under a query reading that table plainly as well named the
+// enclosing row as the nearer one and lost the CTE before the join - `SQL logic error` or every row
+// of the table (card 773); a NATURAL join of an aliased table the code alone names lost the source
+// before it. Expected rows checked against sqlite3 3.51 over the same rows.
+TEST_CASE("runtime: a NATURAL join of an aliased table returns SQLite's rows") {
+    const std::string schema(usersOrdersSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT id AS uid, tag FROM users) SELECT orders.oid FROM orders WHERE EXISTS (SELECT 1 "
+               "FROM c NATURAL JOIN orders AS v WHERE v.oid = orders.oid AND c.tag = 't1') ORDER BY orders.oid;"),
+        lastOf("WITH c AS (SELECT id AS uid, tag FROM users) SELECT v.oid FROM c NATURAL JOIN orders AS v WHERE "
+               "c.tag = 't1' ORDER BY v.oid;"),
+        lastOf("SELECT v.oid FROM users NATURAL JOIN orders AS v WHERE v.amount > 5 ORDER BY v.oid;"),
+        lastOf("WITH c AS (SELECT tag AS t FROM users) SELECT orders.oid FROM orders WHERE EXISTS (SELECT 1 FROM c "
+               "NATURAL JOIN orders AS v WHERE v.oid = orders.oid AND c.t = 't2') ORDER BY orders.oid;"),
+        lastOf("SELECT orders.oid FROM orders WHERE EXISTS (SELECT 1 FROM users NATURAL JOIN orders AS v WHERE v.oid "
+               "= orders.oid AND users.tag = 't2') ORDER BY orders.oid;"),
+        lastOf("WITH c AS (SELECT id AS uid, tag FROM users) SELECT orders.oid, (SELECT count(c.tag) FROM c NATURAL "
+               "JOIN orders AS v WHERE v.amount < orders.amount) FROM orders ORDER BY orders.oid;"),
+    };
+    REQUIRE(usersOrdersRowValues(statements) ==
+            std::vector<std::string>{"10,12", "10,12", "11,12", "10,11,12", "11", "10|0,11|1,12|2"});
+}
+
 // The same join in a subquery of a DELETE, an UPDATE or an INSERT under WITH (card 741): the CTE without
 // its list matched no column, and the DELETE removed every order. Expected `orders` after each statement
 // checked against sqlite3 3.51 over the same rows.

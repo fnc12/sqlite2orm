@@ -2239,6 +2239,39 @@ TEST_CASE("runtime: a literal arm of a compound CTE compares with no affinity of
                 std::string>{"0", "0", "0", "0", "0", "0", "0", "0", "1", "1", "1", "9223372036854775807", "1,2,NULL"});
 }
 
+// A string or NULL arm of a compound CTE whose driving arm is a column reference or a CAST of a text type
+// took the TEXT affinity of the column away the same way: sqlite3 3.45 and later read the bound parameter
+// as a value that may be a number, so `v = 7` found no row (card 778). `c(literal) || ""` holds text and,
+// like the literal, has no affinity, so the arm itself still matches no `v = 7`. Expected rows checked
+// against sqlite3 3.51 and the generated code against the 3.45.1 amalgamation over `leftJoinSchema`.
+TEST_CASE("runtime: a string or NULL arm of a compound CTE keeps the TEXT affinity of its driving column") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf(
+            "WITH c AS (SELECT CAST(a AS TEXT) AS v FROM t UNION ALL SELECT '7') SELECT count(*) FROM c WHERE v = 7;"),
+        lastOf(
+            "WITH c AS (SELECT CAST(a AS TEXT) AS v FROM t UNION ALL SELECT NULL) SELECT count(*) FROM c WHERE v = 7;"),
+        lastOf("WITH c AS (SELECT CAST(a AS TEXT) AS v FROM t UNION ALL SELECT NULL UNION ALL SELECT '7') "
+               "SELECT count(*) FROM c WHERE v = 7;"),
+        lastOf("WITH c AS (SELECT CAST(a AS TEXT) AS v FROM t UNION SELECT '7' FROM t) SELECT count(*) FROM c WHERE v "
+               "= 7;"),
+        lastOf("WITH c AS (SELECT CAST(a AS TEXT) AS v, b AS w FROM t UNION ALL SELECT '7', 'q') "
+               "SELECT count(*) FROM c WHERE v = 7;"),
+        lastOf("WITH c AS (SELECT CAST(a AS TEXT) AS v FROM t UNION ALL SELECT '7'), d AS (SELECT v FROM c) "
+               "SELECT count(*) FROM d WHERE v = 7;"),
+        lastOf("WITH c AS (SELECT CAST(a AS TEXT) AS v FROM t UNION ALL SELECT '7') "
+               "SELECT count(*) FROM t WHERE 7 IN (SELECT v FROM c);"),
+        lastOf("WITH c AS (SELECT CAST(a AS TEXT) AS v FROM t WHERE id > 5 UNION ALL SELECT '7') "
+               "SELECT count(*) FROM c WHERE v = 7;"),
+        lastOf("WITH c AS (SELECT CAST(a AS TEXT) AS v FROM t UNION ALL SELECT '7') SELECT v FROM c;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) ==
+            std::vector<std::string>{"1", "1", "1", "1", "1", "1", "2", "0", "NULL,7,7"});
+}
+
 // A literal column of a compound CTE an arm computing a NULL reads into read the NULL back as 0 or ""
 // through the type of the first arm (card 759). Expected rows checked against sqlite3 3.51 over
 // `leftJoinSchema`.

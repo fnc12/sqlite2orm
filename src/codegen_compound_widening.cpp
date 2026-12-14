@@ -79,6 +79,8 @@ namespace sqlite2orm {
             return answer(nestedColumn, nestedScope.fieldResolver());
         }
 
+        std::optional<std::string> commonArithmeticCppType(const std::vector<std::optional<std::string>>& cppTypes);
+
         /**
          *  The C++ type an arm reads a result column back through, where it can be named. A column
          *  reference is read back as the field it names, which the arm answers over its own FROM:
@@ -144,6 +146,34 @@ namespace sqlite2orm {
                         });
                     return sameTypeEverywhere ? cppType : std::nullopt;
                 }
+                if ((functionLower == "iif" || functionLower == "if") && arguments.size() == 3u) {
+                    // sqlite_orm types the three-argument form as the common type of the two values
+                    // the condition picks between, which for numbers is the usual arithmetic
+                    // conversion: `iif(a > 0, (SELECT u.x FROM u WHERE u.id = a), 0)` is the `int64_t`
+                    // of `U::x` beside the `int` of the `0`. Left unnamed, the arm went unwidened and
+                    // the NULL of a subquery with no row was read back as 0 (card 774). A string
+                    // literal is a `const char*` there, which meets an `std::string` beside it at
+                    // `std::string`; two of them meet at no type named here and stay as written.
+                    std::optional<std::string> thenCppType = armResultCppType(*arguments.at(1), resolveColumn, context);
+                    std::optional<std::string> elseCppType = armResultCppType(*arguments.at(2), resolveColumn, context);
+                    const auto meetsText = [](std::optional<std::string>& cppType,
+                                              const AstNode& argument,
+                                              const std::optional<std::string>& otherCppType) {
+                        if (!cppType && otherCppType == "std::string" &&
+                            dynamic_cast<const StringLiteralNode*>(&generatedOperandNode(argument))) {
+                            cppType = otherCppType;
+                        }
+                    };
+                    meetsText(thenCppType, *arguments.at(1), elseCppType);
+                    meetsText(elseCppType, *arguments.at(2), thenCppType);
+                    if (!thenCppType || !elseCppType) {
+                        return std::nullopt;
+                    }
+                    if (thenCppType == elseCppType) {
+                        return thenCppType;
+                    }
+                    return commonArithmeticCppType({thenCppType, elseCppType});
+                }
                 return std::nullopt;
             }
             if (auto* caseNode = dynamic_cast<const CaseNode*>(&generatedNode)) {
@@ -182,6 +212,14 @@ namespace sqlite2orm {
                 return false;
             }
             const std::string functionLower = toLowerAscii(functionCall->name);
+            if ((functionLower == "iif" || functionLower == "if") && functionCall->arguments.size() == 3u) {
+                // Typed by the two values alone: the condition picks between them.
+                return std::any_of(std::next(functionCall->arguments.begin()),
+                                   functionCall->arguments.end(),
+                                   [&](const AstNodePointer& argument) {
+                                       return argument && armReadsDistinctInt64Type(*argument, resolveColumn, context);
+                                   });
+            }
             if (functionLower != "likelihood" && functionLower != "likely" && functionLower != "unlikely" &&
                 functionLower != "coalesce" && functionLower != "ifnull") {
                 return false;

@@ -3404,6 +3404,116 @@ TEST_CASE("codegen: a NULL the driving arm of a compound CTE gives a column is t
                 "select(column<cte_0>(c__v)));");
 }
 
+// The arms after a NULL driving arm of a compound CTE were typed by what a compound the caller reads
+// types them as, which names no type for a call sqlite_orm types an `std::unique_ptr`, a COALESCE or a
+// NULLIF of arguments typed apart, a blob literal or a column of an earlier CTE whose driving arm is a
+// NULL, so the column stayed `nullptr` and read every row back as `nullptr` (card 769). Such an arm is
+// typed by the value SQLite computes there.
+TEST_CASE("codegen: a NULL the driving arm of a compound CTE gives a column is typed by the value of a call, a "
+          "blob or an earlier CTE column after it") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const std::string aliasV = "constexpr auto c__v = colalias_a{};\n";
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT max(x) FROM u) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(std::optional<int64_t>() >>= c__v), "
+                "select(max(&U::x)))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT min(y) FROM u) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(std::optional<std::string>() >>= "
+                "c__v), select(min(&U::y)))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT sum(a) FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(std::optional<int64_t>() >>= c__v), "
+                "select(sum(&T::a)))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT abs(a) FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(std::optional<int64_t>() >>= c__v), "
+                "select(sqlite_orm::abs(&T::a)))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT abs(-2.5)) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(std::optional<double>() >>= c__v), "
+                "select(sqlite_orm::abs(-2.5)))), select(column<cte_0>(c__v)));");
+    REQUIRE(
+        lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT sum(x) FROM u UNION ALL SELECT 2.5) SELECT v FROM c;") ==
+        prefix + aliasV +
+            "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(std::optional<double>() >>= c__v), "
+            "select(sum(&U::x)), select(2.5))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT nullif(a, 0) FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(std::optional<int64_t>() >>= c__v), "
+                "select(nullif(&T::a, 0)))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT coalesce(b, 'd') FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(std::optional<std::string>() >>= "
+                "c__v), select(coalesce(&T::b, \"d\")))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT coalesce(a, 5) FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(std::optional<int64_t>() >>= c__v), "
+                "select(coalesce(&T::a, 5)))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT x'41') SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(std::optional<std::vector<char>>() "
+                ">>= c__v), select(std::vector<char>{'\\x41'}))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT 'q'), d AS (SELECT NULL AS w UNION ALL SELECT v "
+                   "FROM c) SELECT w FROM d;") ==
+            prefix + "using cte_1 = decltype(2_ctealias);\n" + aliasV +
+                "constexpr auto d__w = colalias_b{};\n"
+                "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"v\").as(union_all(select(std::optional<std::"
+                "string>() >>= c__v), select(\"q\"))), cte<cte_1>(\"w\").as(union_all(select(std::optional<std::"
+                "string>() >>= d__w), select(column<cte_0>(c__v))))), select(column<cte_1>(d__w)));");
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT x FROM u), d AS (SELECT NULL AS w UNION ALL SELECT v "
+                   "FROM c) SELECT w FROM d;") ==
+            prefix + "using cte_1 = decltype(2_ctealias);\n" + aliasV +
+                "constexpr auto d__w = colalias_b{};\n"
+                "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"v\").as(union_all(select(std::optional<int64_"
+                "t>() >>= c__v), select(&U::x))), cte<cte_1>(\"w\").as(union_all(select(std::optional<int64_t>() >>= "
+                "d__w), select(column<cte_0>(c__v))))), select(column<cte_1>(d__w)));");
+}
+
+// A NULL driving arm of a compound CTE whose later arms share no C++ type — an INTEGER column beside a
+// string — stays `nullptr`, and so reads every row back as `nullptr`: the warning underlines that NULL
+// (card 769). Arms that are all NULL, and a NULL whose arms do share a type, are not warned of.
+TEST_CASE("codegen: a NULL the driving arm of a compound CTE gives a column of no common type is warned of") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto generated = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql));
+    };
+    const CodegenWarning with{"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using "
+                              "namespace sqlite_orm::literals` scope for `_ctealias`"};
+    const auto untypedNull = [](size_t column) {
+        return CodegenWarning{"the NULL the first SELECT of CTE `c` gives this column is generated as `nullptr`: the "
+                              "values the other SELECTs give it share no C++ type known here, and sqlite_orm types a "
+                              "column of a CTE by its first SELECT alone, so every row reads it back as `nullptr`",
+                              SourceLocation{1, column},
+                              4};
+    };
+    const auto mixed = generated("WITH c AS (SELECT NULL AS v UNION ALL SELECT a FROM t UNION ALL SELECT 'q') "
+                                 "SELECT v FROM c;");
+    REQUIRE(mixed.code == "using namespace sqlite_orm::literals;\n"
+                          "using cte_0 = decltype(1_ctealias);\n"
+                          "constexpr auto c__v = colalias_a{};\n"
+                          "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(nullptr >>= c__v), "
+                          "select(&T::a), select(\"q\"))), select(column<cte_0>(c__v)));");
+    REQUIRE(mixed.warnings == std::vector<CodegenWarning>{untypedNull(155), with});
+    REQUIRE(generated("WITH c AS (SELECT 1 AS p, NULL AS v UNION ALL SELECT 2, a FROM t UNION ALL SELECT 3, 'q') "
+                      "SELECT p, v FROM c;")
+                .warnings == std::vector<CodegenWarning>{untypedNull(163), with});
+    REQUIRE(
+        generated("WITH c AS (SELECT NULL AS v UNION ALL SELECT 1 UNION ALL SELECT 'q') SELECT v FROM c;").warnings ==
+        std::vector<CodegenWarning>{untypedNull(155), with});
+    REQUIRE(generated("WITH c AS (SELECT NULL AS v UNION ALL SELECT NULL) SELECT v FROM c;").warnings ==
+            std::vector<CodegenWarning>{with});
+    REQUIRE(generated("WITH c AS (SELECT NULL AS v UNION ALL SELECT max(x) FROM u) SELECT v FROM c;").warnings ==
+            std::vector<CodegenWarning>{with});
+}
+
 // sqlite_orm types a column of a compound CTE by the driving arm alone, so an arm after it of a wider
 // arithmetic type was read back narrowed: `a > 1 UNION SELECT 2` read the 2 as `true` and `1 UNION
 // SELECT a + 0.5` the 7.5 as 7 (card 753). The driving arm gives such a column as `ifnull<T>(expr,

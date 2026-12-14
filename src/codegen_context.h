@@ -422,7 +422,7 @@ namespace sqlite2orm {
         /**
          *  Set by the WITH generator with the driving SELECT of a compound CTE body and taken by
          *  that select: the value type of each of its NULL columns the CTE reads back as the
-         *  `std::optional` of, nullopt for the rest (`cteDrivingNullColumnCppTypes`).
+         *  `std::optional` of, nullopt for the rest (`CteDrivingNullColumns::cppTypes`).
          */
         std::vector<std::optional<std::string>> pendingCteDrivingNullColumnCppTypes;
         /**

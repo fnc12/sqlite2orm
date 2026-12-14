@@ -2049,6 +2049,44 @@ TEST_CASE("runtime: a column of a compound CTE reads back the rows of the arms a
                                                                       "NULL,1"});
 }
 
+// A column of a compound CTE whose driving arm is a NULL read every row back as `nullptr` where the arms
+// after it were a call sqlite_orm types an `std::unique_ptr`, a COALESCE or a NULLIF, a blob literal or a
+// column of an earlier such CTE (card 769). Expected rows checked against sqlite3 3.51 over
+// `leftJoinSchema`.
+TEST_CASE("runtime: a column of a compound CTE reads back the values of calls, blobs and earlier CTE columns "
+          "after a NULL driving arm") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT max(x) FROM u) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT min(y) FROM u) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT sum(a) FROM t) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT abs(a) FROM t) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT sum(x) FROM u UNION ALL SELECT 2.5) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT nullif(a, 0) FROM t) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT coalesce(b, 'd') FROM t) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT coalesce(a, 5) FROM t) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT x'41') SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT 'q'), d AS (SELECT NULL AS w UNION ALL SELECT v FROM c) "
+               "SELECT w FROM d;"),
+        lastOf("WITH c AS (SELECT NULL AS v UNION ALL SELECT x FROM u), d AS (SELECT NULL AS w UNION ALL SELECT v "
+               "FROM c) SELECT w FROM d;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,3",
+                                                                      "NULL,yy",
+                                                                      "NULL,7",
+                                                                      "NULL,NULL,7",
+                                                                      "NULL,3,2.5",
+                                                                      "NULL,NULL,7",
+                                                                      "NULL,d,xyz",
+                                                                      "NULL,5,7",
+                                                                      "NULL,x'41'",
+                                                                      "NULL,NULL,q",
+                                                                      "NULL,NULL,3"});
+}
+
 // A column of a compound CTE read an arm of a wider arithmetic type than the driving arm back narrowed,
 // through the type of the driving arm: `a > 1 UNION SELECT 2` read the 2 as `true` (card 753). Expected
 // rows checked against sqlite3 3.51 over `leftJoinSchema`.

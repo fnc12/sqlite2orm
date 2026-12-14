@@ -377,11 +377,16 @@ namespace sqlite2orm {
         }
 
         /**
-         *  The type an arm of a compound CTE body reads `expression` back through, typed over the
-         *  arm's own FROM as the widening of a compound the caller reads types it (`armRowCppType`).
+         *  What `answer` says of `expression` in an arm of a compound CTE body, its references
+         *  resolved over the arm's own FROM as the widening of a compound the caller reads resolves
+         *  them. An arm with no FROM names no scope, and its references are read over the one the
+         *  context stands in.
          */
-        std::optional<std::string>
-        cteBodyArmCppType(const SelectNode& arm, const AstNode& expression, const CodeGeneratorContext& context) {
+        template<class Answer>
+        std::optional<std::string> answerOverCteBodyArm(const SelectNode& arm,
+                                                        const AstNode& expression,
+                                                        const CodeGeneratorContext& context,
+                                                        const Answer& answer) {
             std::optional<SelectScopeColumns> scope;
             ReferencedColumnResolver resolveColumn = [&context](const AstNode& argument) {
                 return context.findReferencedColumn(argument);
@@ -390,7 +395,81 @@ namespace sqlite2orm {
                 scope.emplace(arm, context);
                 resolveColumn = scope->fieldResolver();
             }
-            return armRowCppType(expression, resolveColumn, context);
+            return answer(expression, resolveColumn);
+        }
+
+        /**
+         *  The type an arm of a compound CTE body reads `expression` back through, typed over the
+         *  arm's own FROM as the widening of a compound the caller reads types it (`armRowCppType`).
+         */
+        std::optional<std::string>
+        cteBodyArmCppType(const SelectNode& arm, const AstNode& expression, const CodeGeneratorContext& context) {
+            return answerOverCteBodyArm(
+                arm,
+                expression,
+                context,
+                [&context](const AstNode& armExpression, const ReferencedColumnResolver& resolveColumn) {
+                    return armRowCppType(armExpression, resolveColumn, context);
+                });
+        }
+
+        /**
+         *  The type of the value SQLite computes for `expression` in an arm of a compound CTE body,
+         *  the value type of an `std::optional`, where a column the driving arm gives a NULL reads it
+         *  back: the type the arm reads it back through (`armRowCppType`), and where the arm names
+         *  none the value a call sqlite_orm types an `std::unique_ptr` holds — `max(x)` over an
+         *  INTEGER `x` is an `int64_t` —, the one a COALESCE, IFNULL or NULLIF reduces its arguments
+         *  to — `coalesce(z, 'd')` over a TEXT `z` is an `std::string` —, the `std::vector<char>` of
+         *  a blob literal, and the one result column of a scalar subquery. A NULL is an
+         *  `std::nullptr_t`.
+         */
+        std::optional<std::string> armNullColumnValueCppType(const AstNode& expression,
+                                                             const ReferencedColumnResolver& resolveColumn,
+                                                             const CodeGeneratorContext& context) {
+            if (std::optional<std::string> cppType = armRowCppType(expression, resolveColumn, context)) {
+                return std::string(optionalValueCppType(*cppType).value_or(*cppType));
+            }
+            const AstNode& generatedNode = generatedOperandNode(expression);
+            if (dynamic_cast<const BlobLiteralNode*>(&generatedNode)) {
+                return "std::vector<char>";
+            }
+            if (auto* subquery = dynamic_cast<const SubqueryNode*>(&generatedNode)) {
+                return answerOverScalarSubquery(
+                    *subquery,
+                    resolveColumn,
+                    context,
+                    std::optional<std::string>(),
+                    [&](const AstNode& nestedColumn, const ReferencedColumnResolver& nestedResolver) {
+                        return armNullColumnValueCppType(nestedColumn, nestedResolver, context);
+                    });
+            }
+            auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedNode);
+            if (!functionCall) {
+                return std::nullopt;
+            }
+            if (std::string valueType = uniquePointerCallValueType(*functionCall, resolveColumn); !valueType.empty()) {
+                return valueType;
+            }
+            if (std::string valueType = functionCallReducedValueType(*functionCall, resolveColumn);
+                !valueType.empty()) {
+                return valueType;
+            }
+            return std::nullopt;
+        }
+
+        /**
+         *  `armNullColumnValueCppType` of `expression` in an arm of a compound CTE body, typed over
+         *  the arm's own FROM.
+         */
+        std::optional<std::string>
+        cteBodyArmNullCppType(const SelectNode& arm, const AstNode& expression, const CodeGeneratorContext& context) {
+            return answerOverCteBodyArm(
+                arm,
+                expression,
+                context,
+                [&context](const AstNode& armExpression, const ReferencedColumnResolver& resolveColumn) {
+                    return armNullColumnValueCppType(armExpression, resolveColumn, context);
+                });
         }
 
         /**
@@ -439,19 +518,20 @@ namespace sqlite2orm {
 
     }  // namespace
 
-    std::vector<std::optional<std::string>> cteDrivingNullColumnCppTypes(const CompoundSelectNode& compoundNode,
-                                                                         const CodeGeneratorContext& context) {
+    CteDrivingNullColumns cteDrivingNullColumns(const CompoundSelectNode& compoundNode,
+                                                const CodeGeneratorContext& context) {
+        CteDrivingNullColumns nullColumns;
         const auto armsAndColumns = cteBodyArmColumns(compoundNode, context);
         if (!armsAndColumns) {
-            return {};
+            return nullColumns;
         }
         const auto& [arms, armColumns] = *armsAndColumns;
         const size_t columnCount = armColumns.front().size();
         std::vector<std::optional<std::string>> nullColumnCppTypes(columnCount);
         bool typesSomeColumn = false;
         for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
-            if (!dynamic_cast<const NullLiteralNode*>(
-                    &generatedOperandNode(*armColumns.front().at(columnIndex).expression))) {
+            const AstNode& drivingValue = generatedOperandNode(*armColumns.front().at(columnIndex).expression);
+            if (!dynamic_cast<const NullLiteralNode*>(&drivingValue)) {
                 continue;
             }
             // The arms after the driving one are typed over their own FROM, as the widening of a
@@ -459,29 +539,35 @@ namespace sqlite2orm {
             // type named leaves the `nullptr` as written.
             std::vector<std::optional<std::string>> valueCppTypes;
             bool everyArmTyped = true;
-            for (size_t armIndex = 1; armIndex < arms.size() && everyArmTyped; ++armIndex) {
+            for (size_t armIndex = 1; armIndex < arms.size(); ++armIndex) {
                 const std::optional<std::string> cppType =
-                    cteBodyArmCppType(*arms[armIndex], *armColumns[armIndex].at(columnIndex).expression, context);
-                everyArmTyped = cppType.has_value();
-                if (cppType && *cppType != kNullCppType) {
-                    valueCppTypes.emplace_back(optionalValueCppType(*cppType).value_or(*cppType));
+                    cteBodyArmNullCppType(*arms[armIndex], *armColumns[armIndex].at(columnIndex).expression, context);
+                everyArmTyped = everyArmTyped && cppType.has_value();
+                if (!cppType || *cppType != kNullCppType) {
+                    valueCppTypes.push_back(cppType);
                 }
             }
-            if (!everyArmTyped || valueCppTypes.empty()) {
+            if (valueCppTypes.empty()) {
                 continue;
             }
-            const bool sameTypeEverywhere =
-                std::all_of(valueCppTypes.begin(), valueCppTypes.end(), [&](const auto& cppType) {
-                    return cppType == valueCppTypes.front();
-                });
-            nullColumnCppTypes[columnIndex] =
-                sameTypeEverywhere ? valueCppTypes.front() : commonArithmeticCppType(valueCppTypes);
-            typesSomeColumn = typesSomeColumn || nullColumnCppTypes[columnIndex].has_value();
+            if (everyArmTyped) {
+                const bool sameTypeEverywhere =
+                    std::all_of(valueCppTypes.begin(), valueCppTypes.end(), [&](const auto& cppType) {
+                        return cppType == valueCppTypes.front();
+                    });
+                nullColumnCppTypes[columnIndex] =
+                    sameTypeEverywhere ? valueCppTypes.front() : commonArithmeticCppType(valueCppTypes);
+            }
+            if (nullColumnCppTypes[columnIndex]) {
+                typesSomeColumn = true;
+            } else {
+                nullColumns.untypedNulls.push_back(&drivingValue);
+            }
         }
-        if (!typesSomeColumn) {
-            return {};
+        if (typesSomeColumn) {
+            nullColumns.cppTypes = std::move(nullColumnCppTypes);
         }
-        return nullColumnCppTypes;
+        return nullColumns;
     }
 
     std::vector<std::optional<std::string>> cteDrivingWidenedColumnCppTypes(const CompoundSelectNode& compoundNode,
@@ -532,7 +618,7 @@ namespace sqlite2orm {
         bool widensSomeColumn = false;
         for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
             // A column the driving arm reads is named by its member, which no widening keeps, and
-            // a NULL it gives is typed by the arms after it already (`cteDrivingNullColumnCppTypes`).
+            // a NULL it gives is typed by the arms after it already (`cteDrivingNullColumns`).
             // A CAST gives the column of the CTE the affinity of its type, which IFNULL would drop:
             // `CAST(a AS INTEGER) UNION ALL SELECT 2.5` answers `v = '7'` for the 7 only with it.
             const AstNode& drivingValue = generatedOperandNode(*armColumns.front().at(columnIndex).expression);

@@ -67,17 +67,35 @@ namespace sqlite2orm {
      */
     std::vector<ResultColumnWidening> compoundSelectResultWidening(const CompoundSelectNode& compoundNode,
                                                                    const CodeGeneratorContext& context);
+    /** What `cteDrivingNullColumns` answers. */
+    struct CteDrivingNullColumns {
+        /**
+         *  The value type each column of a compound CTE body is read back as where its driving arm
+         *  is a NULL, nullopt for every other column. sqlite_orm types a column of a CTE by the
+         *  driving arm alone, so `WITH c AS (SELECT NULL AS v UNION ALL SELECT 'q')` read `nullptr`
+         *  for the `std::nullptr_t` of `select(nullptr >>= c__v)` and lost the 'q' (card 757). The
+         *  type is the one the values of the arms after it share, an `std::optional` taken by its
+         *  value, or the widest of their arithmetic types; the driving arm reads the NULL as the
+         *  `std::optional` of it. Empty where no column is so typed.
+         */
+        std::vector<std::optional<std::string>> cppTypes;
+        /**
+         *  The NULLs of the driving arm left `nullptr` although an arm after it gives that column a
+         *  value: an arm whose value has no type named here, arms of no common type
+         *  (`SELECT NULL UNION ALL SELECT a FROM t UNION ALL SELECT 'q'`). The column reads
+         *  `nullptr` on every row (card 769).
+         */
+        std::vector<const AstNode*> untypedNulls;
+    };
     /**
-     *  The value type each column of a compound CTE body is read back as where its driving arm is
-     *  a NULL, nullopt for every other column. sqlite_orm types a column of a CTE by the driving
-     *  arm alone, so `WITH c AS (SELECT NULL AS v UNION ALL SELECT 'q')` read `nullptr` for
-     *  the `std::nullptr_t` of `select(nullptr >>= c__v)` and lost the 'q' (card 757). The type is
-     *  the one the arms after it share, an `std::optional` taken by its value, or the widest of
-     *  their arithmetic types; the driving arm reads the NULL as the `std::optional` of it. Empty
-     *  where no column is so typed: an arm with no type named, arms of no common type.
+     *  The columns of a compound CTE body whose driving arm is a NULL. An arm after it is typed by
+     *  the value SQLite computes there: `max(x)` over an INTEGER `x`, which sqlite_orm types an
+     *  `std::unique_ptr`, is an `int64_t`, `coalesce(z, 'd')` over a TEXT `z` an `std::string`, a
+     *  blob literal an `std::vector<char>`, and a column of an earlier CTE whose driving arm is a
+     *  NULL so typed the type it is read back as (card 769).
      */
-    std::vector<std::optional<std::string>> cteDrivingNullColumnCppTypes(const CompoundSelectNode& compoundNode,
-                                                                         const CodeGeneratorContext& context);
+    CteDrivingNullColumns cteDrivingNullColumns(const CompoundSelectNode& compoundNode,
+                                                const CodeGeneratorContext& context);
     /**
      *  The type each column of a compound CTE body is read back as where its driving arm computes
      *  it as a narrower arithmetic type than an arm after it, nullopt for every other column.
@@ -86,7 +104,7 @@ namespace sqlite2orm {
      *  of the `bool` comparison, and `SELECT 1 AS v UNION SELECT a + 0.5` the 7.5 as the 7 of the
      *  `int` literal (card 753). The type is the widest of the arithmetic types of the arms, the
      *  `std::optional` of it where the driving arm is one. A column the driving arm reads is named
-     *  by its member and left alone, and so is a NULL there (`cteDrivingNullColumnCppTypes`). Empty
+     *  by its member and left alone, and so is a NULL there (`cteDrivingNullColumns`). Empty
      *  where no column is widened: an arm with no type named, arms of no arithmetic type.
      */
     std::vector<std::optional<std::string>> cteDrivingWidenedColumnCppTypes(const CompoundSelectNode& compoundNode,

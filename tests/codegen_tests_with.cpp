@@ -3581,10 +3581,6 @@ TEST_CASE("codegen: a column of a compound CTE is widened to the widest arithmet
             prefix + aliasN +
                 "auto rows = storage.with_recursive(cte<cte_0>(\"n\").as(union_all(select(1 >>= c__n), "
                 "select(column<cte_0>(c__n) + 1, where(column<cte_0>(c__n) < 3)))), select(column<cte_0>(c__n)));");
-    REQUIRE(lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT 2.5) SELECT v FROM c;") ==
-            prefix + aliasV +
-                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(cast<int64_t>(&T::a) >>= c__v), "
-                "select(2.5))), select(as_optional(column<cte_0>(c__v))));");
     REQUIRE(lastOf("WITH c AS (SELECT a + 1 AS v FROM t UNION ALL SELECT 0.5 FROM t) SELECT v FROM c;") ==
             prefix + aliasV +
                 "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(c(&T::a) + 1 >>= c__v), "
@@ -3612,6 +3608,92 @@ TEST_CASE("codegen: a column of a compound CTE is widened to the widest arithmet
                 "1 into 1.0 for whatever reads the CTE; a column or a CAST, which give the column of the CTE an "
                 "affinity, is left as written.",
                 SourceLocation{1, 19},
+                1}});
+}
+
+// A column the driving arm of a compound CTE gives as a column reference is named by its member, and
+// sqlite_orm types `column<cte_0>(&T::id)` by that member whatever the body gives; a CAST gives the column
+// of the CTE an affinity IFNULL would drop: `id AS v UNION ALL SELECT 2.5` read the 2.5 back as 2 (card 771).
+// The body is left as written, and the result columns the caller reads — of the outer select, of the
+// arms of an outer compound, of a star spelled out, through a later CTE reading the column — read it as
+// `ifnull<T>(column, nullptr)`; a WHERE keeps the column itself. A driving arm sqlite_orm types by a
+// reduction of its own, `coalesce(a, 1)` or `abs(a)`, is typed by its value and widened in the body.
+TEST_CASE("codegen: a column reference or a CAST driving a compound CTE is widened where the CTE is read") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const std::string aliasV = "constexpr auto c__v = colalias_a{};\n";
+    REQUIRE(lastOf("WITH c AS (SELECT id AS v FROM t UNION ALL SELECT 2.5 FROM t) SELECT v FROM c;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(&T::id), select(2.5, from<T>()))), "
+                     "select(ifnull<std::optional<double>>(column<cte_0>(&T::id), nullptr)));");
+    REQUIRE(lastOf("WITH c AS (SELECT t.a AS v FROM t UNION ALL SELECT 2.5 FROM t) SELECT c.v FROM c;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(&T::a), select(2.5, from<T>()))), "
+                     "select(ifnull<std::optional<double>>(column<cte_0>(&T::a), nullptr)));");
+    REQUIRE(lastOf("WITH c AS (SELECT a AS v FROM t UNION ALL SELECT a + 0.5 FROM t) SELECT v FROM c WHERE v = '7';") ==
+            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(&T::a), select(c(&T::a) + 0.5))), "
+                     "select(ifnull<std::optional<double>>(column<cte_0>(&T::a), nullptr), "
+                     "where(column<cte_0>(&T::a) == \"7\")));");
+    REQUIRE(lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT 2.5) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(cast<int64_t>(&T::a) >>= c__v), "
+                "select(2.5))), select(as_optional(ifnull<double>(column<cte_0>(c__v), nullptr))));");
+    REQUIRE(lastOf("WITH c AS (SELECT a AS v, id FROM t UNION ALL SELECT 2.5, id FROM t) SELECT v, id FROM c;") ==
+            prefix +
+                "auto rows = storage.with(cte<cte_0>().as(union_all(select(columns(&T::a, &T::id)), "
+                "select(columns(2.5, &T::id)))), select(columns(ifnull<std::optional<double>>(column<cte_0>(&T::a), "
+                "nullptr), column<cte_0>(&T::id))));");
+    REQUIRE(lastOf("WITH c AS (SELECT a AS v FROM t UNION ALL SELECT 2.5 FROM t) SELECT * FROM c;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(&T::a), select(2.5, from<T>()))), "
+                     "select(ifnull<std::optional<double>>(column<cte_0>(&T::a), nullptr)));");
+    REQUIRE(lastOf("WITH c AS (SELECT a AS v FROM t UNION ALL SELECT 2.5 FROM t) SELECT v FROM c UNION ALL "
+                   "SELECT 0.5;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(&T::a), select(2.5, from<T>()))), "
+                     "select(union_all(select(ifnull<std::optional<double>>(column<cte_0>(&T::a), nullptr)), "
+                     "select(0.5))));");
+    REQUIRE(lastOf("WITH c AS (SELECT id AS v FROM t UNION ALL SELECT 2.5 FROM t), d AS (SELECT v FROM c) "
+                   "SELECT v FROM d;") ==
+            prefix + "using cte_1 = decltype(2_ctealias);\n"
+                     "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(union_all(select(&T::id), select(2.5, "
+                     "from<T>()))), cte<cte_1>().as(select(column<cte_0>(&T::id)))), "
+                     "select(ifnull<std::optional<double>>(column<cte_1>(&T::id), nullptr)));");
+    REQUIRE(lastOf("WITH RECURSIVE c(n) AS (SELECT id FROM t UNION ALL SELECT n + 0.5 FROM c WHERE n < 2) "
+                   "SELECT n FROM c;") ==
+            prefix + "constexpr auto c__n = colalias_a{};\n"
+                     "auto rows = storage.with_recursive(cte<cte_0>(\"n\").as(union_all(select(&T::id >>= c__n), "
+                     "select(column<cte_0>(c__n) + 0.5, where(column<cte_0>(c__n) < 2)))), "
+                     "select(ifnull<std::optional<double>>(column<cte_0>(c__n), nullptr)));");
+    REQUIRE(lastOf("WITH c AS (SELECT id AS v FROM t UNION ALL SELECT 1 FROM t) SELECT v FROM c;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>().as(union_all(select(&T::id), select(1, from<T>()))), "
+                     "select(column<cte_0>(&T::id)));");
+    REQUIRE(lastOf("WITH c AS (SELECT coalesce(a, 1) AS v FROM t UNION ALL SELECT 2.5 FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(ifnull<std::optional<double>>("
+                "coalesce(&T::a, 1), nullptr) >>= c__v), select(2.5, from<T>()))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT abs(a) AS v FROM t UNION ALL SELECT 2.5 FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(ifnull<std::optional<double>>("
+                "sqlite_orm::abs(&T::a), nullptr) >>= c__v), select(2.5, from<T>()))), "
+                "select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT coalesce(a, 1) AS v FROM t UNION ALL SELECT 2 FROM t) SELECT v FROM c;") ==
+            prefix + aliasV +
+                "auto rows = storage.with(cte<cte_0>(\"v\").as(union_all(select(coalesce(&T::a, 1) >>= c__v), "
+                "select(2, from<T>()))), select(column<cte_0>(c__v)));");
+    // The hint explains the widening at the column the caller reads.
+    REQUIRE(generateLastOfBatch(std::string(tables) +
+                                "WITH c AS (SELECT id AS v FROM t UNION ALL SELECT 2.5 FROM t) SELECT v FROM c;")
+                .comments ==
+            std::vector<CodegenComment>{CodegenComment{
+                "This column of a compound CTE is read back as `ifnull<T>(column, nullptr)`, T the widest "
+                "arithmetic type the arms of the column come out as: its driving arm gives it as a column "
+                "reference or a CAST, which sqlite_orm types by that column (`id AS v UNION ALL SELECT 2.5` read "
+                "the 2.5 back as 2), and IFNULL there would drop the affinity the column of the CTE takes from it. "
+                "Written where the row is read, IFNULL with a NULL fallback answers the value unchanged, its NULL "
+                "included.",
+                SourceLocation{1, 206},
                 1}});
 }
 

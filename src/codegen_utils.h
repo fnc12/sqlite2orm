@@ -149,6 +149,8 @@ namespace sqlite2orm {
     extern const std::string kCommentInt64LiteralResultCast;
     extern const std::string kCommentCompoundCommonTypeCast;
     extern const std::string kCommentCteCompoundWidenedColumn;
+    extern const std::string kCommentCteCompoundLiteralAffinityArithmetic;
+    extern const std::string kCommentCteCompoundLiteralAffinityNullCast;
     extern const std::string kCommentCteCompoundReadBackColumn;
     extern const std::string kCommentExistsResultCast;
     extern const std::string kCommentExistsOperandCast;

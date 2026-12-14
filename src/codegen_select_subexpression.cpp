@@ -328,8 +328,40 @@ namespace sqlite2orm {
                 this->context.recordComment(sourceSpanComment(kCommentExistsResultCast, columnExpression));
                 return "cast<bool>(" + expr + ")";
             }
+            // A literal of a compound CTE body keeps the affinity of the column of the CTE in a
+            // form of its own (`CteDrivingWidenedColumns::literalArms`), which a CAST the widening
+            // below writes keeps as well.
+            auto keepingCteColumnAffinity = [&](std::string code) {
+                const CteBodyLiteralArms& literalArms = this->context.cteBodyLiteralArms;
+                if (!cteBodySelect || code.empty()) {
+                    return code;
+                }
+                if (literalArms.arithmetic.count(&columnExpression)) {
+                    this->context.recordComment(
+                        sourceSpanComment(kCommentCteCompoundLiteralAffinityArithmetic, columnExpression));
+                    return "c(" + code + ") + 0";
+                }
+                if (const auto nullCast = literalArms.nullCasts.find(&columnExpression);
+                    nullCast != literalArms.nullCasts.end()) {
+                    this->context.recordComment(
+                        sourceSpanComment(kCommentCteCompoundLiteralAffinityNullCast, columnExpression));
+                    return "cast<" + nullCast->second + ">(" + code + ")";
+                }
+                if (literalArms.blobs.count(&columnExpression)) {
+                    appendUniqueWarnings(
+                        subWarnings,
+                        {sourceSpanWarning(
+                            "blob literal in an arm of a compound CTE after a column of a numeric affinity: sqlite_orm "
+                            "binds it, and a bound parameter in an arm takes that affinity away in sqlite3 3.45 and "
+                            "later, where the blob literal keeps it (`CAST(a AS INTEGER) AS v UNION ALL SELECT x'01'` "
+                            "then answers `v = '7'` with no row); a CAST or an arithmetic result would turn the blob "
+                            "into a number, so the arm is left bound",
+                            columnExpression)});
+                }
+                return code;
+            };
             if (colIndex >= widenedResultColumns.size()) {
-                return expr;
+                return keepingCteColumnAffinity(expr);
             }
             if (auto warning = selectResultDoublePrecisionWarning(columnExpression)) {
                 appendUniqueWarnings(subWarnings, {std::move(*warning)});
@@ -342,6 +374,7 @@ namespace sqlite2orm {
             }
             const ResultColumnWidening& widening = widenedResultColumns[colIndex];
             std::string widened = expr;
+            bool castsArm = false;
             if (!cteBodySelect && !widened.empty()) {
                 if (const auto readBackCppType = resultColumnReadBackCppType(this->context, columnExpression)) {
                     widened = "ifnull<" + *readBackCppType + ">(" + widened + ", nullptr)";
@@ -349,10 +382,12 @@ namespace sqlite2orm {
             }
             if (widening.integerCast) {
                 widened = "cast<int64_t>(" + widened + ")";
+                castsArm = true;
                 this->context.recordComment(sourceSpanComment(kCommentBitwiseResultCast, columnExpression));
             } else if (std::find(widening.integerCastArms.begin(), widening.integerCastArms.end(), &selectNode) !=
                        widening.integerCastArms.end()) {
                 widened = "cast<int64_t>(" + widened + ")";
+                castsArm = true;
                 const bool int64Literal =
                     generatedValueCppType(columnExpression) == GeneratedValueCppType::integer64Literal;
                 this->context.recordComment(
@@ -363,6 +398,10 @@ namespace sqlite2orm {
                 widening.commonCastArms.end()) {
                 widened = "cast<" + widening.commonCastCppType + ">(" + widened + ")";
                 this->context.recordComment(sourceSpanComment(kCommentCompoundCommonTypeCast, columnExpression));
+                castsArm = true;
+            }
+            if (!castsArm) {
+                widened = keepingCteColumnAffinity(std::move(widened));
             }
             const bool asOptionalArm =
                 std::find(widening.asOptionalArms.begin(), widening.asOptionalArms.end(), &selectNode) !=

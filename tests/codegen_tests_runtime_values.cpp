@@ -2167,6 +2167,78 @@ TEST_CASE("runtime: a column reference driving a compound CTE reads back the val
                                                                       "7"});
 }
 
+// A literal arm of a compound CTE whose driving arm is a column reference or a CAST of an arithmetic
+// type took the affinity of the column away: sqlite_orm binds the literal, and sqlite3 3.45 and later
+// give the column no affinity beside a bare bound parameter, so `v = '7'` found no row (card 772). The
+// sqlite3 3.37 of a local build keeps the affinity either way; CI runs 3.45. Expected rows checked
+// against sqlite3 3.51 and the generated code against the 3.45.1 amalgamation over `leftJoinSchema`.
+TEST_CASE("runtime: a literal arm of a compound CTE keeps the affinity of its driving column") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT 2.5) "
+               "SELECT count(*) FROM c WHERE v = '7';"),
+        lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION SELECT 3 FROM t UNION SELECT TRUE) "
+               "SELECT count(*) FROM c WHERE v = '7';"),
+        lastOf("WITH c AS (SELECT CAST(a AS REAL) AS v FROM t UNION ALL SELECT -2.5 UNION ALL SELECT 3000000000) "
+               "SELECT count(*) FROM c WHERE v = '7';"),
+        lastOf("WITH c AS (SELECT a AS v FROM t UNION ALL SELECT 2.5) SELECT count(*) FROM c WHERE v = '7';"),
+        lastOf("WITH c AS (SELECT id AS v FROM t UNION ALL SELECT 2.5 FROM t) SELECT count(*) FROM c WHERE v = '2';"),
+        lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v, b FROM t UNION ALL SELECT 2.5, 'z') "
+               "SELECT count(*) FROM c WHERE v = '7';"),
+        lastOf("WITH RECURSIVE c(n) AS (SELECT CAST(a AS INTEGER) FROM t UNION ALL SELECT 2.5 FROM c WHERE n < 2) "
+               "SELECT count(*) FROM c WHERE n = '7';"),
+        lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT 2.5), d AS (SELECT v FROM c) "
+               "SELECT count(*) FROM d WHERE v = '7';"),
+        lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT 2.5) SELECT v FROM c;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) ==
+            std::vector<std::string>{"1", "1", "1", "1", "1", "1", "1", "1", "NULL,7,2.5"});
+}
+
+// The rows of a literal arm of such a CTE are compared with the value of the arm, which has no affinity in
+// SQLite: `SELECT 3` matches no `v = '3'`. A CAST of the literal to its own type kept the affinity of the
+// column and gave the arm one too, so the literal rows matched; `c(literal) + 0` keeps the column's and
+// gives the arm none. A NULL arm is cast to the type of the driving arm, which keeps the affinity and
+// matches nothing (card 772). Expected rows checked against sqlite3 3.51, the generated code against the
+// 3.45.1 amalgamation over `leftJoinSchema`.
+TEST_CASE("runtime: a literal arm of a compound CTE compares with no affinity of its own") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT 2.5) "
+               "SELECT count(*) FROM c WHERE v = '2.5';"),
+        lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT 3) "
+               "SELECT count(*) FROM c WHERE v = '3';"),
+        lastOf(
+            "WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION SELECT 3) SELECT count(*) FROM c WHERE v = '3';"),
+        lastOf("WITH c AS (SELECT a AS v FROM t UNION ALL SELECT 3) SELECT count(*) FROM c WHERE v = '3';"),
+        lastOf("WITH c AS (SELECT id AS v FROM t UNION ALL SELECT 3) SELECT count(*) FROM c WHERE v IN ('3', '7');"),
+        lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT TRUE) "
+               "SELECT count(*) FROM c WHERE v = '1';"),
+        lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t INTERSECT SELECT 7) "
+               "SELECT count(*) FROM c WHERE v = '7';"),
+        lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT 3), d AS (SELECT v FROM c) "
+               "SELECT count(*) FROM d WHERE v = '3';"),
+        lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT NULL) "
+               "SELECT count(*) FROM c WHERE v = '7';"),
+        lastOf("WITH c AS (SELECT CAST(a AS REAL) AS v FROM t UNION ALL SELECT NULL UNION ALL SELECT 3) "
+               "SELECT count(*) FROM c WHERE v = '7';"),
+        lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v, b AS w FROM t UNION ALL SELECT 3, NULL) "
+               "SELECT count(*) FROM c WHERE v = '3' OR v = '7';"),
+        lastOf("WITH c AS (SELECT CAST(a AS INTEGER) AS v FROM t UNION ALL SELECT 9223372036854775807) "
+               "SELECT v FROM c WHERE v > 8;"),
+        lastOf("WITH c AS (SELECT id AS v FROM t UNION ALL SELECT NULL) SELECT v FROM c;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) ==
+            std::vector<
+                std::string>{"0", "0", "0", "0", "0", "0", "0", "0", "1", "1", "1", "9223372036854775807", "1,2,NULL"});
+}
+
 // A literal column of a compound CTE an arm computing a NULL reads into read the NULL back as 0 or ""
 // through the type of the first arm (card 759). Expected rows checked against sqlite3 3.51 over
 // `leftJoinSchema`.

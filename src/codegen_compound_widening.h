@@ -3,6 +3,8 @@
 #include <sqlite2orm/ast.h>
 #include <sqlite2orm/result_column_widening.h>
 
+#include "cte_body_literal_arms.h"
+
 #include <optional>
 #include <string>
 #include <vector>
@@ -113,6 +115,11 @@ namespace sqlite2orm {
          *  widened.
          */
         std::vector<std::optional<std::string>> readBackCppTypes;
+        /**
+         *  The literals of the arms after a driving arm that gives its column a numeric affinity —
+         *  a column reference or a CAST of an arithmetic type — in the form that keeps it there.
+         */
+        CteBodyLiteralArms literalArms;
     };
     /**
      *  The type each column of a compound CTE body is read back as where its driving arm computes

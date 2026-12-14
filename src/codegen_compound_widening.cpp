@@ -662,6 +662,7 @@ namespace sqlite2orm {
             }
         }
         const CodeGeneratorContext& armContext = recursiveContext ? *recursiveContext : context;
+        CteDrivingWidenedColumns widenedColumns;
         std::vector<std::optional<std::string>> widenedColumnCppTypes(columnCount);
         std::vector<std::optional<std::string>> readBackColumnCppTypes(columnCount);
         bool widensSomeColumn = false;
@@ -679,6 +680,21 @@ namespace sqlite2orm {
             const bool keepsAffinity = dynamic_cast<const ColumnRefNode*>(&drivingValue) ||
                                        dynamic_cast<const QualifiedColumnRefNode*>(&drivingValue) ||
                                        dynamic_cast<const CastNode*>(&drivingValue);
+            // A literal arm after one of an arithmetic type keeps that affinity only as a CAST: a
+            // bare bound parameter there drops it in sqlite3 3.45 and later (card 772). A text or
+            // blob column loses it to the numeric literal SQLite reads in its place all the same.
+            const std::string_view drivingValueCppType =
+                optionalValueCppType(*drivingCppType).value_or(*drivingCppType);
+            if (keepsAffinity && drivingValueCppType != "std::string" && drivingValueCppType != "std::vector<char>") {
+                for (size_t armIndex = 1; armIndex < arms.size(); ++armIndex) {
+                    const AstNode& armValue = *armColumns[armIndex].at(columnIndex).expression;
+                    const std::optional<std::string> literalCppType = literalArmCppType(armValue);
+                    if (literalCppType && *literalCppType != "std::string" &&
+                        generatesBoundValue(generatedOperandNode(armValue))) {
+                        widenedColumns.affinityCastLiterals.emplace(&armValue, *literalCppType);
+                    }
+                }
+            }
             // The arms after it are typed by the values SQLite computes for them over their own
             // FROM; a NULL arm takes any type, and an arm with no type named, or one of no
             // arithmetic type, leaves the column as written.
@@ -718,7 +734,6 @@ namespace sqlite2orm {
                 }
             }
         }
-        CteDrivingWidenedColumns widenedColumns;
         if (widensSomeColumn) {
             widenedColumns.cppTypes = std::move(widenedColumnCppTypes);
         }

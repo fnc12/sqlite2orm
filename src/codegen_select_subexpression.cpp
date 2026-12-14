@@ -328,8 +328,22 @@ namespace sqlite2orm {
                 this->context.recordComment(sourceSpanComment(kCommentExistsResultCast, columnExpression));
                 return "cast<bool>(" + expr + ")";
             }
+            // A literal of a compound CTE body keeps the affinity of the column of the CTE as a
+            // CAST to its own type (`CteDrivingWidenedColumns::affinityCastLiterals`), which a CAST
+            // the widening below writes keeps as well.
+            const auto affinityCastIterator = cteBodySelect
+                                                  ? this->context.cteBodyAffinityCastLiterals.find(&columnExpression)
+                                                  : this->context.cteBodyAffinityCastLiterals.end();
+            auto keepingCteColumnAffinity = [&](std::string code) {
+                if (affinityCastIterator == this->context.cteBodyAffinityCastLiterals.end() || code.empty()) {
+                    return code;
+                }
+                this->context.recordComment(
+                    sourceSpanComment(kCommentCteCompoundLiteralAffinityCast, columnExpression));
+                return "cast<" + affinityCastIterator->second + ">(" + code + ")";
+            };
             if (colIndex >= widenedResultColumns.size()) {
-                return expr;
+                return keepingCteColumnAffinity(expr);
             }
             if (auto warning = selectResultDoublePrecisionWarning(columnExpression)) {
                 appendUniqueWarnings(subWarnings, {std::move(*warning)});
@@ -342,6 +356,7 @@ namespace sqlite2orm {
             }
             const ResultColumnWidening& widening = widenedResultColumns[colIndex];
             std::string widened = expr;
+            bool castsArm = false;
             if (!cteBodySelect && !widened.empty()) {
                 if (const auto readBackCppType = resultColumnReadBackCppType(this->context, columnExpression)) {
                     widened = "ifnull<" + *readBackCppType + ">(" + widened + ", nullptr)";
@@ -349,10 +364,12 @@ namespace sqlite2orm {
             }
             if (widening.integerCast) {
                 widened = "cast<int64_t>(" + widened + ")";
+                castsArm = true;
                 this->context.recordComment(sourceSpanComment(kCommentBitwiseResultCast, columnExpression));
             } else if (std::find(widening.integerCastArms.begin(), widening.integerCastArms.end(), &selectNode) !=
                        widening.integerCastArms.end()) {
                 widened = "cast<int64_t>(" + widened + ")";
+                castsArm = true;
                 const bool int64Literal =
                     generatedValueCppType(columnExpression) == GeneratedValueCppType::integer64Literal;
                 this->context.recordComment(
@@ -363,6 +380,10 @@ namespace sqlite2orm {
                 widening.commonCastArms.end()) {
                 widened = "cast<" + widening.commonCastCppType + ">(" + widened + ")";
                 this->context.recordComment(sourceSpanComment(kCommentCompoundCommonTypeCast, columnExpression));
+                castsArm = true;
+            }
+            if (!castsArm) {
+                widened = keepingCteColumnAffinity(std::move(widened));
             }
             const bool asOptionalArm =
                 std::find(widening.asOptionalArms.begin(), widening.asOptionalArms.end(), &selectNode) !=

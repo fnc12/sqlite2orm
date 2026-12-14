@@ -432,6 +432,12 @@ namespace sqlite2orm {
          */
         std::vector<std::optional<std::string>> pendingCteDrivingWidenedColumnCppTypes;
         /**
+         *  Set by the WITH generator for the whole of a compound CTE body: the literals of its arms
+         *  each arm gives as `cast<T>(literal)` to keep the affinity of the column of the CTE
+         *  (`CteDrivingWidenedColumns::affinityCastLiterals`).
+         */
+        std::map<const AstNode*, std::string> cteBodyAffinityCastLiterals;
+        /**
          *  Set by the WITH generator before it generates the body of a CTE with no column list:
          *  the driving SELECT of that body, the one sqlite_orm takes the CTE's columns from, fills
          *  `anchorCteAliasColumnMembers` and clears it, so the arms after it leave the list alone.

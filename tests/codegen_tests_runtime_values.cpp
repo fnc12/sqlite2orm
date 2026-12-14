@@ -2912,6 +2912,29 @@ TEST_CASE("runtime: a scalar subquery with no row in an iif column of a CTE read
     REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,3", "NULL,3,4", "NULL,yy"});
 }
 
+// An operator over a scalar subquery, a CASE or a three-argument iif carries the NULL of the value
+// they pick into the column of a CTE (card 784): the body typed the column as the `double` of the
+// operator, and the select reading the CTE left it as it was, so a subquery with no row and one over a
+// nullable column were read back as 0, and as the empty string under `upper(...)`. Expected rows
+// checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a CTE column computed over a picked value reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c(v) AS (SELECT (SELECT u.x FROM u WHERE u.id = t.a) + 1 FROM t) SELECT v FROM c;"),
+        lastOf("WITH c(v) AS (SELECT CASE WHEN t.id > 0 THEN (SELECT u.x FROM u WHERE u.id = t.a) ELSE 0 END + 1 "
+               "FROM t) SELECT v FROM c;"),
+        lastOf("WITH c(v) AS (SELECT iif(t.id > 0, (SELECT u.x FROM u WHERE u.id = t.a), 0) + 1 FROM t) SELECT v "
+               "FROM c;"),
+        lastOf("WITH c(v) AS (SELECT (SELECT t2.a FROM t t2 WHERE t2.id = t.id) + 1 FROM t) SELECT v FROM c;"),
+        lastOf("WITH c(v) AS (SELECT upper((SELECT u.y FROM u WHERE u.id = t.a)) FROM t) SELECT v FROM c;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) ==
+            std::vector<std::string>{"NULL,4", "NULL,4", "NULL,4", "NULL,8", "NULL,YY"});
+}
+
 // The row id of an alias is written as the rowid alias of its table, `alias_column<alias_a<U>>(&U::id)`,
 // which reads a NULL back as it is (card 680): typed as the `int64_t` of `rowid<U>()`, it got an
 // `as_optional` over it, and beside a plain row id in a compound it did not compile. Expected rows

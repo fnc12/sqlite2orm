@@ -2171,6 +2171,23 @@ TEST_CASE("runtime: a CTE reading a t.* beside an expression named by AS reads t
                                                                       "NULL,q"});
 }
 
+// A `t.*` beside an expression named by `AS` whose names repeat was listed `id` twice and did not compile
+// (card 770). Expected rows checked against sqlite3 over `leftJoinSchema`.
+TEST_CASE("runtime: a CTE reading a t.* beside an expression named by AS reads back the names that repeat") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT t.*, u.*, NULL AS v FROM t JOIN u ON u.id = t.a UNION ALL SELECT 1, 2, 'b', 3, 4, "
+               "'y', 'q') SELECT v, y FROM c ORDER BY y;"),
+        lastOf("WITH c AS (SELECT t.*, t.*, NULL AS v FROM t) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT t.*, a + 1 AS id FROM t UNION ALL SELECT 9, 9, 'z', 10) SELECT id FROM c;"),
+    };
+    // A NULL no other SELECT gives a type is read back as `nullptr`, the NULL sqlite3 gives.
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"q|y,NULL|yy", "nullptr,nullptr", "1,2,9"});
+}
+
 // A column of a compound CTE read an arm of a wider arithmetic type than the driving arm back narrowed,
 // through the type of the driving arm: `a > 1 UNION SELECT 2` read the 2 as `true` (card 753). Expected
 // rows checked against sqlite3 3.51 over `leftJoinSchema`.

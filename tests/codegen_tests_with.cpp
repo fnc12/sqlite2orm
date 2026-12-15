@@ -4525,3 +4525,53 @@ TEST_CASE("codegen: a CTE reading a t.* beside an expression named by AS lists t
                      "std::optional<std::string>() >>= c__v)), select(columns(c(6) + 0, \"q\"))))), "
                      "select(column<cte_1>(c__v)));");
 }
+
+// A `t.*` beside an expression named by `AS` whose names repeat - `t.*, u.*`, `t.*, t.*`, `t.*, a + 1 AS id` -
+// was listed as written, `id` twice, and the two `c__id` did not compile (card 770). SQLite names the second
+// `id:1`, and such a CTE takes the names it gives.
+TEST_CASE("codegen: a CTE reading a t.* beside an expression named by AS renames the names that repeat") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto generated = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql));
+    };
+    const CodegenWarning with{"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using "
+                              "namespace sqlite_orm::literals` scope for `_ctealias`"};
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "constexpr auto c__id = colalias_a{};\n"
+                               "constexpr auto c__a = colalias_b{};\n"
+                               "constexpr auto c__b = colalias_c{};\n"
+                               "constexpr auto c__id_1 = colalias_d{};\n";
+    const auto twoStars = generated("WITH c AS (SELECT t.*, u.*, NULL AS v FROM t JOIN u ON u.id = t.a UNION ALL "
+                                    "SELECT 1, 2, 'b', 3, 4, 'y', 'q') SELECT v, y FROM c ORDER BY y;");
+    REQUIRE(twoStars.code ==
+            prefix +
+                "constexpr auto c__x = colalias_e{};\n"
+                "constexpr auto c__y = colalias_f{};\n"
+                "constexpr auto c__v = colalias_g{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"id\", \"a\", \"b\", \"id:1\", \"x\", \"y\", \"v\").as("
+                "union_all(select(columns(&T::id >>= c__id, &T::a >>= c__a, &T::b >>= c__b, &U::id >>= c__id_1, "
+                "&U::x >>= c__x, &U::y >>= c__y, std::optional<std::string>() >>= c__v), join<U>(on(c(&U::id) == "
+                "&T::a))), select(columns(c(1) + 0, c(2) + 0, c(\"b\") || \"\", c(3) + 0, c(4) + 0, c(\"y\") || \"\", "
+                "\"q\")))), select(columns(column<cte_0>(c__v), column<cte_0>(c__y)), "
+                "order_by(column<cte_0>(c__y))));");
+    REQUIRE(twoStars.warnings == std::vector<CodegenWarning>{with});
+    const auto sameStarTwice = generated("WITH c AS (SELECT t.*, t.*, NULL AS v FROM t) SELECT v FROM c;");
+    REQUIRE(sameStarTwice.code ==
+            prefix + "constexpr auto c__a_1 = colalias_e{};\n"
+                     "constexpr auto c__b_1 = colalias_f{};\n"
+                     "constexpr auto c__v = colalias_g{};\n"
+                     "auto rows = storage.with(cte<cte_0>(\"id\", \"a\", \"b\", \"id:1\", \"a:1\", \"b:1\", \"v\").as("
+                     "select(columns(&T::id >>= c__id, &T::a >>= c__a, &T::b >>= c__b, &T::id >>= c__id_1, &T::a >>= "
+                     "c__a_1, &T::b >>= c__b_1, nullptr >>= c__v))), select(column<cte_0>(c__v)));");
+    REQUIRE(sameStarTwice.warnings == std::vector<CodegenWarning>{with});
+    // The `id` read is the first one, the column of `t`, as SQLite reads it.
+    const auto aliasedAsStarColumn =
+        generated("WITH c AS (SELECT t.*, a + 1 AS id FROM t UNION ALL SELECT 9, 9, 'z', 10) SELECT id FROM c;");
+    REQUIRE(aliasedAsStarColumn.code ==
+            prefix + "auto rows = storage.with(cte<cte_0>(\"id\", \"a\", \"b\", \"id:1\").as(union_all(select(columns("
+                     "&T::id >>= c__id, &T::a >>= c__a, &T::b >>= c__b, c(&T::a) + 1 >>= c__id_1)), select(columns("
+                     "c(9) + 0, c(9) + 0, c(\"z\") || \"\", 10)))), select(column<cte_0>(c__id)));");
+    REQUIRE(aliasedAsStarColumn.warnings == std::vector<CodegenWarning>{with});
+}

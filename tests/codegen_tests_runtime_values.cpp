@@ -2452,6 +2452,27 @@ TEST_CASE("runtime: a NATURAL join of an aliased table a subquery reads past tha
     REQUIRE(usersOrdersRowValues(statements) == std::vector<std::string>{"10,12", "11,12", "10|2,11|1,12|2", "10,12"});
 }
 
+// A `count(*)` over a CTE joined to an aliased table counted that table and ran over a FROM with no CTE
+// in it, `SQL logic error` (card 780). Expected rows checked against sqlite3 3.51 over the same rows.
+TEST_CASE("runtime: count(*) over a CTE joined to an aliased table returns SQLite's rows") {
+    const std::string schema(usersOrdersSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT id AS uid, tag FROM users) SELECT count(*) FROM c NATURAL JOIN orders AS v WHERE "
+               "EXISTS (SELECT 1 FROM orders WHERE orders.uid = v.uid AND orders.oid <> v.oid);"),
+        lastOf("WITH c AS (SELECT id AS uid, tag FROM users) SELECT v.uid, count(*) FROM c NATURAL JOIN orders AS v "
+               "WHERE EXISTS (SELECT 1 FROM orders WHERE orders.name = v.name AND orders.amount > v.amount) GROUP BY "
+               "v.uid ORDER BY v.uid;"),
+        lastOf("WITH c AS (SELECT id AS uid, tag FROM users) SELECT count(*) FROM c JOIN orders AS v ON v.uid = "
+               "c.uid;"),
+        lastOf("WITH c AS (SELECT id AS uid, tag FROM users) SELECT orders.oid, (SELECT count(*) FROM c NATURAL JOIN "
+               "orders AS v WHERE v.amount > orders.amount) FROM orders ORDER BY orders.oid;"),
+    };
+    REQUIRE(usersOrdersRowValues(statements) == std::vector<std::string>{"2", "1|1", "3", "10|2,11|1,12|0"});
+}
+
 // The same join in a subquery of a DELETE or an UPDATE under WITH deleted or updated every order
 // (card 773). Expected `orders` after each statement checked against sqlite3 over the same rows.
 TEST_CASE("runtime: a NATURAL join of an aliased table in a subquery of a DML statement changes SQLite's rows") {

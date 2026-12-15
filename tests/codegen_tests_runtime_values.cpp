@@ -2432,6 +2432,26 @@ TEST_CASE("runtime: a NATURAL join of an aliased table returns SQLite's rows") {
             std::vector<std::string>{"10,12", "10,12", "11,12", "10,11,12", "11", "10|0,11|1,12|2", "10,11,12"});
 }
 
+// A subquery reading the table plainly under a NATURAL join of it aliased named the joined row as its
+// own and found no row (card 780). Expected rows checked against sqlite3 3.51 over the same rows.
+TEST_CASE("runtime: a NATURAL join of an aliased table a subquery reads past that table returns SQLite's rows") {
+    const std::string schema(usersOrdersSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT id AS uid, tag FROM users) SELECT v.oid FROM c NATURAL JOIN orders AS v WHERE EXISTS "
+               "(SELECT 1 FROM orders WHERE orders.uid = v.uid AND orders.oid <> v.oid) ORDER BY v.oid;"),
+        lastOf("SELECT v.oid FROM users NATURAL JOIN orders AS v WHERE NOT EXISTS (SELECT 1 FROM orders WHERE "
+               "orders.name = v.name AND orders.amount > v.amount) ORDER BY v.oid;"),
+        lastOf("WITH c AS (SELECT id AS uid, tag FROM users) SELECT v.oid, (SELECT count(*) FROM orders WHERE "
+               "orders.uid = v.uid) FROM c NATURAL JOIN orders AS v ORDER BY v.oid;"),
+        lastOf("SELECT v.oid FROM users NATURAL JOIN orders AS v WHERE EXISTS (SELECT 1 FROM orders AS q WHERE q.name "
+               "= v.name AND q.oid <> v.oid) ORDER BY v.oid;"),
+    };
+    REQUIRE(usersOrdersRowValues(statements) == std::vector<std::string>{"10,12", "11,12", "10|2,11|1,12|2", "10,12"});
+}
+
 // The same join in a subquery of a DELETE or an UPDATE under WITH deleted or updated every order
 // (card 773). Expected `orders` after each statement checked against sqlite3 over the same rows.
 TEST_CASE("runtime: a NATURAL join of an aliased table in a subquery of a DML statement changes SQLite's rows") {

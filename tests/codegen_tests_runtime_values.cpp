@@ -2139,6 +2139,38 @@ TEST_CASE("runtime: a column of a compound CTE reads back the values of calls, b
                                                                       "NULL,NULL,3"});
 }
 
+// A CTE whose driving SELECT read a `t.*` beside an expression named by `AS` was given no column list, so
+// a select reading that expression by its name did not compile (card 770). Expected rows checked against
+// sqlite3 over `leftJoinSchema`.
+TEST_CASE("runtime: a CTE reading a t.* beside an expression named by AS reads that expression back by name") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT t.*, NULL AS v FROM t UNION ALL SELECT id, a, b, 'q' FROM t) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT NULL AS v, t.* FROM t UNION ALL SELECT 'q', id, a, b FROM t) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT t.*, NULL AS v, NULL AS w FROM t UNION ALL SELECT id, a, b, 'q', 5 FROM t) "
+               "SELECT w FROM c;"),
+        lastOf("WITH c AS (SELECT x.*, NULL AS v FROM t AS x UNION ALL SELECT id, a, b, 'q' FROM t) SELECT v FROM c;"),
+        lastOf("WITH c AS (SELECT t.*, NULL AS v FROM t UNION ALL SELECT id, a, b, 'q' FROM t) SELECT v FROM c "
+               "WHERE id = 2;"),
+        lastOf("WITH c AS (SELECT t.*, a + 1 AS v FROM t) SELECT v FROM c;"),
+        lastOf("WITH d AS (SELECT id FROM t), c AS (SELECT d.*, NULL AS v FROM d UNION ALL SELECT 9, 'q') "
+               "SELECT v FROM c;"),
+        lastOf("WITH t AS (SELECT 5 AS z), c AS (SELECT t.*, NULL AS v FROM t UNION ALL SELECT 6, 'q') "
+               "SELECT v FROM c;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL,NULL,q,q",
+                                                                      "NULL,NULL,q,q",
+                                                                      "NULL,NULL,5,5",
+                                                                      "NULL,NULL,q,q",
+                                                                      "NULL,q",
+                                                                      "NULL,8",
+                                                                      "NULL,NULL,q",
+                                                                      "NULL,q"});
+}
+
 // A column of a compound CTE read an arm of a wider arithmetic type than the driving arm back narrowed,
 // through the type of the driving arm: `a > 1 UNION SELECT 2` read the 2 as `true` (card 753). Expected
 // rows checked against sqlite3 3.51 over `leftJoinSchema`.

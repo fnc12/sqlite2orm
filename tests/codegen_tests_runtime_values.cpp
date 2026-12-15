@@ -1885,6 +1885,35 @@ TEST_CASE("runtime: a CTE repeating the text of an expression column with no ali
                                                                       "NULL|NULL|NULL,7|7|YY"});
 }
 
+// A CTE reading an earlier one through a star, `d AS (SELECT * FROM c)`, did not compile once a select
+// named a column of it, whatever `c` read (card 764). Expected rows checked against sqlite3 3.51 over
+// `leftJoinSchema`.
+TEST_CASE("runtime: a star over an earlier CTE in a CTE body reads the rows SQLite does") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c AS (SELECT id, x + 1 FROM u), d AS (SELECT * FROM c) SELECT d.* FROM t LEFT JOIN d ON d.id = "
+               "t.a ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, x + 1 FROM u), d AS (SELECT c.* FROM c) SELECT d.\"x + 1\" FROM t LEFT JOIN d "
+               "ON d.id = t.a ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, x + 1 FROM u), d AS (SELECT * FROM c WHERE id > 0) SELECT * FROM t LEFT JOIN d "
+               "ON d.id = t.a ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, x + 1 FROM u), d AS (SELECT * FROM c), e AS (SELECT * FROM d) SELECT e.* FROM t "
+               "LEFT JOIN e ON e.id = t.a ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT id, x FROM u), d AS (SELECT * FROM c) SELECT d.* FROM t LEFT JOIN d ON d.id = t.a "
+               "ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT * FROM t), d AS (SELECT * FROM c) SELECT d.a FROM d ORDER BY d.id;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"NULL|NULL,7|4",
+                                                                      "NULL,4",
+                                                                      "1|NULL|NULL|NULL|NULL,2|7|xyz|7|4",
+                                                                      "NULL|NULL,7|4",
+                                                                      "NULL|NULL,7|3",
+                                                                      "NULL,7"});
+}
+
 // A column the driving SELECT of a CTE computes over a column the schema leaves nullable read a NULL
 // of that column back as 0 or "" (card 754). Expected rows checked against sqlite3 3.51 over
 // `leftJoinSchema`.
@@ -5678,10 +5707,10 @@ TEST_CASE("runtime: a table star beside other columns in a CTE returns SQLite's 
 }
 
 // A star over a CTE read under an alias in another CTE, `y.*` of `FROM c AS y`, was
-// `asterisk<Y>()`, a struct nothing declares, with no warning (card 645). It is the CTE's row,
-// `asterisk<cte_0>()`, where it is the only result column; beside other columns sqlite_orm counts
-// that star as one, and through the alias a CTE read under several names takes it does not compile
-// in a CTE, so there it stands for the columns of the CTE, each read as `y.col` is. Unaliased
+// `asterisk<Y>()`, a struct nothing declares, with no warning (card 645). It stands for the columns
+// of the CTE, each read as `y.col` is: `asterisk<cte_0>()` gives the later CTE no column a select can
+// name (card 764), beside other columns sqlite_orm counts that star as one, and through the alias a
+// CTE read under several names takes it does not compile in a CTE. Unaliased
 // `c.*` beside a join, a column list, and the main SELECT reading the star as well. Expected rows
 // checked against sqlite3 3.51 over the same rows.
 TEST_CASE("runtime: a star over the alias of a CTE in another CTE returns SQLite's rows") {
@@ -5727,16 +5756,19 @@ TEST_CASE("runtime: a star over the alias of a CTE in another CTE returns SQLite
     const std::string amountJoin = "alias_column<alias_a<Orders>>(&Orders::amount)), "
                                    "join<alias_a<Orders>>(on(alias_column<alias_a<Orders>>(&Orders::uid) == ";
     const std::string fromD = ", select(asterisk<cte_1>()));";
+    const std::string usersColumns = "columns(column<cte_0>(&Users::id), column<cte_0>(&Users::name))";
     REQUIRE(
         statements ==
         std::vector<std::string>{
-            prefix2 + cCte + "cte<cte_1>().as(select(asterisk<cte_0>())))" + fromD,
-            prefix2 + cCte + "cte<cte_1>().as(select(asterisk<cte_0>(), where(column<cte_0>(&Users::id) > 1))))" +
+            prefix2 + cCte + "cte<cte_1>().as(select(" + usersColumns + ")))" + fromD,
+            prefix2 + cCte + "cte<cte_1>().as(select(" + usersColumns + ", where(column<cte_0>(&Users::id) > 1))))" +
                 fromD,
-            listPrefix + cListCte + "cte<cte_1>().as(select(asterisk<cte_0>())))" + fromD,
+            listPrefix + cListCte + "cte<cte_1>().as(select(columns(column<cte_0>(c__a), column<cte_0>(c__b)))))" +
+                fromD,
             prefix2 +
                 "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(asterisk<Users>())), "
-                "cte<cte_1>().as(select(asterisk<cte_0>())))" +
+                "cte<cte_1>().as(select(columns(column<cte_0>(&Users::id), column<cte_0>(&Users::name), "
+                "column<cte_0>(&Users::tag)))))" +
                 fromD,
             prefix2 + cCte +
                 "cte<cte_1>(std::ignore, std::ignore, &Orders::amount).as(select(columns(column<cte_0>(&Users::id), "

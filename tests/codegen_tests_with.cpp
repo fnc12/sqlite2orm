@@ -2240,6 +2240,69 @@ TEST_CASE("codegen: a NATURAL join of an aliased table a subquery reads past tha
     REQUIRE(ownAlias.warnings.empty());
 }
 
+// A `count(*)` over a FROM led by a CTE counted the table after it, `count<Orders>()`, where the FROM
+// reads that table through its alias alone: sqlite_orm ran it over a FROM of `"orders"` with the CTE
+// missing — `SQL logic error`. The NATURAL join a subquery reads past (card 780) is written that way,
+// and a plain JOIN of the aliased table had it already. The CTE the FROM is led by is what is counted
+// (runtime rows in codegen_tests_runtime_values.cpp).
+TEST_CASE("codegen: count(*) over a CTE joined to an aliased table counts the CTE") {
+    const std::string schema =
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, tag TEXT); "
+        "CREATE TABLE orders (oid INTEGER PRIMARY KEY, uid INTEGER, name TEXT, amount INTEGER); ";
+    const std::vector<CodegenWarning> withWarnings{
+        {"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using namespace "
+         "sqlite_orm::literals` scope for `_ctealias`"}};
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "constexpr auto c__uid = colalias_a{};\n"
+                               "constexpr auto c__tag = colalias_b{};\n";
+    const std::string listedCte =
+        "cte<cte_0>(\"uid\", \"tag\").as(select(columns(&Users::id >>= c__uid, &Users::tag >>= c__tag)))";
+    const std::string aliasedJoin =
+        "join<alias_a<Orders>>(on(column<cte_0>(c__uid) == alias_column<alias_a<Orders>>(&Orders::uid)))";
+    const auto natural = generateLastOfBatch(
+        schema + "WITH c AS (SELECT id AS uid, tag FROM users) SELECT count(*) FROM c NATURAL JOIN orders AS v "
+                 "WHERE EXISTS (SELECT 1 FROM orders WHERE orders.uid = v.uid AND orders.oid <> v.oid);");
+    REQUIRE(natural.code == prefix + "auto rows = storage.with(" + listedCte +
+                                ", select(count<cte_0>(), from<cte_0>(), " + aliasedJoin +
+                                ", where(exists(select(1, from<Orders>(), where(c(&Orders::uid) == "
+                                "alias_column<alias_a<Orders>>(&Orders::uid) and c(&Orders::oid) != "
+                                "alias_column<alias_a<Orders>>(&Orders::oid)))))));");
+    REQUIRE(natural.warnings == withWarnings);
+    const auto grouped = generateLastOfBatch(
+        schema + "WITH c AS (SELECT id AS uid, tag FROM users) SELECT v.uid, count(*) FROM c NATURAL JOIN orders AS "
+                 "v WHERE EXISTS (SELECT 1 FROM orders WHERE orders.name = v.name AND orders.amount > v.amount) "
+                 "GROUP BY v.uid ORDER BY v.uid;");
+    REQUIRE(grouped.code == prefix + "auto rows = storage.with(" + listedCte +
+                                ", select(columns(alias_column<alias_a<Orders>>(&Orders::uid), count<cte_0>()), "
+                                "from<cte_0>(), " +
+                                aliasedJoin +
+                                ", where(exists(select(1, from<Orders>(), where(c(&Orders::name) == "
+                                "alias_column<alias_a<Orders>>(&Orders::name) and c(&Orders::amount) > "
+                                "alias_column<alias_a<Orders>>(&Orders::amount))))), "
+                                "group_by(alias_column<alias_a<Orders>>(&Orders::uid)), "
+                                "order_by(alias_column<alias_a<Orders>>(&Orders::uid))));");
+    REQUIRE(grouped.warnings == withWarnings);
+    const auto plainJoin = generateLastOfBatch(
+        schema + "WITH c AS (SELECT id AS uid, tag FROM users) SELECT count(*) FROM c JOIN orders AS v ON v.uid = "
+                 "c.uid;");
+    REQUIRE(plainJoin.code ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "auto rows = storage.with(cte<cte_0>().as(select(columns(&Users::id, &Users::tag))), "
+            "select(count<cte_0>(), join<alias_a<Orders>>(on(alias_column<alias_a<Orders>>(&Orders::uid) "
+            "== column<cte_0>(&Users::id)))));");
+    REQUIRE(plainJoin.warnings == withWarnings);
+    const auto scalar = generateLastOfBatch(
+        schema + "WITH c AS (SELECT id AS uid, tag FROM users) SELECT orders.oid, (SELECT count(*) FROM c NATURAL "
+                 "JOIN orders AS v WHERE v.amount > orders.amount) FROM orders ORDER BY orders.oid;");
+    REQUIRE(scalar.code == prefix + "auto rows = storage.with(" + listedCte +
+                               ", select(columns(&Orders::oid, select(count<cte_0>(), from<cte_0>(), " + aliasedJoin +
+                               ", where(alias_column<alias_a<Orders>>(&Orders::amount) > &Orders::amount))), "
+                               "from<Orders>(), order_by(&Orders::oid)));");
+    REQUIRE(scalar.warnings == withWarnings);
+}
+
 // Every arm of a compound body spells a bare `*` over a join out the way its driving SELECT does
 // (card 649, runtime rows in codegen_tests_runtime_values.cpp): sqlite_orm reads the CTE's columns
 // off the driving SELECT alone, and an arm left with `asterisk<Users>()` gave the compound three

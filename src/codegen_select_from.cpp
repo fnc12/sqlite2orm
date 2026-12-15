@@ -602,6 +602,16 @@ namespace sqlite2orm {
         }
 
         /**
+         *  Whether `source` is a CTE the batch declares before the one whose body is generated, as
+         *  `c` of `d AS (SELECT * FROM c)`; a recursive CTE reading itself is not.
+         */
+        bool readsEarlierCte(const CodeGeneratorContext& context, const FromTableClause& source) {
+            const std::string sourceKey = normalizeSqlIdentifier(source.tableName);
+            return !source.derivedSelect && source.tableFunctionArgs.empty() && sourceKey != context.anchorCteKey &&
+                   context.activeCteTypedefByTableKey.contains(sourceKey);
+        }
+
+        /**
          *  The columns a bare `*` of `selectNode` reads: every source of the FROM by its alias or
          *  else by its name, the way SQLite expands it, a CTE by the columns the batch names it
          *  (`FROM c JOIN orders …` read `c.id, c.name, orders.id, …` where `asterisk<Orders>()`
@@ -662,10 +672,12 @@ namespace sqlite2orm {
      *  source alone, and `FROM users LEFT JOIN orders USING (name)` would give the CTE the columns
      *  of `users` and none of `orders`. The star stays where the batch does not declare the columns
      *  of a source it reads, or reads one that is no table — a CTE, a subquery, a table-valued
-     *  function — and `warnings` says why its code does not compile or what it leaves out. A `y.*`
-     *  of a CTE, `FROM c AS y`, is `asterisk<cte_0>()` alone; beside other result columns, or
-     *  read through the alias of a CTE the FROM reads under several names, it stands for the
-     *  columns the batch names `c`, and stays with a warning where it does not name every one.
+     *  function — and `warnings` says why its code does not compile or what it leaves out. A star
+     *  over an earlier CTE, `*` or `y.*` of `FROM c AS y`, stands for the columns the batch names
+     *  `c`: `asterisk<cte_0>()` gives the CTE no column a select reading it can name, and
+     *  `column<cte_1>("id")` does not compile (card 764). Where the batch does not name every
+     *  column of `c` it is `asterisk<cte_0>()` alone, and beside other result columns, or read
+     *  through the alias of a CTE the FROM reads under several names, it stays with a warning.
      *  A `t.*` of a table read by its name is `asterisk<T>()` only where it is the one result
      *  column and `t` the leading source; elsewhere it stands for the columns of `t`, so `SELECT
      *  users.*, orders.* FROM users JOIN orders …` reads seven columns, not two (card 660).
@@ -696,6 +708,11 @@ namespace sqlite2orm {
                 if (auto columns =
                         nullExtendedStarColumns(context, selectNode, selectNode.fromClause.front(), nullptr)) {
                     return std::move(*columns);
+                }
+                if (readsEarlierCte(context, selectNode.fromClause.front().table)) {
+                    if (auto columns = bareStarColumns(context, selectNode)) {
+                        return std::move(*columns);
+                    }
                 }
             }
             if (!readsAlias && selectNode.fromClause.size() < 2u) {
@@ -731,19 +748,25 @@ namespace sqlite2orm {
                     break;
                 }
             }
-            // `y.*` of `FROM c AS y` is `asterisk<cte_0>()`, which sqlite_orm reads the columns of
-            // `c` off as the whole result of the select; beside other result columns, or through
-            // the alias a CTE read under several names takes, it counts as one column or does not
-            // compile, so it stands for the columns of `c` there, each written `y.col`.
+            // `y.*` of `FROM c AS y` stands for the columns of `c`, each written `y.col`:
+            // `asterisk<cte_0>()` names no column of the CTE a select reading it can name, and
+            // beside other result columns, or through the alias a CTE read under several names
+            // takes, it counts as one column or does not compile. Where the batch does not name the
+            // columns of `c`, `asterisk<cte_0>()` alone is read as the whole result of the select.
             if (cteSource) {
                 const TableAliasInfo* alias = context.fromSourceAlias(*cteSource);
                 const bool readThroughAlias = alias && !context.isWrittenWithoutAlias(*alias);
-                if (selectNode.columns.size() == 1u && !readThroughAlias &&
+                auto sourceColumns = readsEarlierCte(context, *cteSource)
+                                         ? cteSourceColumns(context, *cteSource, star->tableName, *star)
+                                         : std::nullopt;
+                if (!sourceColumns && selectNode.columns.size() == 1u && !readThroughAlias &&
                     !cteReadsNullExtendedRow(context, *cteSource)) {
                     columns.push_back(column);
                     continue;
                 }
-                auto sourceColumns = cteSourceColumns(context, *cteSource, star->tableName, *star);
+                if (!sourceColumns) {
+                    sourceColumns = cteSourceColumns(context, *cteSource, star->tableName, *star);
+                }
                 if (!sourceColumns) {
                     warnings.push_back(sourceSpanWarning(
                         "`" + star->tableName +

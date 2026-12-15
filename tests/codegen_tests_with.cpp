@@ -2494,39 +2494,43 @@ TEST_CASE("codegen: a table star beside other columns in a CTE over an undeclare
                                                            {withWarning}});
 }
 
-// A star over the alias of a CTE in another CTE is the CTE's row, `asterisk<cte_0>()`, and stands
-// for the CTE's columns where it is not the only result column (card 645, runtime cases in
-// codegen_tests_runtime_values.cpp). Where the batch does not name every column of that CTE — one
-// is an unnamed expression — the star stays, sqlite_orm counts it as one column beside the others,
-// and the warning underlines it. Alone it needs no columns spelled out and has no warning.
-TEST_CASE("codegen: a star over the alias of a CTE whose columns are unnamed in another CTE is underlined") {
+// A star over the alias of a CTE in another CTE stands for the columns of that CTE, alone or beside
+// other result columns. Card 645 spelled it out only beside others and left a lone star as the CTE's
+// row, `asterisk<cte_0>()` (runtime cases in codegen_tests_runtime_values.cpp); where one column of the
+// CTE was an unnamed expression, the star beside others was counted as one column, and alone it gave
+// the later CTE no column a select could name (card 764). Now the CTE takes the names SQLite gives its
+// columns as its column list, and the star stands for them.
+TEST_CASE("codegen: a star over the alias of a CTE whose columns are unnamed in another CTE spells them out") {
     const std::string schema = "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, nick TEXT);\n";
-    const std::string withWarning = "WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, "
-                                    "and `using namespace sqlite_orm::literals` scope for `_ctealias`";
-    const std::string prefix = "using namespace sqlite_orm::literals;\n"
-                               "using cte_0 = decltype(1_ctealias);\n"
-                               "using cte_1 = decltype(2_ctealias);\n"
-                               "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(columns(&Users::id, "
-                               "c(&Users::name) || \"x\"))), ";
+    const std::vector<CodegenWarning> warnings{
+        {"CTE c: column `name || 'x'` is not a C++ identifier; the column alias declared for it is named after "
+         "`name_____x_`"},
+        {"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using namespace "
+         "sqlite_orm::literals` scope for `_ctealias`"}};
+    const std::string prefix =
+        "using namespace sqlite_orm::literals;\n"
+        "using cte_0 = decltype(1_ctealias);\n"
+        "using cte_1 = decltype(2_ctealias);\n"
+        "constexpr auto c__id = colalias_a{};\n"
+        "constexpr auto c__name_____x_ = colalias_b{};\n"
+        "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"id\", \"name || 'x'\").as(select(columns(&Users::id "
+        ">>= c__id, c(&Users::name) || \"x\" >>= c__name_____x_))), ";
     const auto joined =
         generateLastOfBatch(schema + "WITH c AS (SELECT id, name || 'x' FROM users), d AS (SELECT y.*, "
                                      "u.nick FROM c AS y JOIN users AS u ON u.id = y.id) SELECT * FROM d;");
-    REQUIRE(joined.code == prefix + "cte<cte_1>(std::ignore, &Users::nick).as(select(columns(asterisk<cte_0>(), "
-                                    "alias_column<alias_a<Users>>(&Users::nick)), "
-                                    "join<alias_a<Users>>(on(alias_column<alias_a<Users>>(&Users::id) == "
-                                    "column<cte_0>(&Users::id)))))), select(asterisk<cte_1>()));");
-    REQUIRE(joined.warnings ==
-            std::vector<CodegenWarning>{
-                {"`y.*` in a CTE reads a CTE whose columns the batch does not name: sqlite_orm counts asterisk<cte>() "
-                 "beside other result columns as one column and does not compile asterisk<alias_a<cte>>() in a CTE, "
-                 "so the columns have to be spelled out",
-                 SourceLocation{2, 61},
-                 3},
-                {withWarning}});
+    REQUIRE(joined.code ==
+            prefix + "cte<cte_1>(std::ignore, std::ignore, &Users::nick).as(select(columns(column<cte_0>(c__id), "
+                     "column<cte_0>(c__name_____x_), alias_column<alias_a<Users>>(&Users::nick)), "
+                     "join<alias_a<Users>>(on(alias_column<alias_a<Users>>(&Users::id) == column<cte_0>(c__id)))))), "
+                     "select(columns(column<cte_1>(c__id), as_optional(column<cte_1>(c__name_____x_)), "
+                     "column<cte_1>(&Users::nick))));");
+    REQUIRE(joined.warnings == warnings);
     const auto alone = generateLastOfBatch(
         schema + "WITH c AS (SELECT id, name || 'x' FROM users), d AS (SELECT y.* FROM c AS y) SELECT * FROM d;");
-    REQUIRE(alone.code == prefix + "cte<cte_1>().as(select(asterisk<cte_0>()))), select(asterisk<cte_1>()));");
-    REQUIRE(alone.warnings == std::vector<CodegenWarning>{{withWarning}});
+    REQUIRE(alone.code == prefix + "cte<cte_1>().as(select(columns(column<cte_0>(c__id), "
+                                   "column<cte_0>(c__name_____x_))))), select(columns(column<cte_1>(c__id), "
+                                   "as_optional(column<cte_1>(c__name_____x_)))));");
+    REQUIRE(alone.warnings == warnings);
 }
 
 // A CTE column its driving SELECT reads off a NOT NULL column of the right side of a LEFT JOIN is
@@ -3168,6 +3172,75 @@ TEST_CASE("codegen: a CTE repeating the text of an expression column with no ali
                           "auto rows = storage.with(cte<cte_0>().as(select(columns(&U::id, c(&U::x) + 1, c(&U::x) + "
                           "1))), select(asterisk<cte_0>(), order_by(column<cte_0>(&U::id))));");
     REQUIRE(alone.warnings == std::vector<CodegenWarning>{with});
+}
+
+// A CTE reading an earlier one through a star, `d AS (SELECT * FROM c)`, was `asterisk<cte_0>()`, which
+// gives `d` no column a select reading it can name: `column<cte_1>("id")` did not compile, whatever `c`
+// read (card 764). The star stands for the columns the batch names `c`, and a `c` with an expression column
+// of no alias takes the names SQLite gives its columns as its column list for it.
+TEST_CASE("codegen: a star over an earlier CTE in a CTE body stands for its columns") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto generated = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql));
+    };
+    const std::string listed = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "using cte_1 = decltype(2_ctealias);\n"
+                               "constexpr auto c__id = colalias_a{};\n"
+                               "constexpr auto c__x___1 = colalias_b{};\n"
+                               "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"id\", \"x + 1\").as(select("
+                               "columns(&U::id >>= c__id, c(&U::x) + 1 >>= c__x___1))), cte<cte_1>().as(select("
+                               "columns(column<cte_0>(c__id), column<cte_0>(c__x___1))))), select(";
+    const std::string leftJoin = ", left_join<cte_1>(on(column<cte_1>(c__id) == &T::a)), order_by(&T::id)));";
+    const CodegenWarning with{"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using "
+                              "namespace sqlite_orm::literals` scope for `_ctealias`"};
+    const CodegenWarning xPlusOne{
+        "CTE c: column `x + 1` is not a C++ identifier; the column alias declared for it is named after `x___1`"};
+    const auto star = generated("WITH c AS (SELECT id, x + 1 FROM u), d AS (SELECT * FROM c) SELECT d.* FROM t LEFT "
+                                "JOIN d ON d.id = t.a ORDER BY t.id;");
+    REQUIRE(star.code == listed + "columns(column<cte_1>(c__id), as_optional(column<cte_1>(c__x___1)))" + leftJoin);
+    REQUIRE(star.warnings == std::vector<CodegenWarning>{xPlusOne, with});
+    REQUIRE(generated("WITH c AS (SELECT id, x + 1 FROM u), d AS (SELECT c.* FROM c) SELECT d.* FROM t LEFT JOIN d "
+                      "ON d.id = t.a ORDER BY t.id;")
+                .code == listed + "columns(column<cte_1>(c__id), as_optional(column<cte_1>(c__x___1)))" + leftJoin);
+    REQUIRE(generated("WITH c AS (SELECT id, x + 1 FROM u), d AS (SELECT * FROM c) SELECT d.\"x + 1\" FROM t LEFT "
+                      "JOIN d ON d.id = t.a ORDER BY t.id;")
+                .code == listed + "as_optional(column<cte_1>(c__x___1))" + leftJoin);
+    REQUIRE(generated("WITH c AS (SELECT id, x + 1 FROM u), d AS (SELECT * FROM c) SELECT * FROM d;").code ==
+            listed + "asterisk<cte_1>()));");
+    REQUIRE(generated("WITH c AS (SELECT id, x + 1 FROM u), d AS (SELECT * FROM c), e AS (SELECT * FROM d) SELECT "
+                      "e.* FROM t LEFT JOIN e ON e.id = t.a ORDER BY t.id;")
+                .code == "using namespace sqlite_orm::literals;\n"
+                         "using cte_0 = decltype(1_ctealias);\n"
+                         "using cte_1 = decltype(2_ctealias);\n"
+                         "using cte_2 = decltype(3_ctealias);\n"
+                         "constexpr auto c__id = colalias_a{};\n"
+                         "constexpr auto c__x___1 = colalias_b{};\n"
+                         "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"id\", \"x + 1\").as(select("
+                         "columns(&U::id >>= c__id, c(&U::x) + 1 >>= c__x___1))), cte<cte_1>().as(select("
+                         "columns(column<cte_0>(c__id), column<cte_0>(c__x___1)))), cte<cte_2>().as(select("
+                         "columns(column<cte_1>(c__id), column<cte_1>(c__x___1))))), select(columns("
+                         "column<cte_2>(c__id), as_optional(column<cte_2>(c__x___1))), left_join<cte_2>(on("
+                         "column<cte_2>(c__id) == &T::a)), order_by(&T::id)));");
+    // An earlier CTE naming every column already is spelled out by the members it reads.
+    const auto named = generated("WITH c AS (SELECT id, x FROM u), d AS (SELECT * FROM c) SELECT d.* FROM t LEFT JOIN "
+                                 "d ON d.id = t.a ORDER BY t.id;");
+    REQUIRE(named.code == "using namespace sqlite_orm::literals;\n"
+                          "using cte_0 = decltype(1_ctealias);\n"
+                          "using cte_1 = decltype(2_ctealias);\n"
+                          "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(columns(&U::id, "
+                          "&U::x))), cte<cte_1>().as(select(columns(column<cte_0>(&U::id), column<cte_0>(&U::x))))), "
+                          "select(columns(column<cte_1>(&U::id), as_optional(column<cte_1>(&U::x))), "
+                          "left_join<cte_1>(on(column<cte_1>(&U::id) == &T::a)), order_by(&T::id)));");
+    REQUIRE(named.warnings == std::vector<CodegenWarning>{with});
+    REQUIRE(generated("WITH c AS (SELECT * FROM t), d AS (SELECT * FROM c) SELECT d.a FROM d ORDER BY d.id;").code ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "using cte_1 = decltype(2_ctealias);\n"
+            "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(asterisk<T>())), "
+            "cte<cte_1>().as(select(columns(column<cte_0>(&T::id), column<cte_0>(&T::a))))), "
+            "select(column<cte_1>(&T::a), order_by(column<cte_1>(&T::id))));");
 }
 
 // A COALESCE or an IFNULL sqlite_orm reduces to a type holding no NULL is typed that type (card

@@ -89,6 +89,7 @@ namespace sqlite2orm {
             }
             CteColumnList list;
             bool namesAliasedExpression = false;
+            bool readsStar = false;
             for (const auto& column: anchorSelect->columns) {
                 const AstNode* expression = column.expression.get();
                 const auto* columnRef = dynamic_cast<const ColumnRefNode*>(expression);
@@ -130,6 +131,7 @@ namespace sqlite2orm {
                     }
                     list.names.insert(list.names.end(), starNames->begin(), starNames->end());
                     list.spans.insert(list.spans.end(), starNames->size(), SourceSpan{});
+                    readsStar = true;
                 } else if (expression && !expression->sourceSpan.text.empty()) {
                     // SQLite names an expression with no alias by its text as written, which the
                     // quotes keep whole: a list name is read through `stripIdentifierQuotes`.
@@ -137,6 +139,16 @@ namespace sqlite2orm {
                     list.spans.push_back(SourceSpan{});
                 } else {
                     return {};
+                }
+            }
+            if (readsStar) {
+                // No SQL wrote a list a star is listed in, so a name the star repeats is one SQLite
+                // renames (`id:1`): such a CTE is left with no list, as it was before card 770.
+                std::set<std::string> distinctNames;
+                for (const auto& columnName: list.names) {
+                    if (!distinctNames.insert(normalizeSqlIdentifier(columnName)).second) {
+                        return {};
+                    }
                 }
             }
             return namesAliasedExpression || namesEveryColumn ? list : CteColumnList{};

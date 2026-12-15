@@ -115,6 +115,7 @@ namespace sqlite2orm {
         this->context.implicitSourceAlias.reset();
         this->context.canNameInferredFromSources = false;
         this->context.sourcesWrittenWithoutAlias.clear();
+        this->context.naturalJoinAliasesReadPastPlainTable = naturalJoinAliasesReadPastPlainTable(selectNode);
         this->context.countedAliasedSource = false;
         this->context.nextAliasLetter = 0;
         auto isCteKey = [&](std::string_view tableSqlName) -> bool {

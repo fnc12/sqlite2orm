@@ -560,6 +560,14 @@ namespace sqlite2orm {
          */
         std::vector<std::string> sourcesWrittenWithoutAlias;
         /**
+         *  Set by the select generator for the select being generated: the aliases, as SQLite keys
+         *  them, of its NATURAL joined sources a subquery reads past a FROM of its own that reads
+         *  the table plain (`subqueryReadsAliasPastPlainTable`). `natural_join<alias_b<T>>()`
+         *  would write such a source as that same plain table, so `naturalJoinTakesAlias` writes
+         *  it with its alias.
+         */
+        std::vector<std::string> naturalJoinAliasesReadPastPlainTable;
+        /**
          *  Set by the `count(*)` branch when it took `canNameInferredFromSources` up and named an
          *  aliased source, which leaves the inferred FROM with nothing standing for that source.
          *  The select generator reads it back: a `from<...>()` is what puts the source there.

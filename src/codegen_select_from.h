@@ -43,6 +43,7 @@ namespace sqlite2orm {
     bool naturalJoinTakesAlias(const CodeGeneratorContext& context,
                                const std::vector<FromClauseItem>& fromClause,
                                size_t joinIndex);
+    std::vector<std::string> naturalJoinAliasesReadPastPlainTable(const SelectNode& selectNode);
     JoinKind emittedJoinKind(const CodeGeneratorContext& context,
                              const std::vector<FromClauseItem>& fromClause,
                              size_t joinIndex);

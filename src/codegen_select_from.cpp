@@ -137,8 +137,29 @@ namespace sqlite2orm {
             !context.fromSourceAlias(table)) {
             return false;
         }
-        return enclosingQueryReadsTablePlain(context, context.fromSourceAlias(table)->baseStructName) &&
+        const auto& readPastPlainTable = context.naturalJoinAliasesReadPastPlainTable;
+        return (enclosingQueryReadsTablePlain(context, context.fromSourceAlias(table)->baseStructName) ||
+                std::find(readPastPlainTable.begin(), readPastPlainTable.end(), normalizeSqlIdentifier(*table.alias)) !=
+                    readPastPlainTable.end()) &&
                naturalJoinColumnNames(context, fromClause, joinIndex).has_value();
+    }
+
+    /**
+     *  The aliases, as SQLite keys them, of the NATURAL joined sources of `selectNode` a subquery
+     *  reads past a FROM of its own that reads the table plain. Written as the plain table, such a
+     *  source and the subquery's would be one: `FROM c NATURAL JOIN w AS v WHERE EXISTS (SELECT 1
+     *  FROM w WHERE w.y <> v.y)` came out as `WHERE "w"."y" <> "w"."y"`, false of every row (card
+     *  780), so `naturalJoinTakesAlias` writes it with its alias.
+     */
+    std::vector<std::string> naturalJoinAliasesReadPastPlainTable(const SelectNode& selectNode) {
+        std::vector<std::string> aliases;
+        for (const FromClauseItem& item: selectNode.fromClause) {
+            if (item.leadingJoin == JoinKind::naturalInnerJoin && item.table.alias && !item.table.derivedSelect &&
+                subqueryReadsAliasPastPlainTable(selectNode, *item.table.alias, item.table.tableName)) {
+                aliases.push_back(normalizeSqlIdentifier(*item.table.alias));
+            }
+        }
+        return aliases;
     }
 
     /**

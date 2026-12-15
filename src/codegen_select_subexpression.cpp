@@ -66,6 +66,7 @@ namespace sqlite2orm {
             std::optional<TableAliasInfo> savedImplicitSourceAlias;
             bool savedCanNameInferredFromSources;
             std::vector<std::string> savedPlainRowSourceTypes;
+            std::vector<std::string> savedNaturalJoinAliasesReadPastPlainTable;
             bool savedCountedAliasedSource;
             std::optional<std::vector<std::string>> savedSelectSourceTables;
             std::optional<std::vector<ColumnSource>> savedSelectColumnSources;
@@ -87,6 +88,7 @@ namespace sqlite2orm {
                 savedImplicitSourceAlias(std::exchange(context->implicitSourceAlias, std::nullopt)),
                 savedCanNameInferredFromSources(context->canNameInferredFromSources),
                 savedPlainRowSourceTypes(context->sourcesWrittenWithoutAlias),
+                savedNaturalJoinAliasesReadPastPlainTable(context->naturalJoinAliasesReadPastPlainTable),
                 savedCountedAliasedSource(context->countedAliasedSource),
                 savedSelectSourceTables(context->selectSourceTables),
                 savedSelectColumnSources(std::exchange(context->selectColumnSources, std::nullopt)),
@@ -106,6 +108,7 @@ namespace sqlite2orm {
                 ctx->implicitSourceAlias = std::move(savedImplicitSourceAlias);
                 ctx->canNameInferredFromSources = savedCanNameInferredFromSources;
                 ctx->sourcesWrittenWithoutAlias = std::move(savedPlainRowSourceTypes);
+                ctx->naturalJoinAliasesReadPastPlainTable = std::move(savedNaturalJoinAliasesReadPastPlainTable);
                 ctx->countedAliasedSource = savedCountedAliasedSource;
                 ctx->selectSourceTables = std::move(savedSelectSourceTables);
                 ctx->selectColumnSources = std::move(savedSelectColumnSources);
@@ -150,6 +153,7 @@ namespace sqlite2orm {
         this->context.implicitSourceAlias.reset();
         this->context.canNameInferredFromSources = false;
         this->context.sourcesWrittenWithoutAlias.clear();
+        this->context.naturalJoinAliasesReadPastPlainTable = naturalJoinAliasesReadPastPlainTable(selectNode);
         this->context.countedAliasedSource = false;
         // The letters go on from the ones the queries around it took, not from `a` again: a
         // subquery's `alias_a<Posts>` serializes as `"a"` as much as the enclosing

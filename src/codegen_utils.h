@@ -1193,9 +1193,29 @@ namespace sqlite2orm {
      *  and a call this does not know are not taken for such an expression. An AND and an OR, NULL or
      *  not by what the other operand holds in that row, are taken for one where either operand is. Unlike
      *  `resultNeedsAsOptional` it asks nothing about the NULL an expression answers on its own (a
-     *  NaN, a division by zero), only about the one a LEFT JOIN brings in.
+     *  NaN, a division by zero), only about the one a LEFT JOIN brings in — save for a value it
+     *  reaches that `picksValue` answers for, which `picksNull` is asked about instead: `(SELECT
+     *  u.x FROM u WHERE u.id = t.a) + 1` is NULL in a row the subquery finds nothing for.
      */
-    bool carriesNullExtendedRow(const AstNode& astNode, const NullExtendedReference& readsNullExtendedRow);
+    bool carriesNullExtendedRow(const AstNode& astNode,
+                                const NullExtendedReference& readsNullExtendedRow,
+                                const NullExtendedReference& picksNull);
+    /**
+     *  Whether `astNode` is a value picked out of others rather than computed: a CASE, a
+     *  three-argument iif and a scalar subquery. Each of them answers the NULL of the value it
+     *  picks, which neither the operator over it nor its own type need tell.
+     */
+    bool picksValue(const AstNode& astNode);
+    /**
+     *  Whether a value `picksValue` answers for may be NULL: either it answers a NULL of its own
+     *  its type holds none of (`resultNeedsAsOptional`) — a CASE taking no branch, a subquery over
+     *  no row — or its type holds one already, the `std::optional` of `(SELECT t2.a FROM t t2 ...)`
+     *  over a nullable `a` or of an iif picking it.
+     */
+    bool pickedValueMayBeNull(const AstNode& astNode,
+                              const CodeGeneratorContext& context,
+                              const ReferencedColumnResolver& resolveColumn,
+                              const NullExtendedReference& readsNullExtendedRow);
     /**
      *  `generatedResultColumnCppType` of a result column of `selectNode`, its references resolved
      *  the way `selectResultNeedsAsOptional` resolves them, over the FROM clause of that select.

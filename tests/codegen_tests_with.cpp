@@ -1424,7 +1424,7 @@ TEST_CASE("codegen: WITH names the result column of a CTE, not a subquery inside
             "using cte_0 = decltype(1_ctealias);\n"
             "constexpr auto c__y = colalias_a{};\n"
             "auto rows = storage.with(cte<cte_0>(\"y\").as(select(c(select(max(&Users::id))) + 1 >>= c__y, "
-            "from<Users>())), select(column<cte_0>(c__y)));");
+            "from<Users>())), select(as_optional(column<cte_0>(c__y))));");
 }
 
 TEST_CASE("codegen: WITH legacy_colalias over a CTE read through a table alias names its member as indexed_typedef") {
@@ -3419,6 +3419,53 @@ TEST_CASE("codegen: an iif column of a CTE that may pick NULL is widened") {
                      "select(as_optional(column<cte_0>(c__v))));");
     REQUIRE(lastOf("WITH c(v) AS (SELECT iif(t.id > 1, 7, 0) FROM t) SELECT v FROM c;") ==
             prefix + "auto rows = storage.with(cte<cte_0>(\"v\").as(select(iif(c(&T::id) > 1, 7, 0) >>= c__v)), "
+                     "select(column<cte_0>(c__v)));");
+}
+
+// An operator over a scalar subquery, a CASE or a three-argument iif answers the NULL of the value
+// they pick, but the field the body of a CTE writes for it is the type the operator is generated as,
+// so `(SELECT u.x FROM u WHERE u.id = t.a) + 1` read the NULL of a subquery with no row back as 0
+// (card 784), and so did a subquery over a nullable column, an iif picking one, a call that
+// propagates a NULL and the driving arm of a compound. Such a column is widened where it is read; a
+// `count(*)` subquery and a CASE between two literals leave it as it is.
+TEST_CASE("codegen: a CTE column computed over a picked value that may be NULL is widened") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "constexpr auto c__v = colalias_a{};\n"
+                               "auto rows = storage.with(cte<cte_0>(\"v\").as(";
+    const std::string xOfA = "select(&U::x, from<U>(), where(c(&U::id) == &T::a))";
+    REQUIRE(lastOf("WITH c(v) AS (SELECT (SELECT u.x FROM u WHERE u.id = t.a) + 1 FROM t) SELECT v FROM c;") ==
+            prefix + "select(c(" + xOfA + ") + 1 >>= c__v, from<T>())), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c(v) AS (SELECT CASE WHEN t.id > 0 THEN (SELECT u.x FROM u WHERE u.id = t.a) ELSE 0 END + 1 "
+                   "FROM t) SELECT v FROM c;") ==
+            prefix + "select(case_<int>().when(c(&T::id) > 0, then(" + xOfA +
+                ")).else_(0).end() + 1 >>= c__v, from<T>())), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c(v) AS (SELECT iif(t.id > 0, (SELECT u.x FROM u WHERE u.id = t.a), 0) + 1 FROM t) SELECT v "
+                   "FROM c;") == prefix + "select(iif(c(&T::id) > 0, " + xOfA +
+                                     ", 0) + 1 >>= c__v, from<T>())), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c(v) AS (SELECT (SELECT t2.a FROM t t2 WHERE t2.id = t.id) + 1 FROM t) SELECT v FROM c;") ==
+            prefix + "select(c(select(alias_column<alias_a<T>>(&T::a), from<alias_a<T>>(), "
+                     "where(alias_column<alias_a<T>>(&T::id) == &T::id))) + 1 >>= c__v, from<T>())), "
+                     "select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c(v) AS (SELECT iif(t.id > 0, t.a, 0) + 1 FROM t) SELECT v FROM c;") ==
+            prefix + "select(iif(c(&T::id) > 0, &T::a, 0) + 1 >>= c__v)), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c(v) AS (SELECT upper((SELECT u.y FROM u WHERE u.id = t.a)) FROM t) SELECT v FROM c;") ==
+            prefix + "select(upper(select(&U::y, from<U>(), where(c(&U::id) == &T::a))) >>= c__v, from<T>())), "
+                     "select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c(v) AS (SELECT (SELECT u.x FROM u WHERE u.id = t.a) + 1 FROM t UNION ALL SELECT 4) SELECT v "
+                   "FROM c;") ==
+            prefix + "union_all(select(c(" + xOfA +
+                ") + 1 >>= c__v, from<T>()), select(4))), select(as_optional(column<cte_0>(c__v))));");
+    REQUIRE(lastOf("WITH c(v) AS (SELECT (SELECT count(*) FROM u WHERE u.id = t.a) + 1 FROM t) SELECT v FROM c;") ==
+            prefix + "select(c(select(count<U>(), from<U>(), where(c(&U::id) == &T::a))) + 1 >>= c__v, "
+                     "from<T>())), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c(v) AS (SELECT CASE WHEN t.id > 1 THEN 7 ELSE 0 END + 1 FROM t) SELECT v FROM c;") ==
+            prefix + "select(case_<int>().when(c(&T::id) > 1, then(7)).else_(0).end() + 1 >>= c__v)), "
                      "select(column<cte_0>(c__v)));");
 }
 

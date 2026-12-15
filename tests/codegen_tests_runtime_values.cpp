@@ -1841,6 +1841,29 @@ TEST_CASE("runtime: a CTE read through a star or by the name of an expression co
                                                                       "NULL|NULL,7|4"});
 }
 
+// The same column read by name in a DML statement under WITH did not compile (card 768). Expected `orders`
+// after each statement checked against sqlite3 3.51 over the same rows.
+TEST_CASE("runtime: a CTE read by the name of an expression column with no alias in a DML statement changes "
+          "SQLite's rows") {
+    const std::string schema(usersOrdersSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::string orders = lastOf("SELECT oid, uid, name, amount FROM orders ORDER BY oid;");
+    REQUIRE(usersOrdersRowValues({lastOf("WITH c AS (SELECT oid, amount + 1 FROM orders) UPDATE orders SET amount = "
+                                         "(SELECT c.\"amount + 1\" FROM c WHERE c.oid = orders.oid) WHERE oid = 11;") +
+                                  " " + orders}) == std::vector<std::string>{"10|1|a|5,11|2|b|8,12|1|a|9"});
+    REQUIRE(usersOrdersRowValues({lastOf("WITH c AS (SELECT id, id + 10 FROM users) DELETE FROM orders WHERE oid IN "
+                                         "(SELECT \"id + 10\" FROM c);") +
+                                  " " + orders}) == std::vector<std::string>{"10|1|a|5"});
+    REQUIRE(usersOrdersRowValues({lastOf("WITH c AS (SELECT id, name, id + 10 FROM users) INSERT INTO orders (uid, "
+                                         "name, amount) SELECT id, name, \"id + 10\" FROM c WHERE id = 3;") +
+                                  " " + orders}) == std::vector<std::string>{"10|1|a|5,11|2|b|7,12|1|a|9,13|3|c|13"});
+    REQUIRE(usersOrdersRowValues({lastOf("WITH c AS (SELECT id, id + 10 FROM users) INSERT INTO orders (uid, name, "
+                                         "amount) VALUES (3, 'z', (SELECT c.\"id + 10\" FROM c WHERE c.id = 2));") +
+                                  " " + orders}) == std::vector<std::string>{"10|1|a|5,11|2|b|7,12|1|a|9,13|3|z|12"});
+}
+
 // A CTE repeating the text of an expression column with no alias, `x + 1, x + 1`, read through a star
 // over a LEFT JOIN bringing it in read a row with no match back as `NULL, 0, 0` (card 765). Expected rows
 // checked against sqlite3 3.51 over `leftJoinSchema`.

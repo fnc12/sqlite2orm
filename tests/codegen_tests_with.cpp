@@ -3031,6 +3031,43 @@ TEST_CASE("codegen: a CTE read through a star or by the name of an expression co
             "select(column<cte_0>(&U::id), left_join<cte_0>(on(column<cte_0>(&U::id) == &T::a)), order_by(&T::id)));");
 }
 
+// The same column read by name in a DML statement under WITH - in SET or WHERE of an UPDATE or a DELETE,
+// in the SELECT or VALUES of an INSERT - gave the CTE no column list, so the statement read a member
+// `&U::x___1` no struct has and did not compile (card 768). It reads the column alias now; a DML statement
+// reading the CTE some other way keeps the code it had.
+TEST_CASE("codegen: a CTE read by the name of an expression column with no alias in a DML statement names its "
+          "columns") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string listed = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "constexpr auto c__id = colalias_a{};\n"
+                               "constexpr auto c__x___1 = colalias_b{};\n"
+                               "storage.with(cte<cte_0>(\"id\", \"x + 1\").as(select(columns(&U::id >>= c__id, "
+                               "c(&U::x) + 1 >>= c__x___1))), ";
+    REQUIRE(lastOf("WITH c AS (SELECT id, x + 1 FROM u) UPDATE t SET a = (SELECT c.\"x + 1\" FROM c WHERE c.id = "
+                   "t.id) WHERE id = 7;") ==
+            listed + "update_all(set(c(&T::a) = select(column<cte_0>(c__x___1), from<cte_0>(), "
+                     "where(column<cte_0>(c__id) == &T::id))), where(c(&T::id) == 7)));");
+    REQUIRE(lastOf("WITH c AS (SELECT id, x + 1 FROM u) DELETE FROM t WHERE a IN (SELECT \"x + 1\" FROM c);") ==
+            listed + "remove_all<T>(where(in(&T::a, select(column<cte_0>(c__x___1))))));");
+    REQUIRE(lastOf("WITH c AS (SELECT id, x + 1 FROM u) INSERT INTO t (id, a) SELECT id + 100, \"x + 1\" FROM c;") ==
+            listed + "insert(into<T>(), columns(&T::id, &T::a), select(columns(column<cte_0>(c__id) + 100, "
+                     "column<cte_0>(c__x___1)))));");
+    REQUIRE(lastOf("WITH c AS (SELECT id, x + 1 FROM u) INSERT INTO t (id, a) VALUES (5, (SELECT c.\"x + 1\" FROM c "
+                   "WHERE c.id = 7));") ==
+            listed + "insert(into<T>(), columns(&T::id, &T::a), values(std::make_tuple(5, "
+                     "select(column<cte_0>(c__x___1), where(column<cte_0>(c__id) == 7))))));");
+    REQUIRE(lastOf("WITH c AS (SELECT id, x + 1 FROM u) DELETE FROM t WHERE id IN (SELECT id FROM c);") ==
+            "using namespace sqlite_orm::literals;\n"
+            "using cte_0 = decltype(1_ctealias);\n"
+            "storage.with(cte<cte_0>().as(select(columns(&U::id, c(&U::x) + 1))), "
+            "remove_all<T>(where(in(&T::id, select(column<cte_0>(&U::id))))));");
+}
+
 // The column list a star or a name reading such a column gives the CTE names the column after `x___1`, which
 // the warning says, and a bare `*` over a join reading the CTE spells out its columns, so the warning that the
 // batch does not declare them is gone. A CTE read any other way gives no column list and no warning of it.

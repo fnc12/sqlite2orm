@@ -3,6 +3,7 @@
 #include "codegen_utils.h"
 
 #include <initializer_list>
+#include <optional>
 
 namespace sqlite2orm {
 
@@ -22,23 +23,7 @@ namespace sqlite2orm {
                     return false;
                 }
                 if (const auto* select = dynamic_cast<const SelectNode*>(node)) {
-                    Scope scope = outer;
-                    for (const auto& item: select->fromClause) {
-                        if (item.table.derivedSelect) {
-                            if (item.table.alias) {
-                                scope.erase(normalizeSqlIdentifier(*item.table.alias));
-                            }
-                            continue;
-                        }
-                        const std::string qualifier =
-                            normalizeSqlIdentifier(item.table.alias ? *item.table.alias : item.table.tableName);
-                        if (normalizeSqlIdentifier(item.table.tableName) == this->cteKey) {
-                            scope.insert(qualifier);
-                        } else {
-                            scope.erase(qualifier);
-                        }
-                    }
-                    return this->inClauses(*select, outer, scope);
+                    return this->inClauses(*select, outer, this->scopePastFrom(select->fromClause, outer));
                 }
                 if (const auto* compound = dynamic_cast<const CompoundSelectNode*>(node)) {
                     for (const auto& arm: compound->selects) {
@@ -56,6 +41,22 @@ namespace sqlite2orm {
                     }
                     return this->inStatement(with->statement.get(), outer);
                 }
+                if (const auto* insert = dynamic_cast<const InsertNode*>(node)) {
+                    return this->inInsert(*insert, outer);
+                }
+                if (const auto* update = dynamic_cast<const UpdateNode*>(node)) {
+                    const Scope scope =
+                        this->scopePastFrom(update->fromClause, withoutTable(outer, update->tableName, update->alias));
+                    return this->inFrom(update->fromClause, outer, scope) ||
+                           this->inAssignments(update->assignments, scope) ||
+                           this->inExpression(update->whereClause.get(), scope) ||
+                           this->inReturning(update->returning, scope);
+                }
+                if (const auto* deleteNode = dynamic_cast<const DeleteNode*>(node)) {
+                    const Scope scope = withoutTable(outer, deleteNode->tableName, deleteNode->alias);
+                    return this->inExpression(deleteNode->whereClause.get(), scope) ||
+                           this->inReturning(deleteNode->returning, scope);
+                }
                 return false;
             }
 
@@ -63,14 +64,38 @@ namespace sqlite2orm {
             std::string cteKey;
             const std::set<std::string>& columnKeys;
 
-            /** Whether the clauses of `select` read the column: `scope` past its FROM, `outer` above it. */
-            bool inClauses(const SelectNode& select, const Scope& outer, const Scope& scope) const {
-                for (const auto& column: select.columns) {
-                    if (this->inExpression(column.expression.get(), scope)) {
-                        return true;
+            /** `outer` without the qualifier a table of a DML statement takes, which hides a CTE of that name. */
+            static Scope
+            withoutTable(const Scope& outer, const std::string& tableName, const std::optional<std::string>& alias) {
+                Scope scope = outer;
+                scope.erase(normalizeSqlIdentifier(alias ? *alias : tableName));
+                return scope;
+            }
+
+            /** The qualifiers naming the CTE past the FROM `items`, over `outer`. */
+            Scope scopePastFrom(const std::vector<FromClauseItem>& items, const Scope& outer) const {
+                Scope scope = outer;
+                for (const auto& item: items) {
+                    if (item.table.derivedSelect) {
+                        if (item.table.alias) {
+                            scope.erase(normalizeSqlIdentifier(*item.table.alias));
+                        }
+                        continue;
+                    }
+                    const std::string qualifier =
+                        normalizeSqlIdentifier(item.table.alias ? *item.table.alias : item.table.tableName);
+                    if (normalizeSqlIdentifier(item.table.tableName) == this->cteKey) {
+                        scope.insert(qualifier);
+                    } else {
+                        scope.erase(qualifier);
                     }
                 }
-                for (const auto& item: select.fromClause) {
+                return scope;
+            }
+
+            /** Whether the FROM `items` read the column: `scope` past them, `outer` above them. */
+            bool inFrom(const std::vector<FromClauseItem>& items, const Scope& outer, const Scope& scope) const {
+                for (const auto& item: items) {
                     if (this->inExpression(item.onExpression.get(), scope) ||
                         this->inStatement(item.table.derivedSelect.get(), outer)) {
                         return true;
@@ -81,7 +106,52 @@ namespace sqlite2orm {
                         }
                     }
                 }
-                if (this->inExpression(select.whereClause.get(), scope) ||
+                return false;
+            }
+
+            /** Whether `insert` reads the column: its SELECT over `outer`, its other clauses past its table. */
+            bool inInsert(const InsertNode& insert, const Scope& outer) const {
+                const Scope scope = withoutTable(outer, insert.tableName, std::nullopt);
+                for (const auto& row: insert.valueRows) {
+                    for (const auto& value: row) {
+                        if (this->inExpression(value.get(), scope)) {
+                            return true;
+                        }
+                    }
+                }
+                return this->inStatement(insert.selectStatement.get(), outer) ||
+                       this->inAny({insert.upsertConflictWhere.get(), insert.upsertUpdateWhere.get()}, scope) ||
+                       this->inAssignments(insert.upsertUpdateAssignments, scope) ||
+                       this->inReturning(insert.returning, scope);
+            }
+
+            bool inAssignments(const std::vector<UpdateAssignment>& assignments, const Scope& scope) const {
+                for (const auto& assignment: assignments) {
+                    if (this->inExpression(assignment.value.get(), scope)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            bool inReturning(const std::vector<ReturningColumn>& returning, const Scope& scope) const {
+                for (const auto& column: returning) {
+                    if (this->inExpression(column.expression.get(), scope)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            /** Whether the clauses of `select` read the column: `scope` past its FROM, `outer` above it. */
+            bool inClauses(const SelectNode& select, const Scope& outer, const Scope& scope) const {
+                for (const auto& column: select.columns) {
+                    if (this->inExpression(column.expression.get(), scope)) {
+                        return true;
+                    }
+                }
+                if (this->inFrom(select.fromClause, outer, scope) ||
+                    this->inExpression(select.whereClause.get(), scope) ||
                     this->inExpression(select.having.get(), scope) ||
                     this->inExpression(select.limitValue.get(), scope) ||
                     this->inExpression(select.offsetValue.get(), scope) || this->inOrderBy(select.orderBy, scope)) {

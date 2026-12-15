@@ -115,6 +115,7 @@ namespace sqlite2orm {
         this->context.implicitSourceAlias.reset();
         this->context.canNameInferredFromSources = false;
         this->context.sourcesWrittenWithoutAlias.clear();
+        this->context.naturalJoinAliasesReadPastPlainTable = naturalJoinAliasesReadPastPlainTable(selectNode);
         this->context.countedAliasedSource = false;
         this->context.nextAliasLetter = 0;
         auto isCteKey = [&](std::string_view tableSqlName) -> bool {
@@ -274,6 +275,8 @@ namespace sqlite2orm {
         }
         this->context.canNameInferredFromSources =
             fromSources.leadingAnyAliased && !fromSources.hasCteSource && !starReadsPlainStruct;
+        this->context.countedLeadingCteTypedef =
+            countedLeadingCteSource(this->context, selectNode.fromClause, fromSources);
         // How many of the FROM items the `from<...>()` will stand for, which the join loop has to
         // know while the clause itself is only written once every clause that can name a source has
         // been generated. A comma or CROSS JOIN run of more than one aliased source is always written

@@ -39,6 +39,7 @@ namespace sqlite2orm {
                 const std::string& countRowType =
                     this->context.implicitSingleSourceCteTypedef ? *this->context.implicitSingleSourceCteTypedef
                     : countsAliasedSource                        ? this->context.implicitSourceAlias->ormAliasType
+                    : this->context.countedLeadingCteTypedef     ? *this->context.countedLeadingCteTypedef
                                                                  : this->context.structName;
                 if (countsAliasedSource) {
                     this->context.countedAliasedSource = true;

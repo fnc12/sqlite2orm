@@ -137,8 +137,53 @@ namespace sqlite2orm {
             !context.fromSourceAlias(table)) {
             return false;
         }
-        return enclosingQueryReadsTablePlain(context, context.fromSourceAlias(table)->baseStructName) &&
+        const auto& readPastPlainTable = context.naturalJoinAliasesReadPastPlainTable;
+        return (enclosingQueryReadsTablePlain(context, context.fromSourceAlias(table)->baseStructName) ||
+                std::find(readPastPlainTable.begin(), readPastPlainTable.end(), normalizeSqlIdentifier(*table.alias)) !=
+                    readPastPlainTable.end()) &&
                naturalJoinColumnNames(context, fromClause, joinIndex).has_value();
+    }
+
+    /**
+     *  The aliases, as SQLite keys them, of the NATURAL joined sources of `selectNode` a subquery
+     *  reads past a FROM of its own that reads the table plain. Written as the plain table, such a
+     *  source and the subquery's would be one: `FROM c NATURAL JOIN w AS v WHERE EXISTS (SELECT 1
+     *  FROM w WHERE w.y <> v.y)` came out as `WHERE "w"."y" <> "w"."y"`, false of every row (card
+     *  780), so `naturalJoinTakesAlias` writes it with its alias.
+     */
+    std::vector<std::string> naturalJoinAliasesReadPastPlainTable(const SelectNode& selectNode) {
+        std::vector<std::string> aliases;
+        for (const FromClauseItem& item: selectNode.fromClause) {
+            if (item.leadingJoin == JoinKind::naturalInnerJoin && item.table.alias && !item.table.derivedSelect &&
+                subqueryReadsAliasPastPlainTable(selectNode, *item.table.alias, item.table.tableName)) {
+                aliases.push_back(normalizeSqlIdentifier(*item.table.alias));
+            }
+        }
+        return aliases;
+    }
+
+    /**
+     *  The CTE a `count(*)` of a select counts where its FROM is led by that CTE and the first
+     *  table after it is read through an alias alone. `count<T>()` of that table names a source
+     *  no FROM item reads plainly: `FROM c JOIN w AS v ON …` came out as `select(count<W>(),
+     *  join<alias_a<W>>(on(…)))`, which sqlite_orm runs over a FROM of `"w"` with `c` nowhere —
+     *  `SQL logic error` (card 780). `count<cte_0>()` names the source the FROM is led by; a SQL
+     *  alias of the CTE that no `alias_a<cte_0>` carries leaves it read as that CTE all the same.
+     */
+    std::optional<std::string> countedLeadingCteSource(const CodeGeneratorContext& context,
+                                                       const std::vector<FromClauseItem>& fromClause,
+                                                       const SelectFromSources& sources) {
+        if (fromClause.empty() || fromClause.front().table.derivedSelect ||
+            context.fromSourceAlias(fromClause.front().table) ||
+            !sources.aliasBaseStructs.contains(context.structName)) {
+            return std::nullopt;
+        }
+        const auto cteIt =
+            context.activeCteTypedefByTableKey.find(normalizeSqlIdentifier(fromClause.front().table.tableName));
+        if (cteIt == context.activeCteTypedefByTableKey.end()) {
+            return std::nullopt;
+        }
+        return cteIt->second;
     }
 
     /**

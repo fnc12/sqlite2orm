@@ -2494,12 +2494,12 @@ TEST_CASE("codegen: a table star beside other columns in a CTE over an undeclare
                                                            {withWarning}});
 }
 
-// A star over the alias of a CTE in another CTE is the CTE's row, `asterisk<cte_0>()`, and stands
-// for the CTE's columns where it is not the only result column (card 645, runtime cases in
-// codegen_tests_runtime_values.cpp). Where one column of that CTE is an unnamed expression, the star
-// left it naming no column list: beside the others sqlite_orm counted it as one column, and alone it
-// gave the later CTE no column a select could name (card 764). The CTE takes the names SQLite gives its
-// columns as its column list, and the star stands for them, alone or not.
+// A star over the alias of a CTE in another CTE stands for the columns of that CTE, alone or beside
+// other result columns. Card 645 spelled it out only beside others and left a lone star as the CTE's
+// row, `asterisk<cte_0>()` (runtime cases in codegen_tests_runtime_values.cpp); where one column of the
+// CTE was an unnamed expression, the star beside others was counted as one column, and alone it gave
+// the later CTE no column a select could name (card 764). Now the CTE takes the names SQLite gives its
+// columns as its column list, and the star stands for them.
 TEST_CASE("codegen: a star over the alias of a CTE whose columns are unnamed in another CTE spells them out") {
     const std::string schema = "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, nick TEXT);\n";
     const std::vector<CodegenWarning> warnings{

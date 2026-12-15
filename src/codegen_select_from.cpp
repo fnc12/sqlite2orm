@@ -671,8 +671,9 @@ namespace sqlite2orm {
      *  is spelled out the same way with no alias in sight: `asterisk<T>()` stands for the leading
      *  source alone, and `FROM users LEFT JOIN orders USING (name)` would give the CTE the columns
      *  of `users` and none of `orders`. The star stays where the batch does not declare the columns
-     *  of a source it reads, or reads one that is no table — a CTE, a subquery, a table-valued
-     *  function — and `warnings` says why its code does not compile or what it leaves out. A star
+     *  of a source it reads, or reads one that is no table — a CTE whose columns the batch does not
+     *  name, a subquery, a table-valued function — and `warnings` says why its code does not
+     *  compile or what it leaves out. A star
      *  over an earlier CTE, `*` or `y.*` of `FROM c AS y`, stands for the columns the batch names
      *  `c`: `asterisk<cte_0>()` gives the CTE no column a select reading it can name, and
      *  `column<cte_1>("id")` does not compile (card 764). Where the batch does not name every

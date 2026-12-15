@@ -756,16 +756,11 @@ namespace sqlite2orm {
             if (cteSource) {
                 const TableAliasInfo* alias = context.fromSourceAlias(*cteSource);
                 const bool readThroughAlias = alias && !context.isWrittenWithoutAlias(*alias);
-                auto sourceColumns = readsEarlierCte(context, *cteSource)
-                                         ? cteSourceColumns(context, *cteSource, star->tableName, *star)
-                                         : std::nullopt;
-                if (!sourceColumns && selectNode.columns.size() == 1u && !readThroughAlias &&
-                    !cteReadsNullExtendedRow(context, *cteSource)) {
+                auto sourceColumns = cteSourceColumns(context, *cteSource, star->tableName, *star);
+                if ((!sourceColumns || !readsEarlierCte(context, *cteSource)) && selectNode.columns.size() == 1u &&
+                    !readThroughAlias && !cteReadsNullExtendedRow(context, *cteSource)) {
                     columns.push_back(column);
                     continue;
-                }
-                if (!sourceColumns) {
-                    sourceColumns = cteSourceColumns(context, *cteSource, star->tableName, *star);
                 }
                 if (!sourceColumns) {
                     warnings.push_back(sourceSpanWarning(

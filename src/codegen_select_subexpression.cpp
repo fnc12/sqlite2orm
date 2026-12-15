@@ -68,6 +68,7 @@ namespace sqlite2orm {
             std::vector<std::string> savedPlainRowSourceTypes;
             std::vector<std::string> savedNaturalJoinAliasesReadPastPlainTable;
             bool savedCountedAliasedSource;
+            std::optional<std::string> savedCountedLeadingCteTypedef;
             std::optional<std::vector<std::string>> savedSelectSourceTables;
             std::optional<std::vector<ColumnSource>> savedSelectColumnSources;
             std::map<std::string, const AstNode*> savedResultColumnAliases;
@@ -90,6 +91,7 @@ namespace sqlite2orm {
                 savedPlainRowSourceTypes(context->sourcesWrittenWithoutAlias),
                 savedNaturalJoinAliasesReadPastPlainTable(context->naturalJoinAliasesReadPastPlainTable),
                 savedCountedAliasedSource(context->countedAliasedSource),
+                savedCountedLeadingCteTypedef(context->countedLeadingCteTypedef),
                 savedSelectSourceTables(context->selectSourceTables),
                 savedSelectColumnSources(std::exchange(context->selectColumnSources, std::nullopt)),
                 // The result list of the subquery sees no alias, its own or one of the query around it.
@@ -110,6 +112,7 @@ namespace sqlite2orm {
                 ctx->sourcesWrittenWithoutAlias = std::move(savedPlainRowSourceTypes);
                 ctx->naturalJoinAliasesReadPastPlainTable = std::move(savedNaturalJoinAliasesReadPastPlainTable);
                 ctx->countedAliasedSource = savedCountedAliasedSource;
+                ctx->countedLeadingCteTypedef = std::move(savedCountedLeadingCteTypedef);
                 ctx->selectSourceTables = std::move(savedSelectSourceTables);
                 ctx->selectColumnSources = std::move(savedSelectColumnSources);
                 ctx->selectResultColumnAliases = std::move(savedResultColumnAliases);
@@ -672,6 +675,8 @@ namespace sqlite2orm {
         }
         this->context.canNameInferredFromSources =
             fromSources.leadingAnyAliased && !fromSources.hasCteSource && !starReadsPlainStruct;
+        this->context.countedLeadingCteTypedef =
+            countedLeadingCteSource(this->context, selectNode.fromClause, fromSources);
         // The same count and the same emissions the outer select settles, for the same reason.
         const size_t sourcesNamedByFromClause =
             this->context.canNameInferredFromSources && fromSources.leadingTypes.size() > 1u

@@ -574,6 +574,12 @@ namespace sqlite2orm {
          */
         bool countedAliasedSource = false;
         /**
+         *  Set by the select generator for the select being generated: the CTE a `count(*)` counts
+         *  over a FROM led by that CTE, where the table the branch would otherwise count is read
+         *  through an alias alone (`countedLeadingCteSource`).
+         */
+        std::optional<std::string> countedLeadingCteTypedef;
+        /**
          *  Set by the compound-select emitter when the form it handed back is a compound one —
          *  `union_(...)`, `union_all(...)`, `intersect(...)`, `except(...)`. A compound is a
          *  statement to sqlite_orm, not an expression: its serializer writes no parentheses of its

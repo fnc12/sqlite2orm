@@ -163,6 +163,30 @@ namespace sqlite2orm {
     }
 
     /**
+     *  The CTE a `count(*)` of a select counts where its FROM is led by that CTE and the first
+     *  table after it is read through an alias alone. `count<T>()` of that table names a source
+     *  no FROM item reads plainly: `FROM c JOIN w AS v ON …` came out as `select(count<W>(),
+     *  join<alias_a<W>>(on(…)))`, which sqlite_orm runs over a FROM of `"w"` with `c` nowhere —
+     *  `SQL logic error` (card 780). `count<cte_0>()` names the source the FROM is led by; a SQL
+     *  alias of the CTE that no `alias_a<cte_0>` carries leaves it read as that CTE all the same.
+     */
+    std::optional<std::string> countedLeadingCteSource(const CodeGeneratorContext& context,
+                                                       const std::vector<FromClauseItem>& fromClause,
+                                                       const SelectFromSources& sources) {
+        if (fromClause.empty() || fromClause.front().table.derivedSelect ||
+            context.fromSourceAlias(fromClause.front().table) ||
+            !sources.aliasBaseStructs.contains(context.structName)) {
+            return std::nullopt;
+        }
+        const auto cteIt =
+            context.activeCteTypedefByTableKey.find(normalizeSqlIdentifier(fromClause.front().table.tableName));
+        if (cteIt == context.activeCteTypedefByTableKey.end()) {
+            return std::nullopt;
+        }
+        return cteIt->second;
+    }
+
+    /**
      *  The join actually written for a FROM item that is a join clause of its own. A comma or a
      *  CROSS JOIN bringing in an aliased source cannot go through `cross_join<alias_b<T>>()`:
      *  sqlite_orm serializes that as a plain `CROSS JOIN "t"`, and every `alias_column<alias_b<T>>`

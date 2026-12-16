@@ -977,11 +977,31 @@ namespace sqlite2orm {
             // carry it move to `std::optional` of. The other arms stay as they are: an arm
             // `std::optional<int>` and an arm `bool` still meet at `std::optional<int>`, while an
             // `std::optional<bool>` beside it has no common type at all. A `nullptr` converts to an
-            // `std::string` and to no number, so a NULL arm beside numbers leaves the column as
-            // written: no widening gives it a common type.
+            // `std::string` and to no number, so a NULL arm beside numbers is read through
+            // `cast<std::optional<T>>(nullptr)`, T the type of the column, which the arms of a
+            // value convert to as they are: `1 UNION ALL NULL` meets at `std::optional<int>`, and
+            // `u.x UNION ALL NULL UNION ALL t.a` at the `std::optional<int64_t>` of `t.a`.
             const std::optional<std::string> widenedCppType =
                 sameTypeEverywhere ? valueCppTypes.front() : commonArithmeticCppType(valueCppTypes);
-            if (!widenedCppType || (someArmReadsNull && !convertsImplicitly(kNullCppType, *widenedCppType))) {
+            const bool castsNullArms =
+                someArmReadsNull && (!widenedCppType || !convertsImplicitly(kNullCppType, *widenedCppType));
+            if (castsNullArms) {
+                std::vector<std::optional<std::string>> plainValueCppTypes;
+                for (const auto& cppType: valueCppTypes) {
+                    plainValueCppTypes.emplace_back(optionalValueCppType(*cppType).value_or(*cppType));
+                }
+                const std::optional<std::string> nullValueCppType = commonArithmeticCppType(plainValueCppTypes);
+                if (!nullValueCppType) {
+                    continue;
+                }
+                widenedColumns[columnIndex].nullCastCppType = "std::optional<" + *nullValueCppType + ">";
+                for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
+                    if (armCppTypes[armIndex] == kNullCppType) {
+                        widenedColumns[columnIndex].nullCastArms.push_back(arms[armIndex]);
+                    }
+                }
+            }
+            if (!widenedCppType) {
                 continue;
             }
             if (sameTypeEverywhere) {
@@ -989,7 +1009,7 @@ namespace sqlite2orm {
                 // cast: the arms move to `int64_t` together and keep their common type.
                 widenedColumns[columnIndex].integerCast = everyArmNeedsIntegerCast;
             }
-            bool someArmNeedsWidening = someArmReadsNull && !optionalValueCppType(*widenedCppType);
+            bool someArmNeedsWidening = someArmReadsNull && !castsNullArms && !optionalValueCppType(*widenedCppType);
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
                 const AstNode& columnExpression = *armColumns[armIndex].at(columnIndex).expression;
                 someArmNeedsWidening = someArmNeedsWidening || resultNeedsAsOptional(columnExpression,
@@ -1068,6 +1088,8 @@ namespace sqlite2orm {
                         rowCppType = "int64_t";
                     } else if (armIn(widening.commonCastArms)) {
                         rowCppType = widening.commonCastCppType;
+                    } else if (armIn(widening.nullCastArms)) {
+                        rowCppType = widening.nullCastCppType;
                     }
                     if (armIn(widening.asOptionalArms)) {
                         rowCppType = "std::optional<" + rowCppType + ">";

@@ -25,7 +25,10 @@ namespace sqlite2orm {
      *  compound of several columns the `std::tuple` rows may meet only at a row that narrows the
      *  column (`a > 1, a UNION ALL -1, 5` reads the `-1` back as a `bool`), or nowhere, so the
      *  narrower arms are cast to the type of the widest one, the way `std::common_type` of the arms
-     *  alone would read them.
+     *  alone would read them. `nullCastArms` names the NULL arms of a column whose other arms are
+     *  arithmetic, which read it through `cast<nullCastCppType>(nullptr)`, the `std::optional` of
+     *  the type of the column: a `nullptr` converts to no number, so `1 UNION ALL NULL` has no
+     *  common type as written, while `std::optional<int>` takes the `int` of the arm `1`.
      */
     struct ResultColumnWidening {
         bool integerCast = false;
@@ -33,6 +36,8 @@ namespace sqlite2orm {
         std::vector<const SelectNode*> integerCastArms;
         std::vector<const SelectNode*> commonCastArms;
         std::string commonCastCppType;
+        std::vector<const SelectNode*> nullCastArms;
+        std::string nullCastCppType;
         bool asOptionalAsPlainSelect = false;
 
         bool operator==(const ResultColumnWidening&) const = default;

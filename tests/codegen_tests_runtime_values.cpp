@@ -2171,8 +2171,8 @@ TEST_CASE("runtime: a CTE reading a t.* beside an expression named by AS reads t
                                                                       "NULL,q"});
 }
 
-// A `t.*` beside an expression named by `AS` whose names repeat was listed `id` twice and did not compile
-// (card 770). Expected rows checked against sqlite3 over `leftJoinSchema`.
+// A `t.*` beside an expression named by `AS` whose names repeat reads back the names SQLite gives, `id:1`, not a
+// list made from the star (card 770). Expected rows checked against sqlite3 over `leftJoinSchema`.
 TEST_CASE("runtime: a CTE reading a t.* beside an expression named by AS reads back the names that repeat") {
     const std::string schema(leftJoinSchema);
     const auto lastOf = [&schema](std::string_view sql) {

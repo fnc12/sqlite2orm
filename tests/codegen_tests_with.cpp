@@ -4527,8 +4527,8 @@ TEST_CASE("codegen: a CTE reading a t.* beside an expression named by AS lists t
 }
 
 // A `t.*` beside an expression named by `AS` whose names repeat - `t.*, u.*`, `t.*, t.*`, `t.*, a + 1 AS id` -
-// was listed as written, `id` twice, and the two `c__id` did not compile (card 770). SQLite names the second
-// `id:1`, and such a CTE takes the names it gives.
+// is not given a list made from the star: SQLite renames the repeat `id:1`, and a list written `id` twice would
+// declare `c__id` twice (card 770).
 TEST_CASE("codegen: a CTE reading a t.* beside an expression named by AS renames the names that repeat") {
     constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
                                         "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";

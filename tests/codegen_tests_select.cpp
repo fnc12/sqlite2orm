@@ -3177,8 +3177,8 @@ TEST_CASE("codegen: a string literal arm is widened beside a NOT NULL LEFT JOIN 
 
 // A NULL arm is generated as `nullptr`, which converts to the `std::string` of a string arm beside
 // it, so `'q' UNION ALL NULL` read the NULL back as "" (card 732). The NULL arm now widens the arms
-// of a value, which the `nullptr` still converts to; an arm already optional stays as written, and
-// so does a column of numbers, which no `nullptr` converts to.
+// of a value, which the `nullptr` still converts to; an arm already optional stays as written. A
+// column of numbers, which no `nullptr` converts to, casts the NULL instead (card 734).
 TEST_CASE("codegen: a NULL literal arm widens the string arms of a compound") {
     constexpr std::string_view schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
                                         "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
@@ -3201,9 +3201,46 @@ TEST_CASE("codegen: a NULL literal arm widens the string arms of a compound") {
     REQUIRE(lastOf("SELECT t.b FROM t UNION ALL SELECT NULL;") ==
             "auto rows = storage.select(union_all(select(&T::b), select(nullptr)));");
     REQUIRE(lastOf("SELECT 1 UNION ALL SELECT NULL;") ==
-            "auto rows = storage.select(union_all(select(1), select(nullptr)));");
+            "auto rows = storage.select(union_all(select(1), select(cast<std::optional<int>>(nullptr))));");
     REQUIRE(lastOf("SELECT NULL UNION ALL SELECT NULL;") ==
             "auto rows = storage.select(union_all(select(nullptr), select(nullptr)));");
+}
+
+// A NULL arm beside arms of numbers was generated as `nullptr`, which converts to no number, so
+// `1 UNION ALL NULL` had no common type and did not compile (card 734). The NULL arm is cast to the
+// `std::optional` of the arithmetic type of the column, which the other arms convert to as they are.
+TEST_CASE("codegen: a NULL literal arm beside arms of numbers is cast to their optional type") {
+    constexpr std::string_view schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [schema](std::string_view sql) {
+        return generateLastOfBatch(std::string(schema) + std::string(sql)).code;
+    };
+    REQUIRE(lastOf("SELECT 2.5 UNION ALL SELECT NULL;") ==
+            "auto rows = storage.select(union_all(select(2.5), select(cast<std::optional<double>>(nullptr))));");
+    REQUIRE(lastOf("SELECT t.a FROM t UNION ALL SELECT NULL;") ==
+            "auto rows = storage.select(union_all(select(&T::a), select(cast<std::optional<int64_t>>(nullptr))));");
+    REQUIRE(lastOf("SELECT u.x FROM u UNION ALL SELECT NULL;") ==
+            "auto rows = storage.select(union_all(select(&U::x), select(cast<std::optional<int64_t>>(nullptr))));");
+    REQUIRE(lastOf("SELECT t.a > 1 FROM t UNION ALL SELECT NULL;") ==
+            "auto rows = storage.select(union_all(select(as_optional(c(&T::a) > 1)), "
+            "select(cast<std::optional<bool>>(nullptr))));");
+    REQUIRE(lastOf("SELECT NULL UNION ALL SELECT 1;") ==
+            "auto rows = storage.select(union_all(select(cast<std::optional<int>>(nullptr)), select(1)));");
+    REQUIRE(lastOf("SELECT 1 UNION ALL SELECT 2.5 UNION ALL SELECT NULL;") ==
+            "auto rows = storage.select(union_all(select(1), select(2.5), "
+            "select(cast<std::optional<double>>(nullptr))));");
+    REQUIRE(lastOf("SELECT u.x FROM u UNION ALL SELECT NULL UNION ALL SELECT t.a FROM t;") ==
+            "auto rows = storage.select(union_all(select(&U::x), select(cast<std::optional<int64_t>>(nullptr)), "
+            "select(&T::a)));");
+    REQUIRE(lastOf("SELECT u.y, u.x FROM u UNION ALL SELECT 'q', NULL;") ==
+            "auto rows = storage.select(union_all(select(columns(&U::y, &U::x)), "
+            "select(columns(\"q\", cast<std::optional<int64_t>>(nullptr)))));");
+    REQUIRE(lastOf("SELECT t.a & 3 FROM t UNION ALL SELECT NULL;") ==
+            "auto rows = storage.select(union_all(select(as_optional(c(&T::a) & 3)), "
+            "select(cast<std::optional<int>>(nullptr))));");
+    REQUIRE(
+        lastOf("SELECT u.rowid FROM u UNION ALL SELECT NULL;") ==
+        "auto rows = storage.select(union_all(select(rowid<U>()), select(cast<std::optional<int64_t>>(nullptr))));");
 }
 
 // A row id is generated as `rowid<U>()`, an `int64_t` that holds no NULL, and the right side of a

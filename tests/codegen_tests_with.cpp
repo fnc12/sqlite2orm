@@ -4452,3 +4452,126 @@ TEST_CASE("codegen: an unqualified column of a later CTE of the FROM a NULL arm 
                      "cte<cte_1>().as(union_all(select(&U::y), select(cast<std::string>(nullptr))))), "
                      "select(as_optional(column<cte_1>(&U::y)), from<cte_0, cte_1>()));");
 }
+
+// A CTE with no column list whose driving SELECT reads a `t.*` beside an expression named by `AS` -
+// `SELECT t.*, NULL AS v FROM t UNION ALL …` - was given no column list, since a star names no column,
+// so nothing named `v` and the select reading it wrote `column<cte_0>(&T::v)`, which does not compile
+// (card 770). The star stands for the names of the columns it reads, an earlier CTE's among them, and
+// those names are the list.
+TEST_CASE("codegen: a CTE reading a t.* beside an expression named by AS lists the columns of the star") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const std::string aliasesIdABV = "constexpr auto c__id = colalias_a{};\n"
+                                     "constexpr auto c__a = colalias_b{};\n"
+                                     "constexpr auto c__b = colalias_c{};\n"
+                                     "constexpr auto c__v = colalias_d{};\n";
+    REQUIRE(lastOf("WITH c AS (SELECT t.*, NULL AS v FROM t UNION ALL SELECT id, a, b, 'q' FROM t) SELECT v FROM c;") ==
+            prefix + aliasesIdABV +
+                "auto rows = storage.with(cte<cte_0>(\"id\", \"a\", \"b\", \"v\").as(union_all(select(columns(&T::id "
+                ">>= c__id, &T::a >>= c__a, &T::b >>= c__b, std::optional<std::string>() >>= c__v)), "
+                "select(columns(&T::id, &T::a, &T::b, \"q\")))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT NULL AS v, t.* FROM t UNION ALL SELECT 'q', id, a, b FROM t) SELECT v, b FROM "
+                   "c;") ==
+            prefix +
+                "constexpr auto c__v = colalias_a{};\n"
+                "constexpr auto c__id = colalias_b{};\n"
+                "constexpr auto c__a = colalias_c{};\n"
+                "constexpr auto c__b = colalias_d{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"v\", \"id\", \"a\", \"b\").as(union_all(select(columns(std::"
+                "optional<std::string>() >>= c__v, &T::id >>= c__id, &T::a >>= c__a, &T::b >>= c__b)), "
+                "select(columns(\"q\", &T::id, &T::a, &T::b)))), select(columns(column<cte_0>(c__v), "
+                "column<cte_0>(c__b))));");
+    REQUIRE(lastOf("WITH c AS (SELECT t.*, NULL AS v, NULL AS w FROM t UNION ALL SELECT id, a, b, 'q', 5 FROM t) "
+                   "SELECT v, w FROM c;") ==
+            prefix + aliasesIdABV +
+                "constexpr auto c__w = colalias_e{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"id\", \"a\", \"b\", \"v\", \"w\").as(union_all(select(columns("
+                "&T::id >>= c__id, &T::a >>= c__a, &T::b >>= c__b, std::optional<std::string>() >>= c__v, "
+                "std::optional<int>() >>= c__w)), select(columns(&T::id, &T::a, &T::b, \"q\", 5)))), "
+                "select(columns(column<cte_0>(c__v), column<cte_0>(c__w))));");
+    REQUIRE(lastOf("WITH c AS (SELECT x.*, NULL AS v FROM t AS x UNION ALL SELECT id, a, b, 'q' FROM t) SELECT v FROM "
+                   "c;") ==
+            prefix + aliasesIdABV +
+                "auto rows = storage.with(cte<cte_0>(\"id\", \"a\", \"b\", \"v\").as(union_all(select(columns("
+                "alias_column<alias_a<T>>(&T::id) >>= c__id, alias_column<alias_a<T>>(&T::a) >>= c__a, "
+                "alias_column<alias_a<T>>(&T::b) >>= c__b, std::optional<std::string>() >>= c__v)), "
+                "select(columns(&T::id, &T::a, &T::b, \"q\")))), select(column<cte_0>(c__v)));");
+    REQUIRE(lastOf("WITH c AS (SELECT t.*, a + 1 AS v FROM t) SELECT v, b FROM c;") ==
+            prefix + aliasesIdABV +
+                "auto rows = storage.with(cte<cte_0>(\"id\", \"a\", \"b\", \"v\").as(select(columns(&T::id >>= c__id, "
+                "&T::a >>= c__a, &T::b >>= c__b, c(&T::a) + 1 >>= c__v))), "
+                "select(columns(as_optional(column<cte_0>(c__v)), column<cte_0>(c__b))));");
+    REQUIRE(lastOf("WITH d AS (SELECT id FROM t), c AS (SELECT d.*, NULL AS v FROM d UNION ALL SELECT 9, 'q') SELECT v "
+                   "FROM c;") ==
+            prefix + "using cte_1 = decltype(2_ctealias);\n"
+                     "constexpr auto c__id = colalias_a{};\n"
+                     "constexpr auto c__v = colalias_b{};\n"
+                     "auto rows = storage.with(std::make_tuple(cte<cte_0>().as(select(&T::id)), cte<cte_1>(\"id\", "
+                     "\"v\").as(union_all(select(columns(column<cte_0>(&T::id) >>= c__id, std::optional<std::string>() "
+                     ">>= c__v)), select(columns(c(9) + 0, \"q\"))))), select(column<cte_1>(c__v)));");
+    // A CTE named as the table it shadows is read as that CTE, not as the table.
+    REQUIRE(lastOf("WITH t AS (SELECT 5 AS z), c AS (SELECT t.*, NULL AS v FROM t UNION ALL SELECT 6, 'q') SELECT v "
+                   "FROM c;") ==
+            prefix + "using cte_1 = decltype(2_ctealias);\n"
+                     "constexpr auto t__z = colalias_a{};\n"
+                     "constexpr auto c__z = colalias_b{};\n"
+                     "constexpr auto c__v = colalias_c{};\n"
+                     "auto rows = storage.with(std::make_tuple(cte<cte_0>(\"z\").as(select(5 >>= t__z)), "
+                     "cte<cte_1>(\"z\", \"v\").as(union_all(select(columns(column<cte_0>(t__z) >>= c__z, "
+                     "std::optional<std::string>() >>= c__v)), select(columns(c(6) + 0, \"q\"))))), "
+                     "select(column<cte_1>(c__v)));");
+}
+
+// A `t.*` beside an expression named by `AS` whose names repeat - `t.*, u.*`, `t.*, t.*`, `t.*, a + 1 AS id` -
+// is not given a list made from the star: SQLite renames the repeat `id:1`, and a list written `id` twice would
+// declare `c__id` twice (card 770).
+TEST_CASE("codegen: a CTE reading a t.* beside an expression named by AS renames the names that repeat") {
+    constexpr std::string_view tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto generated = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql));
+    };
+    const CodegenWarning with{"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using "
+                              "namespace sqlite_orm::literals` scope for `_ctealias`"};
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "constexpr auto c__id = colalias_a{};\n"
+                               "constexpr auto c__a = colalias_b{};\n"
+                               "constexpr auto c__b = colalias_c{};\n"
+                               "constexpr auto c__id_1 = colalias_d{};\n";
+    const auto twoStars = generated("WITH c AS (SELECT t.*, u.*, NULL AS v FROM t JOIN u ON u.id = t.a UNION ALL "
+                                    "SELECT 1, 2, 'b', 3, 4, 'y', 'q') SELECT v, y FROM c ORDER BY y;");
+    REQUIRE(twoStars.code ==
+            prefix +
+                "constexpr auto c__x = colalias_e{};\n"
+                "constexpr auto c__y = colalias_f{};\n"
+                "constexpr auto c__v = colalias_g{};\n"
+                "auto rows = storage.with(cte<cte_0>(\"id\", \"a\", \"b\", \"id:1\", \"x\", \"y\", \"v\").as("
+                "union_all(select(columns(&T::id >>= c__id, &T::a >>= c__a, &T::b >>= c__b, &U::id >>= c__id_1, "
+                "&U::x >>= c__x, &U::y >>= c__y, std::optional<std::string>() >>= c__v), join<U>(on(c(&U::id) == "
+                "&T::a))), select(columns(c(1) + 0, c(2) + 0, c(\"b\") || \"\", c(3) + 0, c(4) + 0, c(\"y\") || \"\", "
+                "\"q\")))), select(columns(column<cte_0>(c__v), column<cte_0>(c__y)), "
+                "order_by(column<cte_0>(c__y))));");
+    REQUIRE(twoStars.warnings == std::vector<CodegenWarning>{with});
+    const auto sameStarTwice = generated("WITH c AS (SELECT t.*, t.*, NULL AS v FROM t) SELECT v FROM c;");
+    REQUIRE(sameStarTwice.code ==
+            prefix + "constexpr auto c__a_1 = colalias_e{};\n"
+                     "constexpr auto c__b_1 = colalias_f{};\n"
+                     "constexpr auto c__v = colalias_g{};\n"
+                     "auto rows = storage.with(cte<cte_0>(\"id\", \"a\", \"b\", \"id:1\", \"a:1\", \"b:1\", \"v\").as("
+                     "select(columns(&T::id >>= c__id, &T::a >>= c__a, &T::b >>= c__b, &T::id >>= c__id_1, &T::a >>= "
+                     "c__a_1, &T::b >>= c__b_1, nullptr >>= c__v))), select(column<cte_0>(c__v)));");
+    REQUIRE(sameStarTwice.warnings == std::vector<CodegenWarning>{with});
+    // The `id` read is the first one, the column of `t`, as SQLite reads it.
+    const auto aliasedAsStarColumn =
+        generated("WITH c AS (SELECT t.*, a + 1 AS id FROM t UNION ALL SELECT 9, 9, 'z', 10) SELECT id FROM c;");
+    REQUIRE(aliasedAsStarColumn.code ==
+            prefix + "auto rows = storage.with(cte<cte_0>(\"id\", \"a\", \"b\", \"id:1\").as(union_all(select(columns("
+                     "&T::id >>= c__id, &T::a >>= c__a, &T::b >>= c__b, c(&T::a) + 1 >>= c__id_1)), select(columns("
+                     "c(9) + 0, c(9) + 0, c(\"z\") || \"\", 10)))), select(column<cte_0>(c__id)));");
+    REQUIRE(aliasedAsStarColumn.warnings == std::vector<CodegenWarning>{with});
+}

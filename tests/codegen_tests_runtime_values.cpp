@@ -2838,7 +2838,8 @@ TEST_CASE("runtime: a NULL literal arm beside a string arm of a compound reads t
 }
 
 // A NULL arm beside arms of numbers did not compile (card 734): the `nullptr` converts to no number.
-// It is cast to the `std::optional` of the type of the column now. Expected rows checked against
+// It is cast to the `std::optional` of the type of the column now, and where the rows of several
+// columns cross, the arms of a value beside it are widened too. Expected rows checked against
 // sqlite3 3.51 over `leftJoinSchema`.
 TEST_CASE("runtime: a NULL literal arm beside arms of numbers reads the NULL back") {
     const std::string schema(leftJoinSchema);
@@ -2857,6 +2858,10 @@ TEST_CASE("runtime: a NULL literal arm beside arms of numbers reads the NULL bac
         lastOf("SELECT u.y, u.x FROM u UNION ALL SELECT 'q', NULL;"),
         lastOf("SELECT t.a & 3 FROM t UNION ALL SELECT NULL;"),
         lastOf("SELECT u.rowid FROM u UNION ALL SELECT NULL;"),
+        lastOf("SELECT NULL, 1 UNION ALL SELECT 2, NULL;"),
+        lastOf("SELECT u.x, 2.5, u.y FROM u UNION ALL SELECT NULL, NULL, NULL;"),
+        lastOf("SELECT NULL, NULL UNION ALL SELECT 1, 'q';"),
+        lastOf("SELECT 1, NULL, 3 UNION ALL SELECT NULL, 2, NULL UNION ALL SELECT 4, 5, 6;"),
     };
     REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"1,NULL",
                                                                       "2.5,NULL",
@@ -2868,7 +2873,11 @@ TEST_CASE("runtime: a NULL literal arm beside arms of numbers reads the NULL bac
                                                                       "3,NULL,NULL,7",
                                                                       "yy|3,q|NULL",
                                                                       "NULL,3,NULL",
-                                                                      "7,NULL"});
+                                                                      "7,NULL",
+                                                                      "NULL|1,2|NULL",
+                                                                      "3|2.5|yy,NULL|NULL|NULL",
+                                                                      "NULL|NULL,1|q",
+                                                                      "1|NULL|3,NULL|2|NULL,4|5|6"});
 }
 
 // A row id of the right side of a LEFT JOIN is NULL in a row with no match (card 680): `rowid<U>()`

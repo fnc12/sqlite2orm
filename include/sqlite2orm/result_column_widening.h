@@ -29,6 +29,11 @@ namespace sqlite2orm {
      *  arithmetic, which read it through `cast<nullCastCppType>(nullptr)`, the `std::optional` of
      *  the type of the column: a `nullptr` converts to no number, so `1 UNION ALL NULL` has no
      *  common type as written, while `std::optional<int>` takes the `int` of the arm `1`.
+     *  `ifnullArms` names the arms that read the column through `ifnull<ifnullCppType>(..., nullptr)`,
+     *  the `std::optional` of the common type of the values of its arms: a call sqlite_orm types
+     *  `std::unique_ptr` — `max(x)`, `sum(a)` — or a scalar subquery of one has a common type with no
+     *  other arm (`max(x) UNION ALL a > 1`), and IFNULL with a NULL fallback keeps the value and its
+     *  NULL and names the C++ type alone.
      */
     struct ResultColumnWidening {
         bool integerCast = false;
@@ -38,6 +43,8 @@ namespace sqlite2orm {
         std::string commonCastCppType;
         std::vector<const SelectNode*> nullCastArms;
         std::string nullCastCppType;
+        std::vector<const SelectNode*> ifnullArms;
+        std::string ifnullCppType;
         bool asOptionalAsPlainSelect = false;
 
         bool operator==(const ResultColumnWidening&) const = default;

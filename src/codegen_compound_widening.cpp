@@ -510,6 +510,62 @@ namespace sqlite2orm {
         }
 
         /**
+         *  Whether an arm reads `expression` back through the `std::unique_ptr` sqlite_orm types a
+         *  call such as `max(x)` or `sum(a)` as, which is no type `armRowCppType` names: the call
+         *  itself, and a scalar subquery of one, `(SELECT max(x) FROM u)`.
+         */
+        bool armReadsUniquePointer(const AstNode& expression,
+                                   const ReferencedColumnResolver& resolveColumn,
+                                   const CodeGeneratorContext& context) {
+            if (armRowCppType(expression, resolveColumn, context)) {
+                return false;
+            }
+            const AstNode& generatedNode = generatedOperandNode(expression);
+            if (auto* subquery = dynamic_cast<const SubqueryNode*>(&generatedNode)) {
+                return answerOverScalarSubquery(
+                    *subquery,
+                    resolveColumn,
+                    context,
+                    false,
+                    [&](const AstNode& nestedColumn, const ReferencedColumnResolver& nestedResolver) {
+                        return armReadsUniquePointer(nestedColumn, nestedResolver, context);
+                    });
+            }
+            auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedNode);
+            return functionCall && !uniquePointerCallValueType(*functionCall, resolveColumn).empty();
+        }
+
+        /**
+         *  The type the `std::unique_ptr` an arm reads `expression` back through holds — see
+         *  `uniquePointerCallPointeeCppType` —, through a scalar subquery of the call too, and
+         *  nothing where the arm reads no such pointer or its type is not known here.
+         */
+        std::optional<std::string> armUniquePointerCppType(const AstNode& expression,
+                                                           const ReferencedColumnResolver& resolveColumn,
+                                                           const CodeGeneratorContext& context) {
+            if (armRowCppType(expression, resolveColumn, context)) {
+                return std::nullopt;
+            }
+            const AstNode& generatedNode = generatedOperandNode(expression);
+            if (auto* subquery = dynamic_cast<const SubqueryNode*>(&generatedNode)) {
+                return answerOverScalarSubquery(
+                    *subquery,
+                    resolveColumn,
+                    context,
+                    std::optional<std::string>(),
+                    [&](const AstNode& nestedColumn, const ReferencedColumnResolver& nestedResolver) {
+                        return armUniquePointerCppType(nestedColumn, nestedResolver, context);
+                    });
+            }
+            auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedNode);
+            if (!functionCall) {
+                return std::nullopt;
+            }
+            std::string pointeeType = uniquePointerCallPointeeCppType(*functionCall, resolveColumn);
+            return pointeeType.empty() ? std::nullopt : std::optional<std::string>(std::move(pointeeType));
+        }
+
+        /**
          *  `armNullColumnValueCppType` of `expression` in an arm of a compound CTE body, typed over
          *  the arm's own FROM.
          */
@@ -927,6 +983,78 @@ namespace sqlite2orm {
                 if (armsReadDistinctInt64Type[armIndex]) {
                     widenedColumns[columnIndex].integerCastArms.push_back(arms[armIndex]);
                 }
+            }
+            // An `std::unique_ptr` meets no other type in `std::common_type`, not even an
+            // `std::optional` of the value it holds, so `sum(a) FILTER (WHERE a > 1) UNION ALL a > 1`
+            // did not compile (card 747). Where the arms are not all one type, every arm not already
+            // the `std::optional` of the common type of their values is read through
+            // `ifnull<std::optional<T>>(expr, nullptr)`, which keeps the value and its NULL: the
+            // `std::optional<int64_t>` of the `int64_t` SQLite sums an INTEGER to and the `bool` of
+            // `a > 1`. Values of no common arithmetic type, nor all text, leave the column as written.
+            std::vector<bool> armsReadUniquePointer;
+            for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
+                armsReadUniquePointer.push_back(armReadsUniquePointer(*armColumns[armIndex].at(columnIndex).expression,
+                                                                      armResolvers[armIndex],
+                                                                      context));
+            }
+            const bool someArmReadsUniquePointer =
+                std::find(armsReadUniquePointer.begin(), armsReadUniquePointer.end(), true) !=
+                armsReadUniquePointer.end();
+            const bool sameArmEverywhere = [&]() {
+                for (size_t armIndex = 1; armIndex < arms.size(); ++armIndex) {
+                    if (arms[armIndex]->fromClause != leadingArm.fromClause ||
+                        *armColumns[armIndex].at(columnIndex).expression != leadingExpression) {
+                        return false;
+                    }
+                }
+                return true;
+            }();
+            if (someArmReadsUniquePointer && !sameArmEverywhere) {
+                std::vector<std::optional<std::string>> valueCppTypes;
+                bool everyValueTyped = true;
+                bool everyValueText = true;
+                for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
+                    std::optional<std::string> valueCppType =
+                        armNullColumnValueCppType(*armColumns[armIndex].at(columnIndex).expression,
+                                                  armResolvers[armIndex],
+                                                  context);
+                    everyValueTyped = everyValueTyped && valueCppType.has_value();
+                    if (valueCppType && *valueCppType != kNullCppType) {
+                        everyValueText = everyValueText && *valueCppType == "std::string";
+                        valueCppTypes.push_back(std::move(valueCppType));
+                    }
+                }
+                const std::optional<std::string> commonCppType =
+                    !everyValueTyped || valueCppTypes.empty()
+                        ? std::nullopt
+                        : (everyValueText ? std::optional<std::string>("std::string")
+                                          : commonArithmeticCppType(valueCppTypes));
+                // `max(a) UNION ALL min(a)` is one `std::unique_ptr<std::optional<int64_t>>` in both
+                // arms already, while `sum(a) UNION ALL max(a)` holds a `double` in one pointer and
+                // the field of `a` in the other, and `max(a) UNION ALL max(x)` two fields apart.
+                std::vector<std::optional<std::string>> pointerCppTypes;
+                for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
+                    pointerCppTypes.push_back(armUniquePointerCppType(*armColumns[armIndex].at(columnIndex).expression,
+                                                                      armResolvers[armIndex],
+                                                                      context));
+                }
+                const bool everyArmOneUniquePointer =
+                    pointerCppTypes.front().has_value() &&
+                    std::all_of(pointerCppTypes.begin(), pointerCppTypes.end(), [&](const auto& cppType) {
+                        return cppType == pointerCppTypes.front();
+                    });
+                if (commonCppType && !everyArmOneUniquePointer) {
+                    ResultColumnWidening& widening = widenedColumns[columnIndex];
+                    widening = ResultColumnWidening{};
+                    widening.ifnullCppType = "std::optional<" + *commonCppType + ">";
+                    for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
+                        if (armCppTypes[armIndex] != widening.ifnullCppType) {
+                            widening.ifnullArms.push_back(arms[armIndex]);
+                        }
+                        columnArmCppTypes[columnIndex][armIndex] = widening.ifnullCppType;
+                    }
+                }
+                continue;
             }
             const bool everyArmTyped = std::all_of(armCppTypes.begin(), armCppTypes.end(), [](const auto& cppType) {
                 return cppType.has_value();

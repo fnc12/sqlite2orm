@@ -149,6 +149,7 @@ namespace sqlite2orm {
     extern const std::string kCommentInt64LiteralResultCast;
     extern const std::string kCommentCompoundCommonTypeCast;
     extern const std::string kCommentCompoundNullArmCast;
+    extern const std::string kCommentCompoundIfnullArm;
     extern const std::string kCommentCteCompoundWidenedColumn;
     extern const std::string kCommentCteCompoundLiteralAffinityArithmetic;
     extern const std::string kCommentCteCompoundLiteralAffinityNullCast;
@@ -497,6 +498,13 @@ namespace sqlite2orm {
      */
     std::string uniquePointerCallValueType(const FunctionCallNode& functionCall,
                                            const ReferencedColumnResolver& resolveColumn);
+
+    /**
+     *  The type the `std::unique_ptr` sqlite_orm declares such a call with holds: `double` for
+     *  `sum`, the field of the column for `max(&T::a)`. Empty where it is not known here.
+     */
+    std::string uniquePointerCallPointeeCppType(const FunctionCallNode& functionCall,
+                                                const ReferencedColumnResolver& resolveColumn);
 
     /**
      *  Whether the type sqlite_orm reads a COALESCE, IFNULL, NULLIF or IIF back as, where it types

@@ -3277,6 +3277,27 @@ TEST_CASE("codegen: a NULL literal arm beside arms of numbers is cast to their o
     REQUIRE(lastOf("SELECT NULL, 1 EXCEPT SELECT 2.5, NULL;") ==
             "auto rows = storage.select(except(select(columns(cast<std::optional<double>>(nullptr), as_optional(1))), "
             "select(columns(as_optional(2.5), cast<std::optional<int>>(nullptr)))));");
+    // Beside an arm sqlite_orm reads back as an `std::unique_ptr` the column of the NULL arm is the
+    // `ifnull` one of card 747, and a NULL arm of another column is still cast.
+    REQUIRE(lastOf("SELECT max(x) FROM u UNION ALL SELECT NULL;") ==
+            "auto rows = storage.select(union_all(select(ifnull<std::optional<int64_t>>(max(&U::x), nullptr)), "
+            "select(ifnull<std::optional<int64_t>>(nullptr, nullptr))));");
+    REQUIRE(lastOf("SELECT NULL UNION ALL SELECT sum(a) FROM t;") ==
+            "auto rows = storage.select(union_all(select(ifnull<std::optional<int64_t>>(nullptr, nullptr)), "
+            "select(ifnull<std::optional<int64_t>>(sum(&T::a), nullptr))));");
+    REQUIRE(lastOf("SELECT max(x), NULL FROM u UNION ALL SELECT NULL, 1;") ==
+            "auto rows = storage.select(union_all(select(columns(ifnull<std::optional<int64_t>>(max(&U::x), nullptr), "
+            "cast<std::optional<int>>(nullptr))), select(columns(ifnull<std::optional<int64_t>>(nullptr, nullptr), "
+            "1))));");
+    REQUIRE(
+        lastOf("SELECT NULL, 1 UNION ALL SELECT max(x), NULL FROM u UNION ALL SELECT 3, 4.5;") ==
+        "auto rows = storage.select(union_all(select(columns(ifnull<std::optional<int64_t>>(nullptr, nullptr), 1)), "
+        "select(columns(ifnull<std::optional<int64_t>>(max(&U::x), nullptr), cast<std::optional<double>>(nullptr))), "
+        "select(columns(ifnull<std::optional<int64_t>>(3, nullptr), 4.5))));");
+    REQUIRE(lastOf("SELECT sum(a), NULL FROM t UNION ALL SELECT NULL, 2 UNION ALL SELECT 1, 3.5;") ==
+            "auto rows = storage.select(union_all(select(columns(ifnull<std::optional<int64_t>>(sum(&T::a), nullptr), "
+            "cast<std::optional<double>>(nullptr))), select(columns(ifnull<std::optional<int64_t>>(nullptr, nullptr), "
+            "2)), select(columns(ifnull<std::optional<int64_t>>(1, nullptr), 3.5))));");
 }
 
 // A row id is generated as `rowid<U>()`, an `int64_t` that holds no NULL, and the right side of a

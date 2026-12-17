@@ -2912,6 +2912,11 @@ TEST_CASE("runtime: a NULL literal arm beside arms of numbers reads the NULL bac
         lastOf("SELECT NULL, 3000000000 UNION ALL SELECT 1, NULL;"),
         lastOf("SELECT t.a > 1, NULL FROM t UNION ALL SELECT NULL, 2.5 UNION ALL SELECT 3, 4;"),
         lastOf("SELECT NULL, 1 EXCEPT SELECT 2.5, NULL;"),
+        lastOf("SELECT max(x) FROM u UNION ALL SELECT NULL;"),
+        lastOf("SELECT NULL UNION ALL SELECT sum(a) FROM t;"),
+        lastOf("SELECT max(x), NULL FROM u UNION ALL SELECT NULL, 1;"),
+        lastOf("SELECT NULL, 1 UNION ALL SELECT max(x), NULL FROM u UNION ALL SELECT 3, 4.5;"),
+        lastOf("SELECT sum(a), NULL FROM t UNION ALL SELECT NULL, 2 UNION ALL SELECT 1, 3.5;"),
     };
     REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"1,NULL",
                                                                       "2.5,NULL",
@@ -2932,7 +2937,12 @@ TEST_CASE("runtime: a NULL literal arm beside arms of numbers reads the NULL bac
                                                                       "7|NULL,NULL|3",
                                                                       "NULL|3000000000,1|NULL",
                                                                       "NULL|NULL,1|NULL,NULL|2.5,3|4",
-                                                                      "NULL|1"});
+                                                                      "NULL|1",
+                                                                      "3,NULL",
+                                                                      "NULL,7",
+                                                                      "3|NULL,NULL|1",
+                                                                      "NULL|1,3|NULL,3|4.5",
+                                                                      "7|NULL,NULL|2,1|3.5"});
 }
 
 // A row id of the right side of a LEFT JOIN is NULL in a row with no match (card 680): `rowid<U>()`

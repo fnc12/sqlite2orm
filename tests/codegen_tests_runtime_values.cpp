@@ -769,6 +769,12 @@ namespace {
                    "    value ? printValue(*value) : void(std::cout << \"NULL\");\n"
                    "}\n"
                    "\n"
+                   // `sum(...)`, `max(...)` and their kind answer through a `std::unique_ptr`.
+                   "template<class V>\n"
+                   "void printValue(const std::unique_ptr<V>& value) {\n"
+                   "    value ? printValue(*value) : void(std::cout << \"NULL\");\n"
+                   "}\n"
+                   "\n"
                    "template<class... V>\n"
                    "void printValue(const std::tuple<V...>& value) {\n"
                    "    const char* separator = \"\";\n"
@@ -3286,6 +3292,45 @@ TEST_CASE("runtime: a compound beside a FILTER or a scalar subquery arm reads th
     REQUIRE(
         leftJoinRowValues(statements) ==
         std::vector<std::string>{"1,NULL,1", "NULL,1,1", "1,NULL,1", "1,1,NULL,1", "NULL,1,1,1", "NULL,NULL,NULL,1"});
+}
+
+// A `std::unique_ptr` arm — `sum(...)`, `max(...)`, a scalar subquery of one — has a common type
+// with no other arm, so the compound did not compile (card 747); read through
+// `ifnull<std::optional<T>>(expr, nullptr)` it keeps the value and the NULL. Expected rows checked
+// against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a compound beside a std::unique_ptr arm reads the value and the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT sum(a) FILTER (WHERE a > 1) FROM t UNION ALL SELECT a > 1 FROM t;"),
+        lastOf("SELECT (SELECT max(x) FROM u) FROM t UNION ALL SELECT a > 1 FROM t;"),
+        lastOf("SELECT a > 1 FROM t UNION ALL SELECT max(a) FROM t;"),
+        lastOf("SELECT sum(a) FROM t UNION ALL SELECT a FROM t;"),
+        lastOf("SELECT max(a) FROM t UNION ALL SELECT NULL;"),
+        lastOf("SELECT max(x) FROM u UNION ALL SELECT rowid FROM t;"),
+        lastOf("SELECT max(b) FROM t UNION ALL SELECT b FROM t;"),
+        lastOf("SELECT sum(a) FROM t UNION SELECT 2.5 UNION SELECT a > 1 FROM t ORDER BY 1;"),
+        lastOf("SELECT max(a), a > 1 FROM t UNION ALL SELECT a > 1, 1 FROM t;"),
+        lastOf("SELECT sum(a) FROM t UNION ALL SELECT max(a) FROM t;"),
+        lastOf("SELECT max(x) FROM u UNION ALL SELECT sum(a) FROM t;"),
+        lastOf("SELECT max(a) FROM t UNION ALL SELECT max(x) FROM u;"),
+        lastOf("SELECT sum(a) FROM t UNION ALL SELECT sum(a) FILTER (WHERE a > 7) FROM t;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"7,NULL,1",
+                                                                      "3,3,NULL,1",
+                                                                      "NULL,1,7",
+                                                                      "7,NULL,7",
+                                                                      "7,NULL",
+                                                                      "3,1,2",
+                                                                      "xyz,NULL,xyz",
+                                                                      "NULL,1,2.5,7",
+                                                                      "7|1,NULL|1,1|1",
+                                                                      "7,7",
+                                                                      "3,7",
+                                                                      "7,3",
+                                                                      "7,NULL"});
 }
 
 // Arms of several columns are read back as one `std::tuple` row the others convert to, and the

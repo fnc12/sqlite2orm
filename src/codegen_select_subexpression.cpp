@@ -428,6 +428,12 @@ namespace sqlite2orm {
                 this->context.recordComment(sourceSpanComment(kCommentCompoundCommonTypeCast, columnExpression));
                 castsArm = true;
             }
+            if (std::find(widening.ifnullArms.begin(), widening.ifnullArms.end(), &selectNode) !=
+                widening.ifnullArms.end()) {
+                widened = "ifnull<" + widening.ifnullCppType + ">(" + widened + ", nullptr)";
+                this->context.recordComment(sourceSpanComment(kCommentCompoundIfnullArm, columnExpression));
+                castsArm = true;
+            }
             if (!castsArm) {
                 widened = keepingCteColumnAffinity(std::move(widened));
             }

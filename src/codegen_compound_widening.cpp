@@ -1231,6 +1231,35 @@ namespace sqlite2orm {
         if (castColumns(narrowedColumns) || castColumns(differingColumns)) {
             return settledWidening();
         }
+        // A NULL arm cast to `std::optional<T>` meets an arm of a value of its column as it is, but
+        // the rows of the arms may still cross: `NULL, 1 UNION ALL 2, NULL` reads back
+        // `std::tuple<std::optional<int>, int>` beside `std::tuple<int, std::optional<int>>`, and
+        // neither converts to the other. Then the arms of a value of every such column move to
+        // `std::optional` as well, and every arm reads the column back as an `std::optional`: the
+        // rows meet at `std::tuple<std::optional<int>, std::optional<int>>`.
+        widenedColumns = widenedAsWritten;
+        bool widensValueArmsBesideNullCasts = false;
+        for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
+            ResultColumnWidening& widening = widenedColumns[columnIndex];
+            if (widening.nullCastArms.empty()) {
+                continue;
+            }
+            for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
+                const SelectNode* arm = arms[armIndex];
+                const auto listed = [arm](const std::vector<const SelectNode*>& listedArms) {
+                    return std::find(listedArms.begin(), listedArms.end(), arm) != listedArms.end();
+                };
+                if (listed(widening.nullCastArms) || listed(widening.asOptionalArms) ||
+                    optionalValueCppType(*columnArmCppTypes[columnIndex][armIndex])) {
+                    continue;
+                }
+                widening.asOptionalArms.push_back(arm);
+                widensValueArmsBesideNullCasts = true;
+            }
+        }
+        if (widensValueArmsBesideNullCasts && rowsReadBackWhole()) {
+            return settledWidening();
+        }
         widenedColumns = widenedAsWritten;
         return settledWidening();
     }

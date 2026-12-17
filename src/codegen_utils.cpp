@@ -606,6 +606,8 @@ namespace sqlite2orm {
         "A NULL arm of a compound is generated as `cast<std::optional<T>>(nullptr)`, T the type the other "
         "arms of that column come out as: sqlite_orm reads the compound back through the common type of "
         "its arms, and a bare `nullptr` converts to no number (`1 UNION ALL NULL` does not compile). "
+        "Beside text it converts, but where the NULLs of several columns cross (`'a', NULL UNION ALL NULL, 'b'`) "
+        "the rows meet at no common `std::tuple`, so the NULL is cast to `std::optional<std::string>` there. "
         "The CAST of a NULL is still NULL.";
     const std::string kCommentCompoundIfnullArm =
         "An arm of a compound is generated as `ifnull<std::optional<T>>(expr, nullptr)`, T the common type "

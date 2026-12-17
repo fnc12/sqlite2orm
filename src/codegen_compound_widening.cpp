@@ -1162,10 +1162,22 @@ namespace sqlite2orm {
             });
         };
         const auto castToCommonType = [&](size_t columnIndex) {
+            const std::vector<const SelectNode*>& nullCastArms = widenedColumns[columnIndex].nullCastArms;
+            const auto castsNull = [&](size_t armIndex) {
+                return std::find(nullCastArms.begin(), nullCastArms.end(), arms[armIndex]) != nullCastArms.end();
+            };
+            // A NULL arm cast to `std::optional<T>` keeps its cast, T the widest type of the arms of
+            // a value, which the other arms are cast to: `NULL, 1 UNION ALL 2.5, NULL UNION ALL 3, 4.5`
+            // reads `as_optional(cast<double>(3))` beside `cast<std::optional<double>>(nullptr)`,
+            // where an `std::optional<int>` and an `std::optional<double>` would convert either way.
             std::vector<std::optional<std::string>> valueCppTypes;
-            bool nullable = false;
+            bool nullable = !nullCastArms.empty();
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
                 const std::optional<std::string>& cppType = columnArmCppTypes[columnIndex][armIndex];
+                if (cppType && castsNull(armIndex)) {
+                    valueCppTypes.emplace_back();
+                    continue;
+                }
                 if (!cppType || *cppType == kNullCppType) {
                     return false;
                 }
@@ -1177,8 +1189,16 @@ namespace sqlite2orm {
                                                  armResolvers[armIndex],
                                                  armNullExtensions[armIndex]);
             }
-            const std::optional<std::string> commonCppType = commonArithmeticCppType(valueCppTypes);
-            if (!commonCppType) {
+            std::vector<std::optional<std::string>> castValueCppTypes;
+            std::copy_if(valueCppTypes.begin(),
+                         valueCppTypes.end(),
+                         std::back_inserter(castValueCppTypes),
+                         [](const auto& cppType) {
+                             return cppType.has_value();
+                         });
+            const std::optional<std::string> commonCppType = commonArithmeticCppType(castValueCppTypes);
+            if (!commonCppType || (!nullCastArms.empty() && widenedColumns[columnIndex].nullCastCppType !=
+                                                                "std::optional<" + *commonCppType + ">")) {
                 return false;
             }
             ResultColumnWidening& widening = widenedColumns[columnIndex];
@@ -1187,6 +1207,9 @@ namespace sqlite2orm {
             widening.commonCastCppType = *commonCppType;
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
                 const SelectNode* arm = arms[armIndex];
+                if (castsNull(armIndex)) {
+                    continue;
+                }
                 // A row id is a `long long` where the other arms are cast to an `int64_t`, and an
                 // integer literal past `int` a `long` or a `long long` by platform, so either is cast
                 // as well, once: `cast<int64_t>(3000000000)` keeps its value on every platform.

@@ -1774,6 +1774,26 @@ TEST_CASE("runtime: a NOT NULL column of a CTE repeating a column name beside a 
                                                                       "1|NULL|NULL,2|7|yy"});
 }
 
+// A CTE whose column list repeats a name - built of the names of its columns beside an expression
+// named by `AS`, or written so - did not compile; SQLite renames the repeated name `id:1` (card 752).
+// Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a CTE whose column list repeats a name reads the columns SQLite renames") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH d AS (SELECT t.id, u.x + 1 AS id FROM t LEFT JOIN u ON u.id = t.a) SELECT * FROM d ORDER BY id;"),
+        lastOf("WITH d AS (SELECT t.id, u.id, 5 AS \"id:1\" FROM t LEFT JOIN u ON u.id = t.a) SELECT * FROM d ORDER BY "
+               "id;"),
+        lastOf("WITH d(p, p) AS (SELECT t.id, u.id FROM t LEFT JOIN u ON u.id = t.a) SELECT * FROM d ORDER BY p;"),
+        lastOf("WITH d AS (SELECT t.id, u.x + 1 AS id, t.b FROM t LEFT JOIN u ON u.id = t.a) SELECT b, \"id:1\" FROM d "
+               "WHERE \"id:1\" IS NOT NULL;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) ==
+            std::vector<std::string>{"1|NULL,2|4", "1|NULL|5,2|7|5", "1|NULL,2|7", "xyz|4"});
+}
+
 // A column the driving SELECT of a CTE computes over a LEFT JOIN of its own, and a COALESCE column
 // of a CTE on the right side of one, read a row with no match back as 0 or "" (card 750). Expected
 // rows checked against sqlite3 3.51 over `leftJoinSchema`.

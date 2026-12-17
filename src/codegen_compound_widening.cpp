@@ -1388,27 +1388,57 @@ namespace sqlite2orm {
         // neither converts to the other. Then the arms of a value of every such column move to
         // `std::optional` as well, and every arm reads the column back as an `std::optional`: the
         // rows meet at `std::tuple<std::optional<int>, std::optional<int>>`.
-        widenedColumns = widenedAsWritten;
-        bool widensValueArmsBesideNullCasts = false;
-        for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
-            ResultColumnWidening& widening = widenedColumns[columnIndex];
-            if (widening.nullCastArms.empty()) {
-                continue;
-            }
-            for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
-                const SelectNode* arm = arms[armIndex];
-                const auto listed = [arm](const std::vector<const SelectNode*>& listedArms) {
-                    return std::find(listedArms.begin(), listedArms.end(), arm) != listedArms.end();
+        // A `nullptr` converts to an `std::string` as it is, so a NULL arm beside text is left
+        // `nullptr`, which crosses as well: `'a', NULL UNION ALL NULL, 'b'` reads back
+        // `std::tuple<std::optional<std::string>, std::nullptr_t>` beside
+        // `std::tuple<std::nullptr_t, std::optional<std::string>>`. Where the rows still do not meet,
+        // such a NULL arm is cast to `std::optional<std::string>` like a NULL beside numbers, and the
+        // rows meet at that.
+        const auto widenBesideNullCasts = [&](bool castsNullArmsBesideText) {
+            widenedColumns = widenedAsWritten;
+            bool widens = false;
+            for (size_t columnIndex = 0; columnIndex < columnCount; ++columnIndex) {
+                ResultColumnWidening& widening = widenedColumns[columnIndex];
+                const std::vector<std::optional<std::string>>& cppTypes = columnArmCppTypes[columnIndex];
+                const auto readsNull = [](const auto& cppType) {
+                    return cppType == kNullCppType;
                 };
-                if (listed(widening.nullCastArms) || listed(widening.asOptionalArms) ||
-                    optionalValueCppType(*columnArmCppTypes[columnIndex][armIndex])) {
+                const bool textBesideNull =
+                    castsNullArmsBesideText && widening.nullCastArms.empty() &&
+                    std::any_of(cppTypes.begin(), cppTypes.end(), readsNull) &&
+                    !std::all_of(cppTypes.begin(), cppTypes.end(), readsNull) &&
+                    std::all_of(cppTypes.begin(), cppTypes.end(), [](const auto& cppType) {
+                        return cppType && (*cppType == kNullCppType ||
+                                           optionalValueCppType(*cppType).value_or(*cppType) == "std::string");
+                    });
+                if (textBesideNull) {
+                    widening.nullCastCppType = "std::optional<std::string>";
+                    for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
+                        if (readsNull(cppTypes[armIndex])) {
+                            widening.nullCastArms.push_back(arms[armIndex]);
+                        }
+                    }
+                    widens = true;
+                }
+                if (widening.nullCastArms.empty()) {
                     continue;
                 }
-                widening.asOptionalArms.push_back(arm);
-                widensValueArmsBesideNullCasts = true;
+                for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
+                    const SelectNode* arm = arms[armIndex];
+                    const auto listed = [arm](const std::vector<const SelectNode*>& listedArms) {
+                        return std::find(listedArms.begin(), listedArms.end(), arm) != listedArms.end();
+                    };
+                    if (listed(widening.nullCastArms) || listed(widening.asOptionalArms) ||
+                        optionalValueCppType(*cppTypes[armIndex])) {
+                        continue;
+                    }
+                    widening.asOptionalArms.push_back(arm);
+                    widens = true;
+                }
             }
-        }
-        if (widensValueArmsBesideNullCasts && rowsReadBackWhole()) {
+            return widens && rowsReadBackWhole();
+        };
+        if (widenBesideNullCasts(false) || widenBesideNullCasts(true)) {
             return settledWidening();
         }
         widenedColumns = widenedAsWritten;

@@ -2945,6 +2945,32 @@ TEST_CASE("runtime: a NULL literal arm beside arms of numbers reads the NULL bac
                                                                       "7|NULL,NULL|2,1|3.5"});
 }
 
+// A NULL arm beside text did not compile where the NULLs of several columns cross (card 737): the
+// rows met at no common `std::tuple`. The NULL arm is cast to `std::optional<std::string>` there now.
+// Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a NULL literal arm beside text reads the NULL back where the rows cross") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT 'a', NULL UNION ALL SELECT NULL, 'b';"),
+        lastOf("SELECT u.y, NULL FROM u UNION ALL SELECT NULL, u.y FROM u;"),
+        lastOf("SELECT NULL, 'p' UNION ALL SELECT 'q', NULL UNION ALL SELECT NULL, NULL;"),
+        lastOf("SELECT 'a', NULL UNION SELECT NULL, 'b';"),
+        lastOf("SELECT 'a', NULL, 1 UNION ALL SELECT NULL, 'b', NULL;"),
+        lastOf("SELECT u.y, NULL FROM t LEFT JOIN u ON u.id = t.a UNION ALL SELECT NULL, 'b';"),
+        lastOf("SELECT t.b, NULL FROM t UNION ALL SELECT NULL, t.b FROM t;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"a|NULL,NULL|b",
+                                                                      "yy|NULL,NULL|yy",
+                                                                      "NULL|p,q|NULL,NULL|NULL",
+                                                                      "NULL|b,a|NULL",
+                                                                      "a|NULL|1,NULL|b|NULL",
+                                                                      "NULL|NULL,yy|NULL,NULL|b",
+                                                                      "NULL|NULL,xyz|NULL,NULL|NULL,NULL|xyz"});
+}
+
 // A row id of the right side of a LEFT JOIN is NULL in a row with no match (card 680): `rowid<U>()`
 // read it back as 0, in a plain select and in an arm of a compound, and so did a scalar subquery
 // over no row and `lag` on the first row. Expected rows checked against sqlite3 3.51 over

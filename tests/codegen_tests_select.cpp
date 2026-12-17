@@ -5383,7 +5383,8 @@ TEST_CASE("codegen: a compound SELECT widens the arms beside a CASE arm that may
 // A FILTER is read back as the call it filters and a scalar subquery as its one result column, but
 // both arms went untyped, so the compound was left as written (card 733): `count(*) FILTER (...)
 // UNION ALL a > 1` and `(SELECT count(*) FROM u) UNION ALL a > 1` read the NULL of the comparison
-// back as 0. The `int` arms are widened; a `sum(...)` typed `std::unique_ptr` is left as written.
+// back as 0. The `int` arms are widened; a `sum(...)` typed `std::unique_ptr` is read through IFNULL
+// (card 747).
 TEST_CASE("codegen: a compound SELECT widens a FILTER or a scalar subquery arm beside a nullable arm") {
     const std::string schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
                                "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT); ";
@@ -5399,9 +5400,10 @@ TEST_CASE("codegen: a compound SELECT widens a FILTER or a scalar subquery arm b
     REQUIRE(lastCode("SELECT count(a) FILTER (WHERE a > 1) FROM t UNION ALL SELECT a > 1 FROM t;") ==
             "auto rows = storage.select(union_all(select(as_optional(count(&T::a).filter(where(c(&T::a) > 1)))), "
             "select(c(&T::a) > 1)));");
-    REQUIRE(lastCode("SELECT sum(a) FILTER (WHERE a > 1) FROM t UNION ALL SELECT a > 1 FROM t;") ==
-            "auto rows = storage.select(union_all(select(sum(&T::a).filter(where(c(&T::a) > 1))), "
-            "select(c(&T::a) > 1)));");
+    REQUIRE(
+        lastCode("SELECT sum(a) FILTER (WHERE a > 1) FROM t UNION ALL SELECT a > 1 FROM t;") ==
+        "auto rows = storage.select(union_all(select(ifnull<std::optional<int64_t>>(sum(&T::a).filter(where(c(&T::a) "
+        "> 1)), nullptr)), select(ifnull<std::optional<int64_t>>(c(&T::a) > 1, nullptr))));");
     REQUIRE(lastCode("SELECT (SELECT count(*) FROM u) FROM t UNION ALL SELECT a > 1 FROM t;") ==
             "auto rows = storage.select(union_all(select(as_optional(select(count<U>())), from<T>()), "
             "select(c(&T::a) > 1)));");
@@ -5420,6 +5422,59 @@ TEST_CASE("codegen: a compound SELECT widens a FILTER or a scalar subquery arm b
             "from<T>()), select(as_optional(&U::x), left_join<U>(on(c(&U::id) == &T::a)))));");
     REQUIRE(lastCode("SELECT (SELECT x FROM u) FROM t UNION ALL SELECT a FROM t;") ==
             "auto rows = storage.select(union_all(select(select(&U::x), from<T>()), select(&T::a)));");
+}
+
+// sqlite_orm types `max(x)`, `sum(a)` and a scalar subquery of one as an `std::unique_ptr`, which has
+// a common type with no other arm, so `sum(a) FILTER (...) UNION ALL a > 1` and `(SELECT max(x) FROM
+// u) UNION ALL a > 1` did not compile (card 747). Every arm not already the `std::optional` of the
+// common type of the values is read through `ifnull<std::optional<T>>(expr, nullptr)`; arms of one
+// `std::unique_ptr` type, and values of no common type, are left as written.
+TEST_CASE("codegen: a compound SELECT reads a std::unique_ptr arm through ifnull beside another arm") {
+    const std::string schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                               "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT); ";
+    const auto lastCode = [&](const std::string& sql) {
+        return generateLastOfBatch(schema + sql).code;
+    };
+    REQUIRE(lastCode("SELECT (SELECT max(x) FROM u) FROM t UNION ALL SELECT a > 1 FROM t;") ==
+            "auto rows = storage.select(union_all(select(ifnull<std::optional<int64_t>>(select(max(&U::x)), nullptr), "
+            "from<T>()), select(ifnull<std::optional<int64_t>>(c(&T::a) > 1, nullptr))));");
+    REQUIRE(lastCode("SELECT a > 1 FROM t UNION ALL SELECT max(a) FROM t;") ==
+            "auto rows = storage.select(union_all(select(ifnull<std::optional<int64_t>>(c(&T::a) > 1, nullptr)), "
+            "select(ifnull<std::optional<int64_t>>(max(&T::a), nullptr))));");
+    // The arm `a` is the `std::optional<int64_t>` already and stays as written.
+    REQUIRE(lastCode("SELECT sum(a) FROM t UNION ALL SELECT a FROM t;") ==
+            "auto rows = storage.select(union_all(select(ifnull<std::optional<int64_t>>(sum(&T::a), nullptr)), "
+            "select(&T::a)));");
+    REQUIRE(lastCode("SELECT max(a) FROM t UNION ALL SELECT NULL;") ==
+            "auto rows = storage.select(union_all(select(ifnull<std::optional<int64_t>>(max(&T::a), nullptr)), "
+            "select(ifnull<std::optional<int64_t>>(nullptr, nullptr))));");
+    REQUIRE(lastCode("SELECT max(x) FROM u UNION ALL SELECT rowid FROM t;") ==
+            "auto rows = storage.select(union_all(select(ifnull<std::optional<int64_t>>(max(&U::x), nullptr)), "
+            "select(ifnull<std::optional<int64_t>>(rowid<T>(), nullptr))));");
+    REQUIRE(lastCode("SELECT sum(a) FROM t UNION SELECT 2.5 UNION SELECT a > 1 FROM t ORDER BY 1;") ==
+            "auto rows = storage.select(union_(select(ifnull<std::optional<double>>(sum(&T::a), nullptr)), "
+            "select(ifnull<std::optional<double>>(2.5, nullptr)), "
+            "select(ifnull<std::optional<double>>(c(&T::a) > 1, nullptr), order_by(1))));");
+    REQUIRE(lastCode("SELECT max(b) FROM t UNION ALL SELECT b FROM t;") ==
+            "auto rows = storage.select(union_all(select(ifnull<std::optional<std::string>>(max(&T::b), nullptr)), "
+            "select(&T::b)));");
+    REQUIRE(
+        lastCode("SELECT max(a), a > 1 FROM t UNION ALL SELECT a > 1, 1 FROM t;") ==
+        "auto rows = storage.select(union_all(select(columns(ifnull<std::optional<int64_t>>(max(&T::a), nullptr), "
+        "c(&T::a) > 1)), select(columns(ifnull<std::optional<int64_t>>(c(&T::a) > 1, nullptr), as_optional(1)))));");
+    REQUIRE(lastCode("SELECT max(a) FROM t UNION ALL SELECT min(a) FROM t;") ==
+            "auto rows = storage.select(union_all(select(max(&T::a)), select(min(&T::a))));");
+    REQUIRE(lastCode("SELECT max(b) FROM t UNION ALL SELECT a > 1 FROM t;") ==
+            "auto rows = storage.select(union_all(select(max(&T::b)), select(c(&T::a) > 1)));");
+
+    const std::string comment =
+        "An arm of a compound is generated as `ifnull<std::optional<T>>(expr, nullptr)`, T the common type "
+        "of the values of the arms of that column: sqlite_orm types a call such as `max(x)` or `sum(a)` "
+        "as an `std::unique_ptr`, which has a common type with no other arm (`max(x) UNION ALL a > 1`). "
+        "IFNULL with a NULL fallback keeps the value and its NULL, and every arm then reads the column "
+        "back as the same C++ type.";
+    REQUIRE(generateLastOfBatch(schema + "\nSELECT max(a) FROM t UNION ALL SELECT a FROM t;").comments ==
+            std::vector<CodegenComment>{CodegenComment{comment, SourceLocation{2, 8}, 6}});
 }
 
 // Arms of several columns are read back as `std::tuple` rows, whose `std::common_type` in C++20 is

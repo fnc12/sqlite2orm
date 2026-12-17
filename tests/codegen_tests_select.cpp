@@ -3300,6 +3300,55 @@ TEST_CASE("codegen: a NULL literal arm beside arms of numbers is cast to their o
             "2)), select(columns(ifnull<std::optional<int64_t>>(1, nullptr), 3.5))));");
 }
 
+// A NULL arm beside text is left `nullptr`, which converts to an `std::string`, but where the NULLs
+// of several columns cross (`'a', NULL UNION ALL NULL, 'b'`) the rows read back
+// `std::tuple<std::optional<std::string>, std::nullptr_t>` beside
+// `std::tuple<std::nullptr_t, std::optional<std::string>>`, meet at no common type, and did not
+// compile (card 737). Such a NULL arm is cast to `std::optional<std::string>` there; where the rows
+// meet as written the NULL stays `nullptr`.
+TEST_CASE("codegen: a NULL literal arm beside text is cast where the rows of a compound cross") {
+    constexpr std::string_view schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                                        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const auto lastOf = [schema](std::string_view sql) {
+        return generateLastOfBatch(std::string(schema) + std::string(sql)).code;
+    };
+    REQUIRE(lastOf("SELECT 'a', NULL UNION ALL SELECT NULL, 'b';") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(\"a\"), "
+            "cast<std::optional<std::string>>(nullptr))), select(columns(cast<std::optional<std::string>>(nullptr), "
+            "as_optional(\"b\")))));");
+    REQUIRE(lastOf("SELECT u.y, NULL FROM u UNION ALL SELECT NULL, u.y FROM u;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(&U::y), "
+            "cast<std::optional<std::string>>(nullptr))), select(columns(cast<std::optional<std::string>>(nullptr), "
+            "as_optional(&U::y)))));");
+    REQUIRE(lastOf("SELECT NULL, 'p' UNION ALL SELECT 'q', NULL UNION ALL SELECT NULL, NULL;") ==
+            "auto rows = storage.select(union_all(select(columns(cast<std::optional<std::string>>(nullptr), "
+            "as_optional(\"p\"))), select(columns(as_optional(\"q\"), cast<std::optional<std::string>>(nullptr))), "
+            "select(columns(cast<std::optional<std::string>>(nullptr), cast<std::optional<std::string>>(nullptr)))));");
+    REQUIRE(lastOf("SELECT 'a', NULL UNION SELECT NULL, 'b';") ==
+            "auto rows = storage.select(union_(select(columns(as_optional(\"a\"), "
+            "cast<std::optional<std::string>>(nullptr))), select(columns(cast<std::optional<std::string>>(nullptr), "
+            "as_optional(\"b\")))));");
+    REQUIRE(lastOf("SELECT 'a', NULL, 1 UNION ALL SELECT NULL, 'b', NULL;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(\"a\"), "
+            "cast<std::optional<std::string>>(nullptr), as_optional(1))), "
+            "select(columns(cast<std::optional<std::string>>(nullptr), as_optional(\"b\"), "
+            "cast<std::optional<int>>(nullptr)))));");
+    REQUIRE(lastOf("SELECT u.y, NULL FROM t LEFT JOIN u ON u.id = t.a UNION ALL SELECT NULL, 'b';") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(&U::y), "
+            "cast<std::optional<std::string>>(nullptr)), left_join<U>(on(c(&U::id) == &T::a))), "
+            "select(columns(cast<std::optional<std::string>>(nullptr), as_optional(\"b\")))));");
+    REQUIRE(lastOf("SELECT t.b, NULL FROM t UNION ALL SELECT NULL, t.b FROM t;") ==
+            "auto rows = storage.select(union_all(select(columns(&T::b, cast<std::optional<std::string>>(nullptr))), "
+            "select(columns(cast<std::optional<std::string>>(nullptr), &T::b))));");
+    // The rows meet as written: the NULL beside text stays `nullptr`.
+    REQUIRE(lastOf("SELECT 'a', 1 UNION ALL SELECT NULL, NULL;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(\"a\"), as_optional(1))), "
+            "select(columns(nullptr, cast<std::optional<int>>(nullptr)))));");
+    REQUIRE(lastOf("SELECT 'a', NULL UNION ALL SELECT NULL, 2;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(\"a\"), "
+            "cast<std::optional<int>>(nullptr))), select(columns(nullptr, 2))));");
+}
+
 // A row id is generated as `rowid<U>()`, an `int64_t` that holds no NULL, and the right side of a
 // LEFT JOIN reads it NULL in a row with no match (card 680): `u.rowid` read such a row back as 0. It
 // is widened as a NOT NULL column is — on its own, in the arms of a compound, under a scalar

@@ -1705,6 +1705,25 @@ TEST_CASE("runtime: a NOT NULL column of a CTE over a star on the right side of 
                                                                       "1|NULL|NULL|NULL|NULL|NULL,2|7|xyz|7|3|yy"});
 }
 
+// A star in the body of a CTE with a column list mapped no column to the names of the list and did
+// not compile (card 748). Expected rows checked against sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a star in the body of a CTE with a column list reads the columns the list names") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("WITH c(p, q, r) AS (SELECT * FROM u) SELECT c.q, c.r FROM t LEFT JOIN c ON c.p = t.a ORDER BY t.id;"),
+        lastOf("WITH c(p, q, r) AS (SELECT u.* FROM u) SELECT c.* FROM t LEFT JOIN c ON c.p = t.a ORDER BY t.id;"),
+        lastOf("WITH c(p, q, r, k, l, m) AS (SELECT * FROM u JOIN t ON t.a = u.id) SELECT c.q, c.m FROM t LEFT JOIN c "
+               "ON c.p = t.a ORDER BY t.id;"),
+        lastOf("WITH c AS (SELECT * FROM u), d(p, q, r) AS (SELECT * FROM c) SELECT d.q FROM t LEFT JOIN d ON d.p = "
+               "t.a ORDER BY t.id;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) ==
+            std::vector<std::string>{"NULL|NULL,3|yy", "NULL|NULL|NULL,7|3|yy", "NULL|NULL,3|xyz", "NULL,3"});
+}
+
 // A column the driving SELECT of a CTE computes read a row with no match of a LEFT JOIN back as 0,
 // "", false or an empty blob through the type its expression is generated as (card 738). Expected rows checked
 // against sqlite3 3.51 over `leftJoinSchema`.

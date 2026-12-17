@@ -2862,6 +2862,11 @@ TEST_CASE("runtime: a NULL literal arm beside arms of numbers reads the NULL bac
         lastOf("SELECT u.x, 2.5, u.y FROM u UNION ALL SELECT NULL, NULL, NULL;"),
         lastOf("SELECT NULL, NULL UNION ALL SELECT 1, 'q';"),
         lastOf("SELECT 1, NULL, 3 UNION ALL SELECT NULL, 2, NULL UNION ALL SELECT 4, 5, 6;"),
+        lastOf("SELECT NULL, 1 UNION ALL SELECT 2.5, NULL UNION ALL SELECT 3, 4.5;"),
+        lastOf("SELECT u.rowid, NULL FROM u UNION ALL SELECT NULL, u.x FROM u;"),
+        lastOf("SELECT NULL, 3000000000 UNION ALL SELECT 1, NULL;"),
+        lastOf("SELECT t.a > 1, NULL FROM t UNION ALL SELECT NULL, 2.5 UNION ALL SELECT 3, 4;"),
+        lastOf("SELECT NULL, 1 EXCEPT SELECT 2.5, NULL;"),
     };
     REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"1,NULL",
                                                                       "2.5,NULL",
@@ -2877,7 +2882,12 @@ TEST_CASE("runtime: a NULL literal arm beside arms of numbers reads the NULL bac
                                                                       "NULL|1,2|NULL",
                                                                       "3|2.5|yy,NULL|NULL|NULL",
                                                                       "NULL|NULL,1|q",
-                                                                      "1|NULL|3,NULL|2|NULL,4|5|6"});
+                                                                      "1|NULL|3,NULL|2|NULL,4|5|6",
+                                                                      "NULL|1,2.5|NULL,3|4.5",
+                                                                      "7|NULL,NULL|3",
+                                                                      "NULL|3000000000,1|NULL",
+                                                                      "NULL|NULL,1|NULL,NULL|2.5,3|4",
+                                                                      "NULL|1"});
 }
 
 // A row id of the right side of a LEFT JOIN is NULL in a row with no match (card 680): `rowid<U>()`

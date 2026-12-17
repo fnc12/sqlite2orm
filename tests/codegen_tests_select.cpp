@@ -3210,7 +3210,8 @@ TEST_CASE("codegen: a NULL literal arm widens the string arms of a compound") {
 // `1 UNION ALL NULL` had no common type and did not compile (card 734). The NULL arm is cast to the
 // `std::optional` of the arithmetic type of the column, which the other arms convert to as they are.
 // Where the rows of several columns cross (`NULL, 1 UNION ALL 2, NULL`), the arms of a value beside
-// such a NULL arm move to `std::optional` too, so that the rows meet.
+// such a NULL arm move to `std::optional` too, so that the rows meet, and are cast to the type of the
+// NULL arm where theirs differs (`3` beside `2.5`, a row id beside an `int64_t`).
 TEST_CASE("codegen: a NULL literal arm beside arms of numbers is cast to their optional type") {
     constexpr std::string_view schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
                                         "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
@@ -3257,6 +3258,25 @@ TEST_CASE("codegen: a NULL literal arm beside arms of numbers is cast to their o
             "auto rows = storage.select(union_all(select(columns(as_optional(1), cast<std::optional<int>>(nullptr), "
             "as_optional(3))), select(columns(cast<std::optional<int>>(nullptr), as_optional(2), "
             "cast<std::optional<int>>(nullptr))), select(columns(as_optional(4), as_optional(5), as_optional(6)))));");
+    REQUIRE(lastOf("SELECT NULL, 1 UNION ALL SELECT 2.5, NULL UNION ALL SELECT 3, 4.5;") ==
+            "auto rows = storage.select(union_all(select(columns(cast<std::optional<double>>(nullptr), "
+            "as_optional(cast<double>(1)))), select(columns(as_optional(2.5), cast<std::optional<double>>(nullptr))), "
+            "select(columns(as_optional(cast<double>(3)), as_optional(4.5)))));");
+    REQUIRE(lastOf("SELECT u.rowid, NULL FROM u UNION ALL SELECT NULL, u.x FROM u;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(cast<int64_t>(rowid<U>())), "
+            "cast<std::optional<int64_t>>(nullptr))), select(columns(cast<std::optional<int64_t>>(nullptr), "
+            "as_optional(&U::x)))));");
+    REQUIRE(lastOf("SELECT NULL, 3000000000 UNION ALL SELECT 1, NULL;") ==
+            "auto rows = storage.select(union_all(select(columns(cast<std::optional<int>>(nullptr), "
+            "as_optional(cast<int64_t>(3000000000)))), select(columns(as_optional(1), "
+            "cast<std::optional<int64_t>>(nullptr)))));");
+    REQUIRE(lastOf("SELECT t.a > 1, NULL FROM t UNION ALL SELECT NULL, 2.5 UNION ALL SELECT 3, 4;") ==
+            "auto rows = storage.select(union_all(select(columns(as_optional(cast<int>(c(&T::a) > 1)), "
+            "cast<std::optional<double>>(nullptr))), select(columns(cast<std::optional<int>>(nullptr), 2.5)), "
+            "select(columns(as_optional(3), 4))));");
+    REQUIRE(lastOf("SELECT NULL, 1 EXCEPT SELECT 2.5, NULL;") ==
+            "auto rows = storage.select(except(select(columns(cast<std::optional<double>>(nullptr), as_optional(1))), "
+            "select(columns(as_optional(2.5), cast<std::optional<int>>(nullptr)))));");
 }
 
 // A row id is generated as `rowid<U>()`, an `int64_t` that holds no NULL, and the right side of a

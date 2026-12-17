@@ -1542,17 +1542,17 @@ TEST_CASE("codegen: WITH cpp20_monikers - two CTE column names mapped to one ali
                  "sqlite_orm::literals` scope for `_ctealias`"}});
 }
 
-// Two CTE column names SQLite tells apart only by case are two columns with two C++ names, so
-// each is declared as its own alias variable, by its place in the column list. A reference to
-// the name resolves the way SQLite resolves it, to the first of the two columns.
+// Two CTE column names SQLite tells apart only by case are one name to SQLite, which renames the
+// second `A:1` (card 752), so each is declared as its own alias variable, by its place in the column
+// list. A reference to the name resolves the way SQLite resolves it, to the first of the two columns.
 TEST_CASE("codegen: WITH - CTE column names differing only in case are declared apart") {
     const auto result = generateFull("WITH c(a, A) AS (SELECT 1, 2) SELECT a FROM c;");
     REQUIRE(result.code == "using namespace sqlite_orm::literals;\n"
                            "using cte_0 = decltype(1_ctealias);\n"
                            "constexpr auto c__a = colalias_a{};\n"
-                           "constexpr auto c__A = colalias_b{};\n"
-                           "auto rows = storage.with(cte<cte_0>(\"a\", \"A\").as(select(columns(1 >>= c__a, 2 >>= "
-                           "c__A))), select(column<cte_0>(c__a)));");
+                           "constexpr auto c__A_1 = colalias_b{};\n"
+                           "auto rows = storage.with(cte<cte_0>(\"a\", \"A:1\").as(select(columns(1 >>= c__a, 2 >>= "
+                           "c__A_1))), select(column<cte_0>(c__a)));");
     REQUIRE(result.warnings ==
             std::vector<CodegenWarning>{
                 {"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using namespace "
@@ -1566,9 +1566,9 @@ TEST_CASE("codegen: WITH legacy_colalias - CTE column names differing only in ca
     REQUIRE(result.code == "using namespace sqlite_orm::literals;\n"
                            "using c = decltype(1_ctealias);\n"
                            "constexpr auto c_a = colalias_a{};\n"
-                           "constexpr auto c_A = colalias_b{};\n"
-                           "auto rows = storage.with(cte<c>(\"a\", \"A\").as(select(columns(1 >>= c_a, 2 >>= "
-                           "c_A))), select(column<c>(c_a)));");
+                           "constexpr auto c_A_1 = colalias_b{};\n"
+                           "auto rows = storage.with(cte<c>(\"a\", \"A:1\").as(select(columns(1 >>= c_a, 2 >>= "
+                           "c_A_1))), select(column<c>(c_a)));");
     REQUIRE(result.warnings ==
             std::vector<CodegenWarning>{
                 {"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using namespace "
@@ -1582,8 +1582,8 @@ TEST_CASE("codegen: WITH cpp20_monikers - CTE column names differing only in cas
     REQUIRE(result.code == "using namespace sqlite_orm::literals;\n"
                            "constexpr orm_cte_moniker auto c_cte = \"c\"_cte;\n"
                            "constexpr orm_column_alias auto c__a = \"a\"_col;\n"
-                           "constexpr orm_column_alias auto c__A = \"A\"_col;\n"
-                           "auto rows = storage.with(c_cte(c__a, c__A).as(select(columns(1, 2))), "
+                           "constexpr orm_column_alias auto c__A_1 = \"A:1\"_col;\n"
+                           "auto rows = storage.with(c_cte(c__a, c__A_1).as(select(columns(1, 2))), "
                            "select(c_cte->*c__a));");
     REQUIRE(result.warnings ==
             std::vector<CodegenWarning>{
@@ -4613,4 +4613,45 @@ TEST_CASE("codegen: a CTE reading a t.* beside an expression named by AS renames
                      "&T::id >>= c__id, &T::a >>= c__a, &T::b >>= c__b, c(&T::a) + 1 >>= c__id_1)), select(columns("
                      "c(9) + 0, c(9) + 0, c(\"z\") || \"\", 10)))), select(column<cte_0>(c__id)));");
     REQUIRE(aliasedAsStarColumn.warnings == std::vector<CodegenWarning>{with});
+}
+
+// SQLite renames a name a column of a CTE repeats whether or not the SQL wrote the column list, and a
+// name `AS` gives as well: `SELECT t.id, u.x + 1 AS id` carries `id` and `id:1`, `t.id, u.id, 5 AS
+// "id:1"` carries `id`, `id:1` and `id:2`, `d(p, p)` carries `p` and `p:1`. A list built of the names
+// of the columns, or written so, declared one column alias twice and did not compile (card 752,
+// runtime cases in codegen_tests_runtime_values.cpp).
+TEST_CASE("codegen: WITH - a column list repeating a name is renamed the way SQLite renames it") {
+    const std::string schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+                               "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL); ";
+    const CodegenWarning with{"WITH: requires SQLite ≥ 3.8.3, sqlite_orm built with SQLITE_ORM_WITH_CTE, and `using "
+                              "namespace sqlite_orm::literals` scope for `_ctealias`"};
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n";
+    const auto aliasedExpression = generateLastOfBatch(
+        schema + "WITH d AS (SELECT t.id, u.x + 1 AS id FROM t LEFT JOIN u ON u.id = t.a) SELECT id, \"id:1\" FROM d;");
+    REQUIRE(aliasedExpression.code ==
+            prefix + "constexpr auto d__id = colalias_a{};\n"
+                     "constexpr auto d__id_1 = colalias_b{};\n"
+                     "auto rows = storage.with(cte<cte_0>(\"id\", \"id:1\").as(select(columns(&T::id >>= d__id, "
+                     "c(&U::x) + 1 >>= d__id_1), left_join<U>(on(c(&U::id) == &T::a)))), "
+                     "select(columns(column<cte_0>(d__id), as_optional(column<cte_0>(d__id_1)))));");
+    REQUIRE(aliasedExpression.warnings == std::vector<CodegenWarning>{with});
+    const auto aliasedRenamedName = generateLastOfBatch(
+        schema + "WITH d AS (SELECT t.id, u.id, 5 AS \"id:1\" FROM t LEFT JOIN u ON u.id = t.a) SELECT * FROM d;");
+    REQUIRE(aliasedRenamedName.code ==
+            prefix + "constexpr auto d__id = colalias_a{};\n"
+                     "constexpr auto d__id_1 = colalias_b{};\n"
+                     "constexpr auto d__id_2 = colalias_c{};\n"
+                     "auto rows = storage.with(cte<cte_0>(\"id\", \"id:1\", \"id:2\").as(select(columns(&T::id >>= "
+                     "d__id, &U::id >>= d__id_1, 5 >>= d__id_2), left_join<U>(on(c(&U::id) == &T::a)))), "
+                     "select(asterisk<cte_0>()));");
+    REQUIRE(aliasedRenamedName.warnings == std::vector<CodegenWarning>{with});
+    const auto writtenList = generateLastOfBatch(
+        schema + "WITH d(p, p) AS (SELECT t.id, u.id FROM t LEFT JOIN u ON u.id = t.a) SELECT * FROM d;");
+    REQUIRE(writtenList.code == prefix + "constexpr auto d__p = colalias_a{};\n"
+                                         "constexpr auto d__p_1 = colalias_b{};\n"
+                                         "auto rows = storage.with(cte<cte_0>(\"p\", \"p:1\").as(select(columns(&T::id "
+                                         ">>= d__p, &U::id >>= d__p_1), left_join<U>(on(c(&U::id) == &T::a)))), "
+                                         "select(asterisk<cte_0>()));");
+    REQUIRE(writtenList.warnings == std::vector<CodegenWarning>{with});
 }

@@ -5967,7 +5967,8 @@ TEST_CASE("codegen: SELECT - a double-quoted name no CTE source declares is a st
 // is `A:1` — and sqlite3 3.51.0 answers 10, the column, to `SELECT "v:1"` and `SELECT "a:1"` over
 // such a CTE, and the string 'abc' to a name it carries no column of. The CTE names its columns
 // that way (card 742), so `"v:1"` reads the second column through the alias it declares, where
-// `&T::v_1` named no member (card 608 review). A column list repeating a name is left as written.
+// `&T::v_1` named no member (card 608 review). A column list repeating a name is renamed so as well,
+// `x, X` to `x, X:1`, where `"x:1"` read `&T::x_1` (card 752).
 TEST_CASE("codegen: SELECT - a double-quoted name over a CTE repeating a column name stays a column") {
     constexpr std::string_view schema = "CREATE TABLE t (v INTEGER); ";
     constexpr std::string_view prefix = "using namespace sqlite_orm::literals;\n"
@@ -5989,10 +5990,10 @@ TEST_CASE("codegen: SELECT - a double-quoted name over a CTE repeating a column 
     REQUIRE(
         generateLastOfBatch(std::string(schema) + "WITH c(x, X) AS (SELECT v, v FROM t) SELECT \"x:1\" FROM c;").code ==
         std::string(prefix) + "constexpr auto c__x = colalias_a{};\n"
-                              "constexpr auto c__X = colalias_b{};\n"
-                              "auto rows = storage.with(cte<cte_0>(\"x\", \"X\").as(select("
-                              "columns(&T::v >>= c__x, &T::v >>= c__X))), "
-                              "select(column<cte_0>(&T::x_1)));");
+                              "constexpr auto c__X_1 = colalias_b{};\n"
+                              "auto rows = storage.with(cte<cte_0>(\"x\", \"X:1\").as(select("
+                              "columns(&T::v >>= c__x, &T::v >>= c__X_1))), "
+                              "select(column<cte_0>(c__X_1)));");
 }
 
 // A CTE written as `SELECT *` over a table carries that table's columns, so a double-quoted name

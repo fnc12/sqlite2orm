@@ -2756,6 +2756,45 @@ TEST_CASE("codegen: a NOT NULL column of a CTE over a star on the right side of 
                 "order_by(&T::id)));");
 }
 
+// A CTE column list names every column by `>>= c__p`, which a star in the body cannot carry:
+// `c(p, q, r, s) AS (SELECT * FROM u)` kept `asterisk<U>()`, mapped no column to `c__q` and did not
+// compile, and `u.*` came out as `asterisk<U>() >>= c__p` (card 748). The star is spelled out
+// column by column, each named by the list, over a table, its alias, a join and an earlier CTE.
+TEST_CASE("codegen: a star in the body of a CTE with a column list is spelled out") {
+    constexpr std::string_view tables =
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
+        "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT NOT NULL, z TEXT); ";
+    const auto lastOf = [tables](std::string_view sql) {
+        return generateLastOfBatch(std::string(tables) + std::string(sql)).code;
+    };
+    const std::string prefix = "using namespace sqlite_orm::literals;\n"
+                               "using cte_0 = decltype(1_ctealias);\n"
+                               "constexpr auto c__p = colalias_a{};\n"
+                               "constexpr auto c__q = colalias_b{};\n"
+                               "constexpr auto c__r = colalias_c{};\n"
+                               "constexpr auto c__s = colalias_d{};\n";
+    const std::string cte =
+        "auto rows = storage.with(cte<cte_0>(\"p\", \"q\", \"r\", \"s\").as(select(columns(&U::id >>= "
+        "c__p, &U::x >>= c__q, &U::y >>= c__r, &U::z >>= c__s))), ";
+    REQUIRE(lastOf("WITH c(p, q, r, s) AS (SELECT * FROM u) SELECT c.q, c.r FROM t LEFT JOIN c ON c.p = t.a;") ==
+            prefix + cte +
+                "select(columns(as_optional(column<cte_0>(c__q)), as_optional(column<cte_0>(c__r))), "
+                "left_join<cte_0>(on(column<cte_0>(c__p) == &T::a))));");
+    REQUIRE(lastOf("WITH c(p, q, r, s) AS (SELECT u.* FROM u) SELECT c.q, c.r FROM c;") ==
+            prefix + cte + "select(columns(column<cte_0>(c__q), column<cte_0>(c__r))));");
+    REQUIRE(lastOf("WITH c(p, q, r, s) AS (SELECT * FROM u) SELECT * FROM c;") ==
+            prefix + cte + "select(asterisk<cte_0>()));");
+    REQUIRE(lastOf("WITH c(p, q, r, s) AS (SELECT * FROM u WHERE x > 1) SELECT q FROM c;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>(\"p\", \"q\", \"r\", \"s\").as(select(columns(&U::id >>= "
+                     "c__p, &U::x >>= c__q, &U::y >>= c__r, &U::z >>= c__s), where(c(&U::x) > 1))), "
+                     "select(column<cte_0>(c__q)));");
+    REQUIRE(lastOf("WITH c(p, q, r, s) AS (SELECT * FROM u AS v) SELECT c.q FROM c;") ==
+            prefix + "auto rows = storage.with(cte<cte_0>(\"p\", \"q\", \"r\", \"s\").as(select(columns("
+                     "alias_column<alias_a<U>>(&U::id) >>= c__p, alias_column<alias_a<U>>(&U::x) >>= c__q, "
+                     "alias_column<alias_a<U>>(&U::y) >>= c__r, alias_column<alias_a<U>>(&U::z) >>= c__s))), "
+                     "select(column<cte_0>(c__q)));");
+}
+
 // A column the driving SELECT of a CTE computes is typed by the expression it is generated as
 // (card 738): `x + 1 AS x1` is a `double`, so on the right side of a LEFT JOIN
 // `column<cte_0>(c__x1)` read a row with no match back as 0, as a column read straight off a NOT

@@ -279,7 +279,10 @@ namespace sqlite2orm {
         const bool keepsStar = std::any_of(resultColumns.begin(), resultColumns.end(), [](const SelectColumn& column) {
             return !column.expression || dynamic_cast<const QualifiedAsteriskNode*>(column.expression.get());
         });
-        if (keepsStar && !widenedResultColumns.empty()) {
+        // A CTE column list names every column by `>>= c__p`, which a star cannot carry:
+        // `asterisk<U>()` under `c(p, q, r, s)` mapped no column to `c__q`, and `u.*` came out as
+        // `asterisk<U>() >>= c__p` (card 748). The star is spelled out so each column takes its name.
+        if (keepsStar && (!widenedResultColumns.empty() || !anchorCteBindings.empty())) {
             if (auto columns = starSpelledOutResultColumns(this->context, selectNode)) {
                 resultColumns = std::move(*columns);
             }

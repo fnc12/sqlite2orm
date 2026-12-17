@@ -5428,7 +5428,8 @@ TEST_CASE("codegen: a compound SELECT widens a FILTER or a scalar subquery arm b
 // a common type with no other arm, so `sum(a) FILTER (...) UNION ALL a > 1` and `(SELECT max(x) FROM
 // u) UNION ALL a > 1` did not compile (card 747). Every arm not already the `std::optional` of the
 // common type of the values is read through `ifnull<std::optional<T>>(expr, nullptr)`; arms of one
-// `std::unique_ptr` type, and values of no common type, are left as written.
+// `std::unique_ptr` type — not `sum(a) UNION ALL max(a)`, a `double` and a field — and values of no
+// common type are left as written.
 TEST_CASE("codegen: a compound SELECT reads a std::unique_ptr arm through ifnull beside another arm") {
     const std::string schema = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); "
                                "CREATE TABLE u(id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y TEXT); ";
@@ -5464,6 +5465,19 @@ TEST_CASE("codegen: a compound SELECT reads a std::unique_ptr arm through ifnull
         "c(&T::a) > 1)), select(columns(ifnull<std::optional<int64_t>>(c(&T::a) > 1, nullptr), as_optional(1)))));");
     REQUIRE(lastCode("SELECT max(a) FROM t UNION ALL SELECT min(a) FROM t;") ==
             "auto rows = storage.select(union_all(select(max(&T::a)), select(min(&T::a))));");
+    REQUIRE(lastCode("SELECT sum(a) FILTER (WHERE a > 1) FROM t UNION ALL SELECT sum(a) FROM t;") ==
+            "auto rows = storage.select(union_all(select(sum(&T::a).filter(where(c(&T::a) > 1))), "
+            "select(sum(&T::a))));");
+    // `sum` holds a `double` and `max` the field of its column: two `std::unique_ptr` types.
+    REQUIRE(lastCode("SELECT sum(a) FROM t UNION ALL SELECT max(a) FROM t;") ==
+            "auto rows = storage.select(union_all(select(ifnull<std::optional<int64_t>>(sum(&T::a), nullptr)), "
+            "select(ifnull<std::optional<int64_t>>(max(&T::a), nullptr))));");
+    REQUIRE(lastCode("SELECT max(a) FROM t UNION ALL SELECT sum(a) FROM t;") ==
+            "auto rows = storage.select(union_all(select(ifnull<std::optional<int64_t>>(max(&T::a), nullptr)), "
+            "select(ifnull<std::optional<int64_t>>(sum(&T::a), nullptr))));");
+    REQUIRE(lastCode("SELECT max(a) FROM t UNION ALL SELECT max(x) FROM u;") ==
+            "auto rows = storage.select(union_all(select(ifnull<std::optional<int64_t>>(max(&T::a), nullptr)), "
+            "select(ifnull<std::optional<int64_t>>(max(&U::x), nullptr))));");
     REQUIRE(lastCode("SELECT max(b) FROM t UNION ALL SELECT a > 1 FROM t;") ==
             "auto rows = storage.select(union_all(select(max(&T::b)), select(c(&T::a) > 1)));");
 

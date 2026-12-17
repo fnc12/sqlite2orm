@@ -25,11 +25,15 @@ namespace sqlite2orm {
      *  compound of several columns the `std::tuple` rows may meet only at a row that narrows the
      *  column (`a > 1, a UNION ALL -1, 5` reads the `-1` back as a `bool`), or nowhere, so the
      *  narrower arms are cast to the type of the widest one, the way `std::common_type` of the arms
-     *  alone would read them. `ifnullArms` names the arms that read the column through
-     *  `ifnull<ifnullCppType>(..., nullptr)`, the `std::optional` of the common type of the values
-     *  of its arms: a call sqlite_orm types `std::unique_ptr` — `max(x)`, `sum(a)` — or a scalar
-     *  subquery of one has a common type with no other arm (`max(x) UNION ALL a > 1`), and IFNULL
-     *  with a NULL fallback keeps the value and its NULL and names the C++ type alone.
+     *  alone would read them. `nullCastArms` names the NULL arms of a column whose other arms are
+     *  arithmetic, which read it through `cast<nullCastCppType>(nullptr)`, the `std::optional` of
+     *  the type of the column: a `nullptr` converts to no number, so `1 UNION ALL NULL` has no
+     *  common type as written, while `std::optional<int>` takes the `int` of the arm `1`.
+     *  `ifnullArms` names the arms that read the column through `ifnull<ifnullCppType>(..., nullptr)`,
+     *  the `std::optional` of the common type of the values of its arms: a call sqlite_orm types
+     *  `std::unique_ptr` — `max(x)`, `sum(a)` — or a scalar subquery of one has a common type with no
+     *  other arm (`max(x) UNION ALL a > 1`), and IFNULL with a NULL fallback keeps the value and its
+     *  NULL and names the C++ type alone.
      */
     struct ResultColumnWidening {
         bool integerCast = false;
@@ -37,6 +41,8 @@ namespace sqlite2orm {
         std::vector<const SelectNode*> integerCastArms;
         std::vector<const SelectNode*> commonCastArms;
         std::string commonCastCppType;
+        std::vector<const SelectNode*> nullCastArms;
+        std::string nullCastCppType;
         std::vector<const SelectNode*> ifnullArms;
         std::string ifnullCppType;
         bool asOptionalAsPlainSelect = false;

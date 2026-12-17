@@ -2882,6 +2882,69 @@ TEST_CASE("runtime: a NULL literal arm beside a string arm of a compound reads t
                                                                       "p,NULL,NULL,yy"});
 }
 
+// A NULL arm beside arms of numbers did not compile (card 734): the `nullptr` converts to no number.
+// It is cast to the `std::optional` of the type of the column now, and where the rows of several
+// columns cross, the arms of a value beside it are widened too. Expected rows checked against
+// sqlite3 3.51 over `leftJoinSchema`.
+TEST_CASE("runtime: a NULL literal arm beside arms of numbers reads the NULL back") {
+    const std::string schema(leftJoinSchema);
+    const auto lastOf = [&schema](std::string_view sql) {
+        return generateLastOfBatch(schema + std::string(sql)).code;
+    };
+    const std::vector<std::string> statements{
+        lastOf("SELECT 1 UNION ALL SELECT NULL;"),
+        lastOf("SELECT 2.5 UNION ALL SELECT NULL;"),
+        lastOf("SELECT t.a FROM t UNION ALL SELECT NULL;"),
+        lastOf("SELECT u.x FROM u UNION ALL SELECT NULL;"),
+        lastOf("SELECT t.a > 1 FROM t UNION ALL SELECT NULL;"),
+        lastOf("SELECT NULL UNION ALL SELECT 1;"),
+        lastOf("SELECT 1 UNION ALL SELECT 2.5 UNION ALL SELECT NULL;"),
+        lastOf("SELECT u.x FROM u UNION ALL SELECT NULL UNION ALL SELECT t.a FROM t;"),
+        lastOf("SELECT u.y, u.x FROM u UNION ALL SELECT 'q', NULL;"),
+        lastOf("SELECT t.a & 3 FROM t UNION ALL SELECT NULL;"),
+        lastOf("SELECT u.rowid FROM u UNION ALL SELECT NULL;"),
+        lastOf("SELECT NULL, 1 UNION ALL SELECT 2, NULL;"),
+        lastOf("SELECT u.x, 2.5, u.y FROM u UNION ALL SELECT NULL, NULL, NULL;"),
+        lastOf("SELECT NULL, NULL UNION ALL SELECT 1, 'q';"),
+        lastOf("SELECT 1, NULL, 3 UNION ALL SELECT NULL, 2, NULL UNION ALL SELECT 4, 5, 6;"),
+        lastOf("SELECT NULL, 1 UNION ALL SELECT 2.5, NULL UNION ALL SELECT 3, 4.5;"),
+        lastOf("SELECT u.rowid, NULL FROM u UNION ALL SELECT NULL, u.x FROM u;"),
+        lastOf("SELECT NULL, 3000000000 UNION ALL SELECT 1, NULL;"),
+        lastOf("SELECT t.a > 1, NULL FROM t UNION ALL SELECT NULL, 2.5 UNION ALL SELECT 3, 4;"),
+        lastOf("SELECT NULL, 1 EXCEPT SELECT 2.5, NULL;"),
+        lastOf("SELECT max(x) FROM u UNION ALL SELECT NULL;"),
+        lastOf("SELECT NULL UNION ALL SELECT sum(a) FROM t;"),
+        lastOf("SELECT max(x), NULL FROM u UNION ALL SELECT NULL, 1;"),
+        lastOf("SELECT NULL, 1 UNION ALL SELECT max(x), NULL FROM u UNION ALL SELECT 3, 4.5;"),
+        lastOf("SELECT sum(a), NULL FROM t UNION ALL SELECT NULL, 2 UNION ALL SELECT 1, 3.5;"),
+    };
+    REQUIRE(leftJoinRowValues(statements) == std::vector<std::string>{"1,NULL",
+                                                                      "2.5,NULL",
+                                                                      "NULL,7,NULL",
+                                                                      "3,NULL",
+                                                                      "NULL,1,NULL",
+                                                                      "NULL,1",
+                                                                      "1,2.5,NULL",
+                                                                      "3,NULL,NULL,7",
+                                                                      "yy|3,q|NULL",
+                                                                      "NULL,3,NULL",
+                                                                      "7,NULL",
+                                                                      "NULL|1,2|NULL",
+                                                                      "3|2.5|yy,NULL|NULL|NULL",
+                                                                      "NULL|NULL,1|q",
+                                                                      "1|NULL|3,NULL|2|NULL,4|5|6",
+                                                                      "NULL|1,2.5|NULL,3|4.5",
+                                                                      "7|NULL,NULL|3",
+                                                                      "NULL|3000000000,1|NULL",
+                                                                      "NULL|NULL,1|NULL,NULL|2.5,3|4",
+                                                                      "NULL|1",
+                                                                      "3,NULL",
+                                                                      "NULL,7",
+                                                                      "3|NULL,NULL|1",
+                                                                      "NULL|1,3|NULL,3|4.5",
+                                                                      "7|NULL,NULL|2,1|3.5"});
+}
+
 // A row id of the right side of a LEFT JOIN is NULL in a row with no match (card 680): `rowid<U>()`
 // read it back as 0, in a plain select and in an arm of a compound, and so did a scalar subquery
 // over no row and `lag` on the first row. Expected rows checked against sqlite3 3.51 over

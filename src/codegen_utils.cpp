@@ -602,6 +602,11 @@ namespace sqlite2orm {
         "than some arm (`a > 1, a UNION ALL -1, 5` reads -1 back as the `bool` of the first arm) or "
         "not be there at all (`n, a > 1 UNION ALL a > 1, n`). The CAST only widens: SQLite keeps "
         "the value and its NULL, and every arm then reads the column back as the same C++ type.";
+    const std::string kCommentCompoundNullArmCast =
+        "A NULL arm of a compound is generated as `cast<std::optional<T>>(nullptr)`, T the type the other "
+        "arms of that column come out as: sqlite_orm reads the compound back through the common type of "
+        "its arms, and a bare `nullptr` converts to no number (`1 UNION ALL NULL` does not compile). "
+        "The CAST of a NULL is still NULL.";
     const std::string kCommentCompoundIfnullArm =
         "An arm of a compound is generated as `ifnull<std::optional<T>>(expr, nullptr)`, T the common type "
         "of the values of the arms of that column: sqlite_orm types a call such as `max(x)` or `sum(a)` "

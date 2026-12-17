@@ -536,6 +536,36 @@ namespace sqlite2orm {
         }
 
         /**
+         *  The type the `std::unique_ptr` an arm reads `expression` back through holds — see
+         *  `uniquePointerCallPointeeCppType` —, through a scalar subquery of the call too, and
+         *  nothing where the arm reads no such pointer or its type is not known here.
+         */
+        std::optional<std::string> armUniquePointerCppType(const AstNode& expression,
+                                                           const ReferencedColumnResolver& resolveColumn,
+                                                           const CodeGeneratorContext& context) {
+            if (armRowCppType(expression, resolveColumn, context)) {
+                return std::nullopt;
+            }
+            const AstNode& generatedNode = generatedOperandNode(expression);
+            if (auto* subquery = dynamic_cast<const SubqueryNode*>(&generatedNode)) {
+                return answerOverScalarSubquery(
+                    *subquery,
+                    resolveColumn,
+                    context,
+                    std::optional<std::string>(),
+                    [&](const AstNode& nestedColumn, const ReferencedColumnResolver& nestedResolver) {
+                        return armUniquePointerCppType(nestedColumn, nestedResolver, context);
+                    });
+            }
+            auto* functionCall = dynamic_cast<const FunctionCallNode*>(&generatedNode);
+            if (!functionCall) {
+                return std::nullopt;
+            }
+            std::string pointeeType = uniquePointerCallPointeeCppType(*functionCall, resolveColumn);
+            return pointeeType.empty() ? std::nullopt : std::optional<std::string>(std::move(pointeeType));
+        }
+
+        /**
          *  `armNullColumnValueCppType` of `expression` in an arm of a compound CTE body, typed over
          *  the arm's own FROM.
          */
@@ -959,8 +989,8 @@ namespace sqlite2orm {
             // did not compile (card 747). Where the arms are not all one type, every arm not already
             // the `std::optional` of the common type of their values is read through
             // `ifnull<std::optional<T>>(expr, nullptr)`, which keeps the value and its NULL: the
-            // `std::optional<double>` of the `double` of `sum` and the `bool` of `a > 1`. Values of
-            // no common arithmetic type, nor all text, leave the column as written.
+            // `std::optional<int64_t>` of the `int64_t` SQLite sums an INTEGER to and the `bool` of
+            // `a > 1`. Values of no common arithmetic type, nor all text, leave the column as written.
             std::vector<bool> armsReadUniquePointer;
             for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
                 armsReadUniquePointer.push_back(armReadsUniquePointer(*armColumns[armIndex].at(columnIndex).expression,
@@ -999,13 +1029,19 @@ namespace sqlite2orm {
                         ? std::nullopt
                         : (everyValueText ? std::optional<std::string>("std::string")
                                           : commonArithmeticCppType(valueCppTypes));
-                // `max(a) UNION ALL min(a)` is one `std::unique_ptr<int64_t>` in both arms already.
+                // `max(a) UNION ALL min(a)` is one `std::unique_ptr<std::optional<int64_t>>` in both
+                // arms already, while `sum(a) UNION ALL max(a)` holds a `double` in one pointer and
+                // the field of `a` in the other, and `max(a) UNION ALL max(x)` two fields apart.
+                std::vector<std::optional<std::string>> pointerCppTypes;
+                for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
+                    pointerCppTypes.push_back(armUniquePointerCppType(*armColumns[armIndex].at(columnIndex).expression,
+                                                                      armResolvers[armIndex],
+                                                                      context));
+                }
                 const bool everyArmOneUniquePointer =
-                    std::find(armsReadUniquePointer.begin(), armsReadUniquePointer.end(), false) ==
-                        armsReadUniquePointer.end() &&
-                    valueCppTypes.size() == arms.size() &&
-                    std::all_of(valueCppTypes.begin(), valueCppTypes.end(), [&](const auto& cppType) {
-                        return cppType == valueCppTypes.front();
+                    pointerCppTypes.front().has_value() &&
+                    std::all_of(pointerCppTypes.begin(), pointerCppTypes.end(), [&](const auto& cppType) {
+                        return cppType == pointerCppTypes.front();
                     });
                 if (commonCppType && !everyArmOneUniquePointer) {
                     ResultColumnWidening& widening = widenedColumns[columnIndex];

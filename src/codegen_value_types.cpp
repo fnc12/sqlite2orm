@@ -1160,6 +1160,38 @@ namespace sqlite2orm {
         return std::string(argumentValueType(uniquePointerCallCppType(functionCall, resolveColumn)));
     }
 
+    std::string uniquePointerCallPointeeCppType(const FunctionCallNode& functionCall,
+                                                const ReferencedColumnResolver& resolveColumn) {
+        if (generatedUniquePointerCall(functionCall) != &functionCall) {
+            return {};
+        }
+        const std::string functionLower = toLowerAscii(functionCall.name);
+        if (functionLower == "abs" || functionLower == "sum" || functionLower == "median") {
+            return "double";
+        }
+        if (functionLower == "sqlite_offset") {
+            return "sqlite_int64";
+        }
+        if (functionLower == "sqlite_compileoption_get") {
+            return "std::string";
+        }
+        if (functionLower != "max" && functionLower != "min") {
+            return {};
+        }
+        // `max` and `min` hold the type of their first argument: the CAST it is generated with, or
+        // the field of a column, `std::optional` and all. Any other argument is typed by sqlite_orm.
+        if (std::string castType = scalarMaxMinFirstArgumentCastType(functionCall, resolveColumn); !castType.empty()) {
+            return castType;
+        }
+        const AstNode* first = functionCall.arguments.empty() ? nullptr : functionCall.arguments.front().get();
+        if (!first || generatedResultCall(*first) || generatedValueCppType(*first) || conditionCppType(*first) ||
+            generatesExists(*first)) {
+            return {};
+        }
+        const SourceTableColumn* column = resolveColumn(*first);
+        return column ? sourceColumnFieldCppType(*column) : std::string();
+    }
+
     std::string functionCallSpelledResultType(const FunctionCallNode& functionCall,
                                               const CodeGeneratorContext& context) {
         return functionCallSpelledResultType(functionCall, [&context](const AstNode& argument) {
